@@ -9,6 +9,7 @@ export interface MachineCatalogItem {
     id: string;
     MA_MAY: string;
     TEN_TB: string;
+    TEN_BV?: string | null;
     KY_HIEU: string;
     CONGTY_SX?: string | null;
     NUOC_SX?: string | null;
@@ -40,6 +41,7 @@ export async function GET() {
                 id: true,
                 MA_MAY: true,
                 TEN_TB: true,
+                TEN_BV: true,
                 KY_HIEU: true,
                 CONGTY_SX: true,
                 NUOC_SX: true,
@@ -88,6 +90,7 @@ export async function GET() {
                 id: r.id,
                 MA_MAY: r.MA_MAY ? String(r.MA_MAY).trim() : '',
                 TEN_TB: r.TEN_TB ? String(r.TEN_TB).trim() : '',
+                TEN_BV: r.TEN_BV ? String(r.TEN_BV).trim() : '',
                 KY_HIEU: r.KY_HIEU ? String(r.KY_HIEU).trim() : '',
                 CONGTY_SX: r.CONGTY_SX,
                 NUOC_SX: r.NUOC_SX,

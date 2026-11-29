@@ -179,9 +179,9 @@ export default function MachineAuditModal({
                 const matchLk = item.maLk.toLowerCase().includes(s);
                 const matchBn = item.maBn.toLowerCase().includes(s);
                 const matchHoTen = item.hoTen.toLowerCase().includes(s);
-                const matchDv = item.maDichVu.toLowerCase().includes(s) || item.tenDichVu.toLowerCase().includes(s);
+                const matchDv = item.maDichVu.toLowerCase().includes(s) || item.tenDichVu.toLowerCase().includes(s) || item.maNhom.toLowerCase().includes(s);
                 const matchMayXml = item.maMayXml.toLowerCase().includes(s);
-                const matchMayDeXuat = item.suggestedMaMay.toLowerCase().includes(s) || item.suggestedTenTb.toLowerCase().includes(s) || item.suggestedKyHieu.toLowerCase().includes(s);
+                const matchMayDeXuat = item.suggestedMaMay.toLowerCase().includes(s) || item.suggestedTenTb.toLowerCase().includes(s) || item.suggestedTenBv.toLowerCase().includes(s) || item.suggestedKyHieu.toLowerCase().includes(s);
                 if (!matchLk && !matchBn && !matchHoTen && !matchDv && !matchMayXml && !matchMayDeXuat) {
                     return false;
                 }
@@ -258,6 +258,7 @@ export default function MachineAuditModal({
                 { header: 'Ngày vào (XML1)', key: 'ngayVao', width: 18 },
                 { header: 'Ngày ra (XML1)', key: 'ngayRa', width: 18 },
                 { header: 'Ngày Y lệnh', key: 'ngayYl', width: 18 },
+                { header: 'Mã nhóm (XML3)', key: 'maNhom', width: 14 },
                 { header: 'Mã dịch vụ', key: 'maDichVu', width: 14 },
                 { header: 'Tên dịch vụ kỹ thuật', key: 'tenDichVu', width: 36 },
                 { header: 'Mã khoa', key: 'maKhoa', width: 12 },
@@ -266,6 +267,7 @@ export default function MachineAuditModal({
                 { header: 'Trạng thái vi phạm', key: 'errorLabel', width: 26 },
                 { header: 'Mã máy đề xuất (Mẫu 06)', key: 'suggestedMaMay', width: 26 },
                 { header: 'Tên thiết bị đề xuất', key: 'suggestedTenTb', width: 32 },
+                { header: 'Tên BV (Mẫu 06)', key: 'suggestedTenBv', width: 28 },
                 { header: 'Ký hiệu / Serial (Mẫu 06)', key: 'suggestedKyHieu', width: 24 },
                 { header: 'Căn cứ đề xuất', key: 'suggestedReason', width: 32 },
                 { header: 'Số lượng', key: 'soLuong', width: 10 },
@@ -294,6 +296,7 @@ export default function MachineAuditModal({
                     ngayVao: item.ngayVaoFormatted || item.ngayVao,
                     ngayRa: item.ngayRaFormatted || item.ngayRa,
                     ngayYl: item.ngayYlFormatted || item.ngayYl,
+                    maNhom: item.maNhom || '',
                     maDichVu: item.maDichVu,
                     tenDichVu: item.tenDichVu,
                     maKhoa: item.maKhoa,
@@ -302,6 +305,7 @@ export default function MachineAuditModal({
                     errorLabel: item.errorLabel,
                     suggestedMaMay: item.suggestedMaMay || '(Chưa có)',
                     suggestedTenTb: item.suggestedTenTb || '',
+                    suggestedTenBv: item.suggestedTenBv || '',
                     suggestedKyHieu: item.suggestedKyHieu || '',
                     suggestedReason: item.suggestedReason || '',
                     soLuong: item.soLuong,
@@ -316,6 +320,7 @@ export default function MachineAuditModal({
                 row.getCell('ngayVao').alignment = { horizontal: 'center' };
                 row.getCell('ngayRa').alignment = { horizontal: 'center' };
                 row.getCell('ngayYl').alignment = { horizontal: 'center' };
+                row.getCell('maNhom').alignment = { horizontal: 'center' };
                 row.getCell('maDichVu').alignment = { horizontal: 'center' };
                 row.getCell('maKhoa').alignment = { horizontal: 'center' };
                 row.getCell('maMayXml').alignment = { horizontal: 'center' };
@@ -537,6 +542,18 @@ export default function MachineAuditModal({
             )
         },
         {
+            title: 'Mã nhóm (XML3)',
+            dataIndex: 'maNhom',
+            key: 'maNhom',
+            width: 115,
+            align: 'center',
+            render: (val: string) => val ? (
+                <Tag color="geekblue" className="font-mono font-semibold m-0">
+                    {val}
+                </Tag>
+            ) : <span className="text-slate-400 text-xs">--</span>
+        },
+        {
             title: 'Mã máy ở XML',
             dataIndex: 'maMayXml',
             key: 'maMayXml',
@@ -584,7 +601,7 @@ export default function MachineAuditModal({
                 }
                 const candidates = (r.suggestedCandidates && r.suggestedCandidates.length > 0)
                     ? r.suggestedCandidates
-                    : [{ maMay: r.suggestedMaMay, tenTb: r.suggestedTenTb, kyHieu: r.suggestedKyHieu }];
+                    : [{ maMay: r.suggestedMaMay, tenTb: r.suggestedTenTb, tenBv: r.suggestedTenBv, kyHieu: r.suggestedKyHieu }];
 
                 return (
                     <div className="bg-emerald-50 p-2 rounded border border-emerald-200 space-y-1.5">
@@ -606,6 +623,35 @@ export default function MachineAuditModal({
                                         Serial/Model: <span className="font-semibold text-slate-800 font-mono">{c.kyHieu}</span>
                                     </div>
                                 )}
+                            </div>
+                        ))}
+                    </div>
+                );
+            }
+        },
+        {
+            title: 'Tên BV (Mẫu 06)',
+            key: 'suggestedTenBv',
+            width: 210,
+            render: (_: any, r: MachineAuditItem) => {
+                if (!r.suggestedMaMay) {
+                    return <span className="text-slate-400 text-xs">--</span>;
+                }
+                const candidates = (r.suggestedCandidates && r.suggestedCandidates.length > 0)
+                    ? r.suggestedCandidates
+                    : [{ maMay: r.suggestedMaMay, tenTb: r.suggestedTenTb, tenBv: r.suggestedTenBv, kyHieu: r.suggestedKyHieu }];
+                const hasAnyTenBv = candidates.some(c => Boolean(c.tenBv));
+                if (!hasAnyTenBv) {
+                    return <span className="text-slate-400 italic text-xs">Chưa có Tên BV</span>;
+                }
+                return (
+                    <div className="space-y-1">
+                        {candidates.map((c, idx) => (
+                            <div key={`${c.maMay}_bv_${idx}`} className={`text-xs text-slate-800 font-medium ${idx > 0 ? 'pt-1 border-t border-slate-200' : ''}`}>
+                                {candidates.length > 1 && (
+                                    <span className="text-[10px] text-emerald-700 font-semibold mr-1">#{idx + 1}:</span>
+                                )}
+                                <span>{c.tenBv || '--'}</span>
                             </div>
                         ))}
                     </div>
@@ -850,7 +896,7 @@ export default function MachineAuditModal({
                         pageSizeOptions: ['15', '30', '50', '100'],
                         showTotal: (total, range) => `${range[0]}-${range[1]} / ${total} dòng vi phạm`
                     }}
-                    scroll={{ x: 1360, y: 460 }}
+                    scroll={{ x: 1650, y: 460 }}
                     locale={{
                         emptyText: allAuditItems.length === 0 ? (
                             <div className="py-8 text-center text-slate-400">

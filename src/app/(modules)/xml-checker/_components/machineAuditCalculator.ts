@@ -7,6 +7,7 @@ export type MachineAuditErrorType = 'NOT_IN_MAU06' | 'MISSING_REQUIRED';
 export interface SuggestedMachineCandidate {
     maMay: string;
     tenTb: string;
+    tenBv: string;
     kyHieu: string;
 }
 
@@ -22,6 +23,7 @@ export interface MachineAuditItem {
     ngayRaDateOnly: string;
     ngayYl: string;
     ngayYlFormatted: string;
+    maNhom: string;
     maDichVu: string;
     tenDichVu: string;
     maKhoa: string;
@@ -31,6 +33,7 @@ export interface MachineAuditItem {
     errorLabel: string;
     suggestedMaMay: string;
     suggestedTenTb: string;
+    suggestedTenBv: string;
     suggestedKyHieu: string;
     suggestedCandidates?: SuggestedMachineCandidate[];
     suggestedReason: string;
@@ -197,6 +200,7 @@ function buildSuggestionResult(
 ): {
     suggestedMaMay: string;
     suggestedTenTb: string;
+    suggestedTenBv: string;
     suggestedKyHieu: string;
     suggestedCandidates: SuggestedMachineCandidate[];
     suggestedReason: string;
@@ -212,11 +216,13 @@ function buildSuggestionResult(
     const candidates: SuggestedMachineCandidate[] = uniqueList.map(m => ({
         maMay: m.MA_MAY,
         tenTb: m.TEN_TB || '',
+        tenBv: m.TEN_BV || '',
         kyHieu: m.KY_HIEU || ''
     }));
     return {
         suggestedMaMay: candidates.map(c => c.maMay).join('; '),
         suggestedTenTb: Array.from(new Set(candidates.map(c => c.tenTb).filter(Boolean))).join('; '),
+        suggestedTenBv: Array.from(new Set(candidates.map(c => c.tenBv).filter(Boolean))).join('; '),
         suggestedKyHieu: Array.from(new Set(candidates.map(c => c.kyHieu).filter(Boolean))).join('; '),
         suggestedCandidates: candidates,
         suggestedReason
@@ -244,6 +250,7 @@ export function findSuggestedMachine(
 ): {
     suggestedMaMay: string;
     suggestedTenTb: string;
+    suggestedTenBv: string;
     suggestedKyHieu: string;
     suggestedCandidates: SuggestedMachineCandidate[];
     suggestedReason: string;
@@ -375,6 +382,7 @@ export function findSuggestedMachine(
     return {
         suggestedMaMay: '',
         suggestedTenTb: '',
+        suggestedTenBv: '',
         suggestedKyHieu: '',
         suggestedCandidates: [],
         suggestedReason: 'Chưa xác định được máy phù hợp'
@@ -672,6 +680,7 @@ export function auditMachineRecords(
                     ngayRaDateOnly,
                     ngayYl,
                     ngayYlFormatted: formatXmlDate(ngayYl),
+                    maNhom,
                     maDichVu,
                     tenDichVu,
                     maKhoa,
@@ -681,6 +690,7 @@ export function auditMachineRecords(
                     errorLabel,
                     suggestedMaMay: suggestion.suggestedMaMay,
                     suggestedTenTb: suggestion.suggestedTenTb,
+                    suggestedTenBv: suggestion.suggestedTenBv,
                     suggestedKyHieu: suggestion.suggestedKyHieu,
                     suggestedCandidates: suggestion.suggestedCandidates,
                     suggestedReason: suggestion.suggestedReason,
