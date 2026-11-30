@@ -1,6 +1,7 @@
 import { HosoRecord, getXmlDataList } from '@/lib/xml';
 import { MachineCatalogItem, RequiredServiceItem } from '@/app/api/xml-checker/machine-audit-data/route';
 import type { ValidationRule } from '@/lib/validation';
+import { MA_LOAI_RV_MAP } from './bedDaysCalculator';
 
 export type MachineAuditErrorType = 'NOT_IN_MAU06' | 'MISSING_REQUIRED';
 
@@ -21,12 +22,15 @@ export interface MachineAuditItem {
     ngayRa: string;
     ngayRaFormatted: string;
     ngayRaDateOnly: string;
+    maLoaiRv: string;
+    tenLoaiRv: string;
     ngayYl: string;
     ngayYlFormatted: string;
     maNhom: string;
     maDichVu: string;
     tenDichVu: string;
     maKhoa: string;
+    maKhoaXml3: string;
     tenKhoa: string;
     maMayXml: string;
     errorType: MachineAuditErrorType;
@@ -603,6 +607,18 @@ export function auditMachineRecords(
         const ngayRaFormatted = formatXmlDate(ngayRa);
         const ngayRaDateOnly = formatXmlDateOnly(ngayRa) || 'Khong_Xac_Dinh';
 
+        let maLoaiRv = String((record.summary as any)?.MA_LOAI_RV || '').trim();
+        if (!maLoaiRv) {
+            const xml1Group = record.groups?.find(g => g.type === 'XML1');
+            if (xml1Group) {
+                const xml1List = getXmlDataList(xml1Group);
+                if (Array.isArray(xml1List) && xml1List[0]?.MA_LOAI_RV !== undefined) {
+                    maLoaiRv = String(xml1List[0].MA_LOAI_RV || '').trim();
+                }
+            }
+        }
+        const tenLoaiRv = MA_LOAI_RV_MAP[maLoaiRv] || '';
+
         const xml3Group = record.groups?.find(g => g.type === 'XML3');
         if (!xml3Group) continue;
 
@@ -623,7 +639,8 @@ export function auditMachineRecords(
             // Chuỗi mã máy sau khi áp dụng tuỳ chọn khoảng trắng để so khớp
             const comparedMaMay = normalizeMachineWhitespace(rawMaMay, trimEnds, removeMiddle);
 
-            const maKhoa = String(item.MA_KHOA || record.summary?.MA_KHOA || '').trim();
+            const maKhoaXml3 = String(item.MA_KHOA || '').trim();
+            const maKhoa = maKhoaXml3 || String(record.summary?.MA_KHOA || '').trim();
             const tenKhoa = departments[maKhoa] || maKhoa;
 
             const soLuong = Number(item.SO_LUONG) || 1;
@@ -678,12 +695,15 @@ export function auditMachineRecords(
                     ngayRa,
                     ngayRaFormatted,
                     ngayRaDateOnly,
+                    maLoaiRv,
+                    tenLoaiRv,
                     ngayYl,
                     ngayYlFormatted: formatXmlDate(ngayYl),
                     maNhom,
                     maDichVu,
                     tenDichVu,
                     maKhoa,
+                    maKhoaXml3,
                     tenKhoa,
                     maMayXml: rawMaMay,
                     errorType,
