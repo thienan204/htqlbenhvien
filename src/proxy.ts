@@ -70,7 +70,9 @@ export async function proxy(request: NextRequest) {
         path.startsWith('/api/upload-image') || 
         path.startsWith('/api/auth/') ||
         path.startsWith('/error-management/it-requests/share') ||
-        path.startsWith('/api/error-management/it-requests/share');
+        path.startsWith('/api/error-management/it-requests/share') ||
+        path.startsWith('/error-management/vendor-tasks/share') ||
+        path.startsWith('/api/error-management/vendor-tasks/share');
 
     const token = request.cookies.get('auth_token')?.value;
 

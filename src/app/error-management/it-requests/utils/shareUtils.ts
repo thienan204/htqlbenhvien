@@ -7,6 +7,62 @@ export function getTicketShareUrl(ticketId: string): string {
     return `${window.location.origin}${getBasePath()}/error-management/it-requests/share/${ticketId}`;
 }
 
+export function getVendorTasksShareUrl(
+    vendorId: string,
+    options?: { status?: string; targetDepartment?: string }
+): string {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams();
+    if (options?.status && options.status !== 'ALL') {
+        params.set('status', options.status);
+    }
+    if (options?.targetDepartment && options.targetDepartment !== 'ALL') {
+        params.set('targetDepartment', options.targetDepartment);
+    }
+    const query = params.toString();
+    return `${window.location.origin}${getBasePath()}/error-management/vendor-tasks/share/${vendorId}${query ? `?${query}` : ''}`;
+}
+
+export function copyVendorTasksShareLink(
+    vendorId: string,
+    vendorName?: string,
+    options?: { status?: string; targetDepartment?: string }
+) {
+    if (!vendorId) return;
+    const url = getVendorTasksShareUrl(vendorId, options);
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        navigator.clipboard.writeText(url)
+            .then(() => message.success(`Đã sao chép Link danh sách công việc${vendorName ? ` của ${vendorName}` : ''}!`))
+            .catch(() => message.error('Không thể sao chép liên kết'));
+    }
+}
+
+export function copyVendorTasksZaloSummary(
+    vendor: { id: string; name: string },
+    stats: { waiting: number; overdue: number; resolved: number },
+    options?: { status?: string; targetDepartment?: string }
+) {
+    if (!vendor?.id) return;
+    const url = getVendorTasksShareUrl(vendor.id, options);
+    const lines = [
+        `🏥 [BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN]`,
+        `📋 DANH SÁCH CÔNG VIỆC KỸ THUẬT GỬI ĐỐI TÁC`,
+        `----------------------------------------`,
+        `🏢 Đơn vị tiếp nhận: ${vendor.name}`,
+        `⏳ Đang chờ xử lý: ${stats.waiting} việc${stats.overdue > 0 ? ` (⚠️ Quá hạn: ${stats.overdue} việc)` : ''}`,
+        `✅ Đã hoàn thành: ${stats.resolved} việc`,
+        `🔗 Link theo dõi danh sách & lọc trạng thái: ${url}`,
+        `----------------------------------------`,
+        `Kính đề nghị Quý đơn vị kiểm tra, cập nhật tiến độ xử lý các yêu cầu còn tồn đọng. Trân trọng!`
+    ].join('\n');
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        navigator.clipboard.writeText(lines)
+            .then(() => message.success(`Đã sao chép tin nhắn Zalo kèm Link danh sách cho ${vendor.name}!`))
+            .catch(() => message.error('Không thể sao chép tin nhắn'));
+    }
+}
+
 export function copyTicketShareLink(ticketId: string) {
     if (!ticketId) return;
     const url = getTicketShareUrl(ticketId);

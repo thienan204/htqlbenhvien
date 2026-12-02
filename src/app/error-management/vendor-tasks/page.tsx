@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { 
     Card, Table, Tag, Button, Input, Select, Tabs, Space, 
-    Badge, Tooltip, message, Image as AntImage, Breadcrumb 
+    Badge, Tooltip, message, Image as AntImage, Breadcrumb, Modal 
 } from 'antd';
 import { 
     ShopOutlined, 
@@ -21,7 +21,10 @@ import {
     EditOutlined,
     SettingOutlined,
     LinkOutlined,
-    ShareAltOutlined
+    ShareAltOutlined,
+    FilterOutlined,
+    EyeOutlined,
+    CopyOutlined
 } from '@ant-design/icons';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -32,7 +35,13 @@ import { getDefaultPagination } from '@/utils/pagination';
 import { TicketChatModal } from '../it-requests/components/TicketChatModal';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, copyTicketZaloMessage } from '../it-requests/utils/shareUtils';
+import { 
+    copyTicketShareLink, 
+    copyTicketZaloMessage,
+    copyVendorTasksShareLink,
+    copyVendorTasksZaloSummary,
+    getVendorTasksShareUrl
+} from '../it-requests/utils/shareUtils';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 
 function VendorTasksContent() {
@@ -48,7 +57,8 @@ function VendorTasksContent() {
     const [loading, setLoading] = useState(false);
 
     // Filters
-    const [activeTab, setActiveTab] = useState<string>('ALL'); // ALL, HARDWARE, SOFTWARE, OVERDUE, RESOLVED
+    const [activeTab, setActiveTab] = useState<string>('ALL'); // ALL, HARDWARE, SOFTWARE, OVERDUE, RESOLVED, ALL_HISTORY
+    const [selectedStatus, setSelectedStatus] = useState<string>('ALL'); // ALL, WAITING_VENDOR, OVERDUE, RESOLVED, OTHER
     const [selectedVendor, setSelectedVendor] = useState<string>('ALL');
     const [searchKeyword, setSearchKeyword] = useState<string>('');
 
@@ -56,6 +66,7 @@ function VendorTasksContent() {
     const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
     const [isActionModalVisible, setIsActionModalVisible] = useState(false);
     const [isChatVisible, setIsChatVisible] = useState(false);
+    const [isShareLinksModalVisible, setIsShareLinksModalVisible] = useState(false);
 
     // Fetch user & itUsers
     const fetchAuthAndUsers = async () => {
@@ -125,6 +136,8 @@ function VendorTasksContent() {
                 vendorName: values.vendorName !== undefined ? values.vendorName : selectedTicket.vendorName,
                 vendorTicketCode: values.vendorTicketCode !== undefined ? values.vendorTicketCode : selectedTicket.vendorTicketCode,
                 vendorExpectedReturnAt: values.vendorExpectedReturnAt !== undefined ? values.vendorExpectedReturnAt : selectedTicket.vendorExpectedReturnAt,
+                vendorResponse: values.vendorResponse !== undefined ? values.vendorResponse : selectedTicket.vendorResponse,
+                isFocusTask: values.isFocusTask !== undefined ? Boolean(values.isFocusTask) : Boolean(selectedTicket.isFocusTask),
                 it_images: values.it_images || []
             };
 
@@ -152,11 +165,11 @@ function VendorTasksContent() {
     };
 
     // Lọc các ticket có liên quan đến Đơn vị / Đối tác ngoài
-    // Bao gồm: Đang chờ đối tác (WAITING_VENDOR) HOẶC Đã hoàn thành mà từng chuyển đối tác (vendorName/vendorId/vendorSentAt != null)
+    // Bao gồm: Đang chờ đối tác (WAITING_VENDOR) HOẶC từng gắn/gửi đối tác (vendorName/vendorId/vendorSentAt != null)
     const vendorTickets = useMemo(() => {
         return tickets.filter(t => 
             t.status === 'WAITING_VENDOR' || 
-            ((t.vendorName || t.vendorId || t.vendorSentAt) && t.status === 'RESOLVED')
+            Boolean(t.vendorName || t.vendorId || t.vendorSentAt)
         );
     }, [tickets]);
 
@@ -173,35 +186,90 @@ function VendorTasksContent() {
         }).length;
 
         const resolvedCount = vendorTickets.filter(t => t.status === 'RESOLVED').length;
+        const otherCount = vendorTickets.filter(t => t.status !== 'WAITING_VENDOR' && t.status !== 'RESOLVED').length;
 
         return {
             totalWaiting: activeVendorList.length,
             hardwareCount,
             softwareCount,
             overdueCount,
-            resolvedCount
+            resolvedCount,
+            otherCount,
+            totalAll: vendorTickets.length
         };
     }, [vendorTickets]);
 
-    // Lọc theo Tab, Đối tác và Từ khóa tìm kiếm
+    // Thống kê theo từng đối tác để hiển thị nhanh trong modal lấy Link chia sẻ
+    const vendorShareStats = useMemo(() => {
+        const now = dayjs();
+        return vendors.map(v => {
+            const matched = vendorTickets.filter(t => {
+                if (t.vendorId === v.id || t.vendorName === v.name) return true;
+                if (t.vendorName && v.name) {
+                    const tName = t.vendorName.toLowerCase();
+                    const vName = v.name.toLowerCase();
+                    return tName.includes(vName) || vName.includes(tName);
+                }
+                return false;
+            });
+            const waitingList = matched.filter(t => t.status === 'WAITING_VENDOR');
+            const overdue = waitingList.filter(t => t.vendorExpectedReturnAt && now.isAfter(dayjs(t.vendorExpectedReturnAt).endOf('day'))).length;
+            const resolved = matched.filter(t => t.status === 'RESOLVED').length;
+            return {
+                vendor: v,
+                total: matched.length,
+                waiting: waitingList.length,
+                overdue,
+                resolved
+            };
+        });
+    }, [vendors, vendorTickets]);
+
+    // Đối tác đang được chọn cụ thể từ dropdown (nếu có)
+    const selectedVendorObj = useMemo(() => {
+        if (selectedVendor === 'ALL') return null;
+        return vendors.find(v => v.name === selectedVendor || v.id === selectedVendor) || null;
+    }, [vendors, selectedVendor]);
+
+    // Lọc theo Tab, Trạng thái, Đối tác và Từ khóa tìm kiếm
     const filteredTickets = useMemo(() => {
         let result = vendorTickets;
         const now = dayjs();
 
-        // Lọc theo Tab
-        if (activeTab === 'ALL') {
-            result = result.filter(t => t.status === 'WAITING_VENDOR');
-        } else if (activeTab === 'HARDWARE') {
-            result = result.filter(t => t.status === 'WAITING_VENDOR' && t.category === 'HARDWARE');
-        } else if (activeTab === 'SOFTWARE') {
-            result = result.filter(t => t.status === 'WAITING_VENDOR' && t.category === 'SOFTWARE');
-        } else if (activeTab === 'OVERDUE') {
-            result = result.filter(t => {
-                if (t.status !== 'WAITING_VENDOR' || !t.vendorExpectedReturnAt) return false;
-                return now.isAfter(dayjs(t.vendorExpectedReturnAt).endOf('day'));
-            });
-        } else if (activeTab === 'RESOLVED') {
-            result = result.filter(t => t.status === 'RESOLVED');
+        if (selectedStatus !== 'ALL') {
+            // Ưu tiên lọc theo Dropdown Trạng thái khi người dùng chọn tường minh
+            if (selectedStatus === 'WAITING_VENDOR') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR');
+            } else if (selectedStatus === 'OVERDUE') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR' && Boolean(t.vendorExpectedReturnAt) && now.isAfter(dayjs(t.vendorExpectedReturnAt).endOf('day')));
+            } else if (selectedStatus === 'RESOLVED') {
+                result = result.filter(t => t.status === 'RESOLVED');
+            } else if (selectedStatus === 'OTHER') {
+                result = result.filter(t => t.status !== 'WAITING_VENDOR' && t.status !== 'RESOLVED');
+            }
+
+            // Kết hợp lọc loại nếu đang đứng ở tab Phần cứng / Phần mềm
+            if (activeTab === 'HARDWARE') {
+                result = result.filter(t => t.category === 'HARDWARE');
+            } else if (activeTab === 'SOFTWARE') {
+                result = result.filter(t => t.category === 'SOFTWARE');
+            }
+        } else {
+            // Lọc theo Tab mặc định
+            if (activeTab === 'ALL') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR');
+            } else if (activeTab === 'HARDWARE') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR' && t.category === 'HARDWARE');
+            } else if (activeTab === 'SOFTWARE') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR' && t.category === 'SOFTWARE');
+            } else if (activeTab === 'OVERDUE') {
+                result = result.filter(t => {
+                    if (t.status !== 'WAITING_VENDOR' || !t.vendorExpectedReturnAt) return false;
+                    return now.isAfter(dayjs(t.vendorExpectedReturnAt).endOf('day'));
+                });
+            } else if (activeTab === 'RESOLVED') {
+                result = result.filter(t => t.status === 'RESOLVED');
+            }
         }
 
         // Lọc theo Đối tác (Hỗ trợ so khớp chính xác mã, tên hoặc chuỗi chứa)
@@ -226,14 +294,15 @@ function VendorTasksContent() {
                 const vendorName = (t.vendorName || '').toLowerCase();
                 const vendorTicketCode = (t.vendorTicketCode || '').toLowerCase();
                 const itNote = (t.it_note || '').toLowerCase();
+                const vResp = ((t.vendorResponse || (t.dynamicFields as any)?.vendorResponse || '') as string).toLowerCase();
                 const dept = departments.find(d => d.ma_khoa === t.ma_khoa);
                 const tenKhoa = (dept?.ten_khoa || '').toLowerCase();
-                return tenLoi.includes(kw) || maBa.includes(kw) || vendorName.includes(kw) || vendorTicketCode.includes(kw) || itNote.includes(kw) || tenKhoa.includes(kw);
+                return tenLoi.includes(kw) || maBa.includes(kw) || vendorName.includes(kw) || vendorTicketCode.includes(kw) || itNote.includes(kw) || vResp.includes(kw) || tenKhoa.includes(kw);
             });
         }
 
         return result;
-    }, [vendorTickets, activeTab, selectedVendor, searchKeyword, departments]);
+    }, [vendorTickets, activeTab, selectedStatus, selectedVendor, searchKeyword, departments]);
 
     // Bảng cột
     const columns = [
@@ -309,7 +378,7 @@ function VendorTasksContent() {
                             ) : (
                                 <Tag color="blue" className="m-0 text-[11px] font-medium shrink-0">Phần mềm</Tag>
                             )}
-                            <span className="min-w-0 break-all">{renderTextWithLinks(record.ten_loi)}</span>
+                            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{renderTextWithLinks(record.ten_loi)}</span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             <span className="font-medium text-slate-700">🏥 {dept?.ten_khoa || record.ma_khoa}</span>
@@ -325,16 +394,22 @@ function VendorTasksContent() {
             }
         },
         {
-            title: 'Yêu cầu kỹ thuật CNTT gửi & Ảnh biên nhận',
+            title: 'Yêu cầu kỹ thuật CNTT gửi & Phản hồi đối tác',
             key: 'it_note',
-            width: 320,
+            width: 340,
             render: (_: any, record: Ticket) => {
                 const hasImages = Array.isArray(record.it_images) && record.it_images.length > 0;
+                const vResp = record.vendorResponse || (record.dynamicFields as any)?.vendorResponse || (record.dynamicFields as any)?.['Phản hồi của đối tác'];
                 return (
                     <div className="space-y-2 min-w-0 max-w-full">
-                        <div className="text-slate-700 italic text-sm whitespace-pre-wrap break-all bg-amber-50/50 p-2 rounded-lg border border-amber-100">
+                        <div className="text-slate-700 italic text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] bg-amber-50/50 p-2 rounded-lg border border-amber-100">
                             {record.it_note ? renderTextWithLinks(record.it_note) : <span className="text-slate-400">Chưa có ghi chú kỹ thuật</span>}
                         </div>
+                        {vResp && (
+                            <div className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 leading-relaxed break-words [overflow-wrap:anywhere]">
+                                💬 <b>Đối tác trả lời:</b> {renderTextWithLinks(vResp)}
+                            </div>
+                        )}
                         {hasImages && (
                             <div className="flex flex-wrap items-center gap-2 pt-1">
                                 <AntImage.PreviewGroup>
@@ -364,6 +439,26 @@ function VendorTasksContent() {
                             <div className="text-[11px] text-slate-400">
                                 Nhận máy / sửa xong
                             </div>
+                        </div>
+                    );
+                }
+
+                if (record.status !== 'WAITING_VENDOR') {
+                    const statusMap: Record<string, { label: string; color: string }> = {
+                        IN_PROGRESS: { label: 'CNTT đang xử lý tiếp', color: 'processing' },
+                        PAUSED: { label: 'Tạm dừng', color: 'purple' },
+                        PENDING: { label: 'Chờ xử lý', color: 'warning' },
+                        TRANSFERRING: { label: 'Chờ chuyển giao', color: 'cyan' }
+                    };
+                    const st = statusMap[record.status] || { label: record.status, color: 'default' };
+                    return (
+                        <div className="space-y-1">
+                            <Tag color={st.color} className="font-medium m-0">{st.label}</Tag>
+                            {record.vendorExpectedReturnAt && (
+                                <div className="text-[11px] text-slate-400">
+                                    Hạn cũ: {dayjs(record.vendorExpectedReturnAt).format('DD/MM/YYYY')}
+                                </div>
+                            )}
                         </div>
                     );
                 }
@@ -520,6 +615,14 @@ function VendorTasksContent() {
                     <CheckCircleOutlined /> Đã hoàn thành / Nhận máy ({stats.resolvedCount})
                 </span>
             )
+        },
+        {
+            key: 'ALL_HISTORY',
+            label: (
+                <span className="flex items-center gap-1.5 px-1 font-medium text-slate-600">
+                    <FileTextOutlined /> Tất cả lịch sử ({stats.totalAll})
+                </span>
+            )
         }
     ];
 
@@ -533,7 +636,16 @@ function VendorTasksContent() {
                         { title: <span className="font-semibold text-slate-800">Công việc gửi Đơn vị / Đối tác ngoài</span> }
                     ]}
                 />
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                        icon={<LinkOutlined />}
+                        type="primary"
+                        ghost
+                        className="border-amber-400 text-amber-700 hover:bg-amber-50 font-medium"
+                        onClick={() => setIsShareLinksModalVisible(true)}
+                    >
+                        Link DS gửi Đối tác
+                    </Button>
                     <Link href={`/system-categories?type=DOI_TAC_NGOAI`}>
                         <Button icon={<SettingOutlined />} className="text-slate-600">
                             Khai báo Danh mục Đối tác
@@ -628,28 +740,123 @@ function VendorTasksContent() {
                 <Tabs 
                     type="card" 
                     activeKey={activeTab} 
-                    onChange={setActiveTab} 
+                    onChange={(key) => {
+                        setActiveTab(key);
+                        if (key !== 'HARDWARE' && key !== 'SOFTWARE') {
+                            setSelectedStatus('ALL');
+                        }
+                    }} 
                     items={tabItems}
                     className="mb-3"
                 />
 
                 {/* Filter Toolbar */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-4 bg-slate-50/80 p-3 rounded-xl border border-slate-200">
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 mb-4 bg-slate-50/80 p-3 rounded-xl border border-slate-200">
                     <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="text-xs font-semibold text-slate-600">Lọc theo Đối tác:</span>
-                        <Select
-                            value={selectedVendor}
-                            onChange={setSelectedVendor}
-                            className="min-w-[200px]"
-                            placeholder="Tất cả đơn vị đối tác"
-                            options={[
-                                { value: 'ALL', label: 'Tất cả Đơn vị / Đối tác' },
-                                ...vendors.map(v => ({ value: v.name, label: v.name }))
-                            ]}
-                        />
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-600">Đối tác:</span>
+                            <Select
+                                value={selectedVendor}
+                                onChange={setSelectedVendor}
+                                className="min-w-[200px]"
+                                placeholder="Tất cả đơn vị đối tác"
+                                options={[
+                                    { value: 'ALL', label: 'Tất cả Đơn vị / Đối tác' },
+                                    ...vendors.map(v => ({ value: v.name, label: v.name }))
+                                ]}
+                            />
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-600 flex items-center gap-1">
+                                <FilterOutlined /> Trạng thái:
+                            </span>
+                            <Select
+                                value={selectedStatus}
+                                onChange={(val) => {
+                                    setSelectedStatus(val);
+                                    if (val !== 'ALL' && activeTab !== 'HARDWARE' && activeTab !== 'SOFTWARE') {
+                                        setActiveTab('ALL_HISTORY');
+                                    }
+                                }}
+                                className="min-w-[185px]"
+                                options={[
+                                    { value: 'ALL', label: 'Theo Tab đang chọn' },
+                                    { value: 'WAITING_VENDOR', label: `🏢 Chờ đối tác (${stats.totalWaiting})` },
+                                    { value: 'OVERDUE', label: `⚠️ Quá hạn hẹn trả (${stats.overdueCount})` },
+                                    { value: 'RESOLVED', label: `✅ Đã hoàn thành (${stats.resolvedCount})` },
+                                    ...(stats.otherCount > 0 ? [{ value: 'OTHER', label: `🔄 BV đang xử lý tiếp (${stats.otherCount})` }] : [])
+                                ]}
+                            />
+                        </div>
+
+                        {selectedVendorObj ? (
+                            <div className="flex flex-wrap items-center gap-1.5 pl-1">
+                                <Tooltip title={`Sao chép đường dẫn danh sách công việc riêng của ${selectedVendorObj.name} (có lọc trạng thái)`}>
+                                    <Button
+                                        size="middle"
+                                        type="primary"
+                                        icon={<LinkOutlined />}
+                                        className="bg-amber-600 hover:bg-amber-500 text-xs font-medium"
+                                        onClick={() => copyVendorTasksShareLink(selectedVendorObj.id, selectedVendorObj.name, {
+                                            status: selectedStatus !== 'ALL' ? selectedStatus : (activeTab === 'OVERDUE' || activeTab === 'RESOLVED' ? activeTab : 'ALL'),
+                                            targetDepartment
+                                        })}
+                                    >
+                                        Copy Link DS công ty này
+                                    </Button>
+                                </Tooltip>
+                                <Tooltip title="Mở trang Link gửi đối tác ở tab mới">
+                                    <Button
+                                        size="middle"
+                                        icon={<EyeOutlined />}
+                                        onClick={() => {
+                                            const url = getVendorTasksShareUrl(selectedVendorObj.id, {
+                                                status: selectedStatus !== 'ALL' ? selectedStatus : (activeTab === 'OVERDUE' || activeTab === 'RESOLVED' ? activeTab : 'ALL'),
+                                                targetDepartment
+                                            });
+                                            window.open(url, '_blank', 'noopener,noreferrer');
+                                        }}
+                                    />
+                                </Tooltip>
+                                <Tooltip title="Sao chép tin nhắn Zalo tổng hợp kèm Link danh sách">
+                                    <Button
+                                        size="middle"
+                                        icon={<ShareAltOutlined />}
+                                        className="text-blue-600 border-blue-200 hover:bg-blue-50"
+                                        onClick={() => {
+                                            const st = vendorShareStats.find(item => item.vendor.id === selectedVendorObj.id);
+                                            copyVendorTasksZaloSummary(
+                                                selectedVendorObj,
+                                                {
+                                                    waiting: st?.waiting || 0,
+                                                    overdue: st?.overdue || 0,
+                                                    resolved: st?.resolved || 0
+                                                },
+                                                {
+                                                    status: selectedStatus !== 'ALL' ? selectedStatus : (activeTab === 'OVERDUE' || activeTab === 'RESOLVED' ? activeTab : 'ALL'),
+                                                    targetDepartment
+                                                }
+                                            );
+                                        }}
+                                    >
+                                        Zalo DS
+                                    </Button>
+                                </Tooltip>
+                            </div>
+                        ) : (
+                            <Button
+                                size="middle"
+                                icon={<LinkOutlined />}
+                                className="text-amber-700 border-amber-300 bg-amber-50/70 hover:bg-amber-100 text-xs font-medium"
+                                onClick={() => setIsShareLinksModalVisible(true)}
+                            >
+                                Lấy Link DS từng Công ty
+                            </Button>
+                        )}
                     </div>
 
-                    <div className="w-full sm:w-80">
+                    <div className="w-full lg:w-80">
                         <Input
                             placeholder="Tìm kiếm lỗi, mã BA, mã ticket, khoa..."
                             prefix={<SearchOutlined className="text-slate-400" />}
@@ -705,6 +912,123 @@ function VendorTasksContent() {
                     onMessageSent={fetchTickets}
                 />
             )}
+
+            {/* Modal Danh sách Link công khai theo từng Công ty Đối tác */}
+            <Modal
+                title={
+                    <div className="flex items-center gap-2 text-amber-900 font-bold">
+                        <ShopOutlined className="text-amber-600" />
+                        <span>Link Danh sách Công việc gửi Công ty Đối tác</span>
+                    </div>
+                }
+                open={isShareLinksModalVisible}
+                onCancel={() => setIsShareLinksModalVisible(false)}
+                footer={[
+                    <Button key="close" onClick={() => setIsShareLinksModalVisible(false)}>
+                        Đóng
+                    </Button>
+                ]}
+                width={860}
+                style={{ maxWidth: '95vw' }}
+            >
+                <div className="space-y-3 mt-2">
+                    <div className="text-xs text-slate-600 bg-amber-50/70 border border-amber-200 rounded-xl p-3">
+                        Mỗi đơn vị đối tác có một <strong>Link công khai riêng</strong> (không cần đăng nhập tài khoản bệnh viện). Trong link có sẵn bộ lọc theo trạng thái (<em>Tất cả / Chờ xử lý / Quá hạn / Đã hoàn thành</em>) và ô tìm kiếm để đối tác tự theo dõi tiến độ.
+                    </div>
+                    <Table
+                        dataSource={vendorShareStats}
+                        rowKey={(item) => item.vendor.id}
+                        pagination={false}
+                        size="small"
+                        scroll={{ x: 700 }}
+                        columns={[
+                            {
+                                title: 'Công ty / Đơn vị Đối tác',
+                                key: 'name',
+                                render: (_: any, item) => (
+                                    <div className="space-y-0.5">
+                                        <div className="font-semibold text-slate-800 text-xs sm:text-sm">
+                                            {item.vendor.name}
+                                        </div>
+                                        {item.vendor.description && (
+                                            <div className="text-[11px] text-slate-500">
+                                                {item.vendor.description}
+                                            </div>
+                                        )}
+                                    </div>
+                                )
+                            },
+                            {
+                                title: 'Tiến độ việc gửi',
+                                key: 'counts',
+                                width: 195,
+                                render: (_: any, item) => (
+                                    <div className="flex flex-wrap gap-1">
+                                        <Tag color="orange" className="m-0 text-[11px]">Chờ: {item.waiting}</Tag>
+                                        {item.overdue > 0 && (
+                                            <Tag color="error" className="m-0 text-[11px] font-bold">Quá hạn: {item.overdue}</Tag>
+                                        )}
+                                        <Tag color="success" className="m-0 text-[11px]">Xong: {item.resolved}</Tag>
+                                    </div>
+                                )
+                            },
+                            {
+                                title: 'Sao chép Link & Gửi Zalo',
+                                key: 'actions',
+                                width: 290,
+                                align: 'right' as const,
+                                render: (_: any, item) => (
+                                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                        <Tooltip title="Copy Link hiển thị tất cả trạng thái (mặc định mở tất cả)">
+                                            <Button
+                                                size="small"
+                                                icon={<CopyOutlined />}
+                                                onClick={() => copyVendorTasksShareLink(item.vendor.id, item.vendor.name, { targetDepartment })}
+                                                className="text-xs"
+                                            >
+                                                Link tất cả
+                                            </Button>
+                                        </Tooltip>
+                                        <Tooltip title="Copy Link lọc sẵn các việc Đang chờ xử lý">
+                                            <Button
+                                                size="small"
+                                                type="primary"
+                                                ghost
+                                                icon={<LinkOutlined />}
+                                                onClick={() => copyVendorTasksShareLink(item.vendor.id, item.vendor.name, { status: 'WAITING_VENDOR', targetDepartment })}
+                                                className="text-xs"
+                                            >
+                                                Link đang chờ
+                                            </Button>
+                                        </Tooltip>
+                                        <Tooltip title="Sao chép tin nhắn Zalo tổng hợp kèm Link">
+                                            <Button
+                                                size="small"
+                                                icon={<ShareAltOutlined />}
+                                                className="text-blue-600 border-blue-200 hover:bg-blue-50 text-xs"
+                                                onClick={() => copyVendorTasksZaloSummary(
+                                                    item.vendor,
+                                                    { waiting: item.waiting, overdue: item.overdue, resolved: item.resolved },
+                                                    { targetDepartment }
+                                                )}
+                                            >
+                                                Zalo
+                                            </Button>
+                                        </Tooltip>
+                                        <Tooltip title="Mở xem trước trang công khai">
+                                            <Button
+                                                size="small"
+                                                icon={<EyeOutlined />}
+                                                onClick={() => window.open(getVendorTasksShareUrl(item.vendor.id, { targetDepartment }), '_blank', 'noopener,noreferrer')}
+                                            />
+                                        </Tooltip>
+                                    </div>
+                                )
+                            }
+                        ]}
+                    />
+                </div>
+            </Modal>
         </div>
     );
 }
