@@ -11,6 +11,7 @@ interface FormTabProps {
     handleCreateTicket: (values: any) => void;
     isAdmin: boolean;
     isManager: boolean;
+    canSelectAssignee?: boolean;
     softwareErrors: string[];
     hardwareErrors: string[];
     departments: any[];
@@ -34,6 +35,7 @@ export function FormTab({
     handleCreateTicket,
     isAdmin,
     isManager,
+    canSelectAssignee,
     softwareErrors,
     hardwareErrors,
     departments,
@@ -54,6 +56,7 @@ export function FormTab({
     const [inputMaBa, setInputMaBa] = useState<string>('');
     const { baCode, baInfo, hasPaymentRequest, isChecking, isFound, triggerCheck } = useCheckBa(inputMaBa);
     const watchedGhiChu = Form.useWatch('ghi_chu', form);
+    const allowSelectAssignee = canSelectAssignee !== undefined ? canSelectAssignee : isManager;
 
     useEffect(() => {
         if (savedStaffId && !form.getFieldValue('nguoi_bao_id')) {
@@ -465,7 +468,7 @@ export function FormTab({
                                                     onChange={(checked) => {
                                                         if (checked) {
                                                             form.setFieldsValue({ assigneeId: user?.id });
-                                                        } else if (!isManager) {
+                                                        } else if (!allowSelectAssignee) {
                                                             form.setFieldsValue({ assigneeId: undefined });
                                                         }
                                                     }}
@@ -474,8 +477,8 @@ export function FormTab({
                                         </div>
                                     )}
 
-                                    {/* 3. DÀNH CHO QUẢN LÝ / TRƯỞNG PHÒNG */}
-                                    {isManager && (
+                                    {/* 3. DÀNH CHO QUẢN LÝ / ĐƯỢC CẤP QUYỀN CHỌN NGƯỜI XỬ LÝ */}
+                                    {allowSelectAssignee && (
                                         <div className="bg-purple-50/50 p-4 sm:p-5 rounded-2xl border border-purple-200/80 space-y-3.5 shadow-2xs">
                                             <div className="flex items-center justify-between pb-2.5 border-b border-purple-100">
                                                 <div className="font-bold text-purple-900 text-xs sm:text-sm flex items-center gap-1.5 uppercase">

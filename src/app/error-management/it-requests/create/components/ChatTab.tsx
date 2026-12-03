@@ -28,6 +28,7 @@ interface ChatTabProps {
     targetDepartment?: string;
     maBaLength?: number;
     isManager?: boolean;
+    canSelectAssignee?: boolean;
     itUsers?: any[];
 }
 
@@ -51,10 +52,12 @@ export function ChatTab({
     targetDepartment = 'CNTT',
     maBaLength = 11,
     isManager: isManagerProp,
+    canSelectAssignee,
     itUsers = []
 }: ChatTabProps) {
     const router = useRouter();
     const isManager = Boolean(user?.isManager || user?.role === 'ADMIN' || isManagerProp);
+    const allowSelectAssignee = canSelectAssignee !== undefined ? canSelectAssignee : isManager;
     const [targetAssigneeId, setTargetAssigneeId] = useState<string | null>(null);
     const [chatText, setChatText] = useState('');
     const [isListening, setIsListening] = useState(false);
@@ -321,7 +324,7 @@ export function ChatTab({
                     category: category,
                     ten_loi: chatText,
                     ma_khoa: isAdmin ? (staff?.ma_khoa || user?.ma_khoa || departments[0]?.ma_khoa) : 'KHOA_HIENTAI', 
-                    assigneeId: (isITStaff && selfAssign) ? user?.id : (isManager ? targetAssigneeId : null),
+                    assigneeId: (isITStaff && selfAssign) ? user?.id : (allowSelectAssignee ? targetAssigneeId : null),
                     selfAssign: Boolean(isITStaff && selfAssign),
                     dynamicFields: dynamicObj,
                     nguoi_bao_id: staffId,
@@ -450,7 +453,7 @@ export function ChatTab({
                     </div>
                 )}
 
-                {isManager && !isITStaff && (
+                {allowSelectAssignee && !isITStaff && (
                     <div className="flex items-center gap-1.5 border border-purple-200 bg-purple-50/70 px-2.5 py-1 rounded-lg text-xs shrink-0 w-full sm:w-auto">
                         <span className="font-semibold text-purple-900 whitespace-nowrap">👑 Gửi đến:</span>
                         <Select

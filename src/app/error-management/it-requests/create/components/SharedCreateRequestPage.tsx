@@ -40,8 +40,9 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
         maxImageSizeMB,
         maBaLength,
         savedStaffId,
-        setSavedStaffId
-    } = useITRequestData(isAdmin, user?.role, user?.ma_khoa, user?.staffId, form, targetDepartment, isManager);
+        setSavedStaffId,
+        canSelectAssignee
+    } = useITRequestData(isAdmin, user?.role, user?.ma_khoa, user?.staffId, form, targetDepartment, isManager, user?.id);
 
     const {
         fileList,
@@ -164,6 +165,7 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
                     user={user}
                     isAdmin={isAdmin}
                     isManager={isManager}
+                    canSelectAssignee={canSelectAssignee}
                     itUsers={itUsers}
                     softwareErrors={softwareErrors}
                     hardwareErrors={hardwareErrors}
@@ -199,6 +201,7 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
                         handleCreateTicket={handleCreateTicket}
                         isAdmin={isAdmin}
                         isManager={isManager}
+                        canSelectAssignee={canSelectAssignee}
                         softwareErrors={softwareErrors}
                         hardwareErrors={hardwareErrors}
                         departments={departments}
@@ -232,6 +235,7 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
                         handleCreateTicket={handleCreateTicket}
                         isAdmin={isAdmin}
                         isManager={isManager}
+                        canSelectAssignee={canSelectAssignee}
                         softwareErrors={softwareErrors}
                         hardwareErrors={hardwareErrors}
                         departments={departments}
@@ -266,6 +270,7 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
                         handleCreateTicket={handleCreateTicket}
                         isAdmin={isAdmin}
                         isManager={isManager}
+                        canSelectAssignee={canSelectAssignee}
                         softwareErrors={softwareErrors}
                         hardwareErrors={hardwareErrors}
                         departments={departments}

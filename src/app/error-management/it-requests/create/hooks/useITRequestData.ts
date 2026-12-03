@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getBasePath } from '@/utils/config';
 
-export function useITRequestData(isAdmin: boolean, userRole: string | undefined, userMaKhoa: string | undefined, userStaffId: string | undefined, form: any, targetDepartment: string = 'CNTT', isManager: boolean = false) {
+export function useITRequestData(isAdmin: boolean, userRole: string | undefined, userMaKhoa: string | undefined, userStaffId: string | undefined, form: any, targetDepartment: string = 'CNTT', isManager: boolean = false, userId?: string) {
     const [softwareErrors, setSoftwareErrors] = useState<string[]>([]);
     const [hardwareErrors, setHardwareErrors] = useState<string[]>([]);
     const [allStaffs, setAllStaffs] = useState<any[]>([]);
@@ -11,27 +11,9 @@ export function useITRequestData(isAdmin: boolean, userRole: string | undefined,
     const [maxImageSizeMB, setMaxImageSizeMB] = useState<number>(10);
     const [maBaLength, setMaBaLength] = useState<number>(11);
     const [savedStaffId, setSavedStaffId] = useState<string | null>(null);
+    const [canSelectAssignee, setCanSelectAssignee] = useState<boolean>(isAdmin);
 
     useEffect(() => {
-        const fetchConfiguredFields = async () => {
-            try {
-                const res = await fetch(`${getBasePath()}/api/error-management/it-request-config?targetDepartment=${targetDepartment}`);
-                if (res.ok) {
-                    const configData = await res.json();
-                    setSoftwareErrors(configData.softwareErrors || []);
-                    setHardwareErrors(configData.hardwareErrors || []);
-                    if (configData.maxImageSizeMB) {
-                        setMaxImageSizeMB(configData.maxImageSizeMB);
-                    }
-                    if (configData.maBaLength) {
-                        setMaBaLength(configData.maBaLength);
-                    }
-                }
-            } catch (error) {
-                console.error('Failed to fetch config', error);
-            }
-        };
-
         const fetchDepartments = async () => {
             try {
                 const res = await fetch(`${getBasePath()}/api/departments`);
@@ -97,13 +79,50 @@ export function useITRequestData(isAdmin: boolean, userRole: string | undefined,
             }
         };
 
+        const fetchConfiguredFields = async (): Promise<boolean> => {
+            const isDeptOrAdmin = Boolean(isAdmin || userRole === 'ADMIN' || userRole === targetDepartment);
+            try {
+                const res = await fetch(`${getBasePath()}/api/error-management/it-request-config?targetDepartment=${targetDepartment}`);
+                if (res.ok) {
+                    const configData = await res.json();
+                    setSoftwareErrors(configData.softwareErrors || []);
+                    setHardwareErrors(configData.hardwareErrors || []);
+                    if (configData.maxImageSizeMB) {
+                        setMaxImageSizeMB(configData.maxImageSizeMB);
+                    }
+                    if (configData.maBaLength) {
+                        setMaBaLength(configData.maBaLength);
+                    }
+
+                    const allowOnCreate = Boolean(configData.allowAssigneeSelectOnCreate);
+                    const allowedRoles: string[] = Array.isArray(configData.assigneeSelectAllowedRoles) ? configData.assigneeSelectAllowedRoles : [];
+                    const allowedUserIds: string[] = Array.isArray(configData.assigneeSelectAllowedUserIds) ? configData.assigneeSelectAllowedUserIds : [];
+
+                    const allowedByConfig = allowOnCreate && (
+                        (Boolean(userRole) && allowedRoles.includes(userRole as string)) ||
+                        (Boolean(userId) && allowedUserIds.includes(userId as string))
+                    );
+
+                    const canSelect = Boolean(isDeptOrAdmin || allowedByConfig);
+                    setCanSelectAssignee(canSelect);
+                    return canSelect;
+                }
+            } catch (error) {
+                console.error('Failed to fetch config', error);
+            }
+            setCanSelectAssignee(isDeptOrAdmin);
+            return isDeptOrAdmin;
+        };
+
         const initData = async () => {
             try {
-                fetchConfiguredFields();
                 fetchStaffs();
                 fetchDepartments();
-                if (isAdmin || isManager) {
+                const allowedToSelect = await fetchConfiguredFields();
+                if (allowedToSelect) {
                     fetchITUsers();
+                } else {
+                    setItUsers([]);
                 }
             } catch (e) {
                 console.error(e);
@@ -113,7 +132,7 @@ export function useITRequestData(isAdmin: boolean, userRole: string | undefined,
         
         const lastStaffId = userStaffId || localStorage.getItem('last_it_request_staff_id');
         setSavedStaffId(lastStaffId);
-    }, [isAdmin, userRole, userMaKhoa, userStaffId, targetDepartment]);
+    }, [isAdmin, userRole, userMaKhoa, userStaffId, targetDepartment, userId]);
 
     return {
         softwareErrors,
@@ -126,6 +145,7 @@ export function useITRequestData(isAdmin: boolean, userRole: string | undefined,
         maxImageSizeMB,
         maBaLength,
         savedStaffId,
-        setSavedStaffId
+        setSavedStaffId,
+        canSelectAssignee
     };
 }

@@ -226,6 +226,9 @@ export async function POST(request: Request) {
         let targetShowLeadersOnWarning = false;
         let targetSaveAssignReason = true;
         let targetIncludeAllUnfinishedTasks = false;
+        let targetAllowAssigneeSelectOnCreate = false;
+        let targetAssigneeSelectAllowedRoles: string[] = [];
+        let targetAssigneeSelectAllowedUserIds: string[] = [];
 
         if (configRule && configRule.logicConfig) {
             const config: any = configRule.logicConfig;
@@ -256,6 +259,9 @@ export async function POST(request: Request) {
                 if (config.showStaffListOnWarning !== undefined) targetShowStaffListOnWarning = Boolean(config.showStaffListOnWarning);
                 if (config.showLeadersOnWarning !== undefined) targetShowLeadersOnWarning = Boolean(config.showLeadersOnWarning);
                 if (config.saveAssignReason !== undefined) targetSaveAssignReason = Boolean(config.saveAssignReason);
+                if (config.allowAssigneeSelectOnCreate !== undefined) targetAllowAssigneeSelectOnCreate = Boolean(config.allowAssigneeSelectOnCreate);
+                if (Array.isArray(config.assigneeSelectAllowedRoles)) targetAssigneeSelectAllowedRoles = config.assigneeSelectAllowedRoles;
+                if (Array.isArray(config.assigneeSelectAllowedUserIds)) targetAssigneeSelectAllowedUserIds = config.assigneeSelectAllowedUserIds;
             }
         }
 
@@ -490,6 +496,14 @@ export async function POST(request: Request) {
         const isManager = (user as any).isManager || user.role === 'ADMIN';
         const isITStaff = user.role === targetDepartment || user.role === 'ADMIN';
 
+        // Kiểm tra quyền được chọn đích danh nhân sự xử lý khi tạo yêu cầu (dựa trên cấu hình)
+        const canSelectAssigneeOnCreate = isITStaff || (
+            targetAllowAssigneeSelectOnCreate && (
+                (Boolean(user.role) && targetAssigneeSelectAllowedRoles.includes(user.role)) ||
+                (Boolean(user.id) && targetAssigneeSelectAllowedUserIds.includes(user.id))
+            )
+        );
+
         // CHỈ ĐƯỢC Ở TRẠNG THÁI 'IN_PROGRESS' (Đang xử lý) khi:
         // 1. Người tạo là nhân viên phòng kỹ thuật/CNTT hoặc ADMIN (isITStaff = true)
         // 2. VÀ người đó CHỦ ĐỘNG BẬT công tắc "⚡ Tôi trực tiếp xử lý" (selfAssign = true)
@@ -498,8 +512,8 @@ export async function POST(request: Request) {
         let finalAssignee = assigneeId || null;
         if (isSelfHandling || (isITStaff && Boolean(isFocusTask) && (!assigneeId || assigneeId === user.id))) {
             finalAssignee = user.id;
-        } else if (!isManager) {
-            finalAssignee = null; // Khoa phòng tuyệt đối không được tự gán người xử lý
+        } else if (!canSelectAssigneeOnCreate) {
+            finalAssignee = null; // Khoa phòng không được cấu hình cho phép thì không được chỉ định người xử lý
         }
         const isFocusAssignment = Boolean(isFocusTask) && Boolean(finalAssignee);
 

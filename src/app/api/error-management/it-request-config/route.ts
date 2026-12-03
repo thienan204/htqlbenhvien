@@ -61,9 +61,46 @@ export async function GET(request: Request) {
     try {
         const { searchParams } = new URL(request.url);
         const targetDepartment = searchParams.get('targetDepartment') || 'CNTT';
+        const includeMeta = searchParams.get('includeMeta') === 'true';
         let slug = 'it-request-fields-config';
         if (targetDepartment === 'VTYT') slug = 'vtyt-request-fields-config';
         else if (targetDepartment === 'HCQT') slug = 'hcqt-request-fields-config';
+
+        let metaRoles: Array<{ code: string; name: string }> | undefined;
+        let metaUsers: Array<{ id: string; name: string; username: string; role: string; ma_khoa: string | null; ten_khoa?: string | null }> | undefined;
+
+        if (includeMeta) {
+            const currentUser = await getCurrentUser();
+            if (currentUser && (currentUser.role === 'ADMIN' || currentUser.role === targetDepartment)) {
+                const [rolesData, usersData, deptsData] = await Promise.all([
+                    prisma.role.findMany({
+                        select: { code: true, name: true },
+                        orderBy: { createdAt: 'asc' }
+                    }),
+                    prisma.user.findMany({
+                        where: { isActive: true },
+                        select: {
+                            id: true,
+                            name: true,
+                            username: true,
+                            role: true,
+                            ma_khoa: true
+                        },
+                        orderBy: [{ name: 'asc' }, { username: 'asc' }]
+                    }),
+                    prisma.department.findMany({
+                        select: { ma_khoa: true, ten_khoa: true }
+                    })
+                ]);
+                const deptMap = new Map(deptsData.map(d => [d.ma_khoa, d.ten_khoa]));
+                metaRoles = rolesData;
+                metaUsers = usersData.map(u => ({
+                    ...u,
+                    name: u.name || u.username,
+                    ten_khoa: u.ma_khoa ? (deptMap.get(u.ma_khoa) || u.ma_khoa) : null
+                }));
+            }
+        }
 
         const configRule = await prisma.specializedRule.findUnique({
             where: { slug }
@@ -88,7 +125,12 @@ export async function GET(request: Request) {
                 hardwareErrors: defaultHardwareErrors,
                 hardwareErrorsConfig: normDefaultHardware,
                 assignmentMode: 'A', 
-                maBaLength: 11 
+                maBaLength: 11,
+                allowAssigneeSelectOnCreate: false,
+                assigneeSelectAllowedRoles: [],
+                assigneeSelectAllowedUserIds: [],
+                ...(metaRoles !== undefined ? { metaRoles } : {}),
+                ...(metaUsers !== undefined ? { metaUsers } : {})
             });
         }
 
@@ -103,7 +145,12 @@ export async function GET(request: Request) {
                 hardwareErrorsConfig: normalizeErrors(defaultHardwareErrors),
                 assignmentMode: 'A', 
                 maxImageSizeMB: 10, 
-                maBaLength: 11 
+                maBaLength: 11,
+                allowAssigneeSelectOnCreate: false,
+                assigneeSelectAllowedRoles: [],
+                assigneeSelectAllowedUserIds: [],
+                ...(metaRoles !== undefined ? { metaRoles } : {}),
+                ...(metaUsers !== undefined ? { metaUsers } : {})
             });
         }
 
@@ -165,7 +212,12 @@ export async function GET(request: Request) {
             autoDisableOnLeave: config.autoDisableOnLeave !== undefined ? Boolean(config.autoDisableOnLeave) : true,
             preserveStatusOnLogout: config.preserveStatusOnLogout !== undefined ? Boolean(config.preserveStatusOnLogout) : true,
             supportSessionTimeoutHours: config.supportSessionTimeoutHours !== undefined ? Number(config.supportSessionTimeoutHours) : 8,
-            departmentSessionTimeoutMinutes: config.departmentSessionTimeoutMinutes !== undefined ? Number(config.departmentSessionTimeoutMinutes) : 30
+            departmentSessionTimeoutMinutes: config.departmentSessionTimeoutMinutes !== undefined ? Number(config.departmentSessionTimeoutMinutes) : 30,
+            allowAssigneeSelectOnCreate: config.allowAssigneeSelectOnCreate !== undefined ? Boolean(config.allowAssigneeSelectOnCreate) : false,
+            assigneeSelectAllowedRoles: Array.isArray(config.assigneeSelectAllowedRoles) ? config.assigneeSelectAllowedRoles : [],
+            assigneeSelectAllowedUserIds: Array.isArray(config.assigneeSelectAllowedUserIds) ? config.assigneeSelectAllowedUserIds : [],
+            ...(metaRoles !== undefined ? { metaRoles } : {}),
+            ...(metaUsers !== undefined ? { metaUsers } : {})
         });
     } catch (error: any) {
         console.error('GET it-request-config error:', error);
@@ -187,6 +239,7 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Bạn không có quyền thay đổi cấu hình cho phòng ban này!' }, { status: 403 });
         }
         const isAdmin = user.role === 'ADMIN';
+        const canManageAssigneeVisibility = isAdmin || (user.role === targetDepartment && Boolean((user as any).isManager));
 
         const body = await request.json();
         const { 
@@ -232,7 +285,10 @@ export async function POST(request: Request) {
             autoDisableOnLeave,
             preserveStatusOnLogout,
             supportSessionTimeoutHours,
-            departmentSessionTimeoutMinutes
+            departmentSessionTimeoutMinutes,
+            allowAssigneeSelectOnCreate,
+            assigneeSelectAllowedRoles,
+            assigneeSelectAllowedUserIds
         } = body;
 
         const parsedSoftware = parseSubmittedErrors(softwareErrorsConfig !== undefined ? softwareErrorsConfig : softwareErrors);
@@ -304,7 +360,16 @@ export async function POST(request: Request) {
             autoDisableOnLeave: autoDisableOnLeave !== undefined ? Boolean(autoDisableOnLeave) : (existingConfig.autoDisableOnLeave !== undefined ? Boolean(existingConfig.autoDisableOnLeave) : true),
             preserveStatusOnLogout: preserveStatusOnLogout !== undefined ? Boolean(preserveStatusOnLogout) : (existingConfig.preserveStatusOnLogout !== undefined ? Boolean(existingConfig.preserveStatusOnLogout) : true),
             supportSessionTimeoutHours: supportSessionTimeoutHours !== undefined ? Number(supportSessionTimeoutHours) : (existingConfig.supportSessionTimeoutHours !== undefined ? Number(existingConfig.supportSessionTimeoutHours) : 8),
-            departmentSessionTimeoutMinutes: departmentSessionTimeoutMinutes !== undefined ? Number(departmentSessionTimeoutMinutes) : (existingConfig.departmentSessionTimeoutMinutes !== undefined ? Number(existingConfig.departmentSessionTimeoutMinutes) : 30)
+            departmentSessionTimeoutMinutes: departmentSessionTimeoutMinutes !== undefined ? Number(departmentSessionTimeoutMinutes) : (existingConfig.departmentSessionTimeoutMinutes !== undefined ? Number(existingConfig.departmentSessionTimeoutMinutes) : 30),
+            allowAssigneeSelectOnCreate: canManageAssigneeVisibility && allowAssigneeSelectOnCreate !== undefined
+                ? Boolean(allowAssigneeSelectOnCreate)
+                : Boolean(existingConfig.allowAssigneeSelectOnCreate),
+            assigneeSelectAllowedRoles: canManageAssigneeVisibility && Array.isArray(assigneeSelectAllowedRoles)
+                ? assigneeSelectAllowedRoles
+                : (Array.isArray(existingConfig.assigneeSelectAllowedRoles) ? existingConfig.assigneeSelectAllowedRoles : []),
+            assigneeSelectAllowedUserIds: canManageAssigneeVisibility && Array.isArray(assigneeSelectAllowedUserIds)
+                ? assigneeSelectAllowedUserIds
+                : (Array.isArray(existingConfig.assigneeSelectAllowedUserIds) ? existingConfig.assigneeSelectAllowedUserIds : [])
         };
 
         const configRule = await prisma.specializedRule.upsert({

@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Table, Button, Input, Form, message, Breadcrumb, Card, Space, Drawer, Popconfirm, Tabs, InputNumber, Radio, Upload, Alert, Popover, Tooltip, Switch, Tag } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, HomeOutlined, PlayCircleOutlined, StopOutlined, UploadOutlined, YoutubeOutlined, LinkOutlined, SendOutlined, QuestionCircleOutlined, ArrowUpOutlined, ArrowDownOutlined } from '@ant-design/icons';
+import { Table, Button, Input, Form, message, Breadcrumb, Card, Space, Drawer, Popconfirm, Tabs, InputNumber, Radio, Upload, Alert, Popover, Tooltip, Switch, Tag, Select } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, HomeOutlined, PlayCircleOutlined, StopOutlined, UploadOutlined, YoutubeOutlined, LinkOutlined, SendOutlined, QuestionCircleOutlined, ArrowUpOutlined, ArrowDownOutlined, TeamOutlined } from '@ant-design/icons';
 import { SoundConfig, playSoundByConfig, stopAllNotificationSounds, extractYouTubeId } from '@/utils/audioUtils';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -78,12 +78,18 @@ export default function ITConfigPage() {
     const [preserveStatusOnLogout, setPreserveStatusOnLogout] = useState<boolean>(true);
     const [supportSessionTimeoutHours, setSupportSessionTimeoutHours] = useState<number>(8);
     const [departmentSessionTimeoutMinutes, setDepartmentSessionTimeoutMinutes] = useState<number>(30);
+    const [allowAssigneeSelectOnCreate, setAllowAssigneeSelectOnCreate] = useState<boolean>(false);
+    const [assigneeSelectAllowedRoles, setAssigneeSelectAllowedRoles] = useState<string[]>([]);
+    const [assigneeSelectAllowedUserIds, setAssigneeSelectAllowedUserIds] = useState<string[]>([]);
+    const [metaRoles, setMetaRoles] = useState<Array<{ code: string; name: string }>>([]);
+    const [metaUsers, setMetaUsers] = useState<Array<{ id: string; name: string; username: string; role: string; ma_khoa: string | null; ten_khoa?: string | null }>>([]);
 
     const searchParams = useSearchParams();
     const targetDepartment = searchParams.get('targetDepartment') || 'CNTT';
 
     const canAccess = user?.role === 'ADMIN' || user?.role === targetDepartment;
     const isAdmin = user?.role === 'ADMIN';
+    const canManageAssigneeVisibility = isAdmin || (user?.role === targetDepartment && Boolean((user as any)?.isManager));
     const canManageErrors = user?.role === 'ADMIN' || user?.role === targetDepartment;
 
     useEffect(() => {
@@ -112,7 +118,7 @@ export default function ITConfigPage() {
     const fetchConfig = async () => {
         setLoading(true);
         try {
-            const res = await fetch(`/api/error-management/it-request-config?targetDepartment=${targetDepartment}`);
+            const res = await fetch(`/api/error-management/it-request-config?targetDepartment=${targetDepartment}&includeMeta=true`);
             if (res.ok) {
                 const data = await res.json();
                 const rawSoft = data.softwareErrorsConfig || data.softwareErrors || [];
@@ -170,6 +176,11 @@ export default function ITConfigPage() {
                 setPreserveStatusOnLogout(data.preserveStatusOnLogout !== undefined ? Boolean(data.preserveStatusOnLogout) : true);
                 setSupportSessionTimeoutHours(data.supportSessionTimeoutHours !== undefined ? Number(data.supportSessionTimeoutHours) : 8);
                 setDepartmentSessionTimeoutMinutes(data.departmentSessionTimeoutMinutes !== undefined ? Number(data.departmentSessionTimeoutMinutes) : 30);
+                setAllowAssigneeSelectOnCreate(data.allowAssigneeSelectOnCreate !== undefined ? Boolean(data.allowAssigneeSelectOnCreate) : false);
+                setAssigneeSelectAllowedRoles(Array.isArray(data.assigneeSelectAllowedRoles) ? data.assigneeSelectAllowedRoles : []);
+                setAssigneeSelectAllowedUserIds(Array.isArray(data.assigneeSelectAllowedUserIds) ? data.assigneeSelectAllowedUserIds : []);
+                if (Array.isArray(data.metaRoles)) setMetaRoles(data.metaRoles);
+                if (Array.isArray(data.metaUsers)) setMetaUsers(data.metaUsers);
             } else {
                 message.error('Lỗi tải cấu hình');
             }
@@ -354,7 +365,10 @@ export default function ITConfigPage() {
                 autoDisableOnLeave,
                 preserveStatusOnLogout,
                 supportSessionTimeoutHours,
-                departmentSessionTimeoutMinutes
+                departmentSessionTimeoutMinutes,
+                allowAssigneeSelectOnCreate,
+                assigneeSelectAllowedRoles,
+                assigneeSelectAllowedUserIds
             };
             const res = await fetch(`/api/error-management/it-request-config?targetDepartment=${targetDepartment}`, {
                 method: 'POST',
@@ -1036,6 +1050,109 @@ export default function ITConfigPage() {
                             {isAdmin && (
                                 <Button type="primary" onClick={() => handleSaveGeneralConfig()} className="w-fit mt-2 bg-blue-600 hover:bg-blue-500">
                                     Lưu chế độ phân công
+                                </Button>
+                            )}
+                        </div>
+                    </Card>
+
+                    {/* Card: Phân quyền hiển thị danh sách nhân sự CNTT khi Khoa/Phòng tạo yêu cầu */}
+                    <Card
+                        size="small"
+                        title={
+                            <div className="flex items-center justify-between flex-wrap gap-2">
+                                <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                                    <TeamOutlined className="text-purple-600" />
+                                    <span>Phân quyền Hiển thị Danh sách Nhân sự {targetDepartment} khi Tạo Yêu Cầu</span>
+                                </span>
+                                <Tag color={allowAssigneeSelectOnCreate ? 'purple' : 'default'} className="m-0 text-[11px]">
+                                    {allowAssigneeSelectOnCreate ? 'Đang bật theo danh sách chọn' : 'Mặc định: Đang ẩn với Khoa/Phòng'}
+                                </Tag>
+                            </div>
+                        }
+                        className="border border-purple-200/80"
+                    >
+                        <div className="space-y-4">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-purple-50/60 rounded-xl border border-purple-200/80">
+                                <div>
+                                    <div className="font-semibold text-purple-950 text-xs sm:text-sm">
+                                        Cho phép tài khoản / vai trò được chọn chỉ định người xử lý tại trang Tạo Yêu Cầu
+                                    </div>
+                                    <div className="text-xs text-purple-800/90 mt-0.5 leading-relaxed">
+                                        {allowAssigneeSelectOnCreate
+                                            ? `Đang BẬT: Chỉ những Vai trò (Role) hoặc Tài khoản cụ thể được chọn bên dưới (ngoài Admin và nhân sự phòng ${targetDepartment}) mới nhìn thấy ô "Gửi đến / Chỉ định người xử lý" chứa danh sách cán bộ ${targetDepartment}.`
+                                            : `Đang TẮT (Mặc định): Ẩn hoàn toàn danh sách cán bộ ${targetDepartment} ở màn hình Tạo Yêu Cầu đối với tất cả Khoa/Phòng (kể cả Trưởng/Phó khoa). Yêu cầu gửi lên sẽ tự động theo cơ chế phân công chung.`
+                                        }
+                                    </div>
+                                </div>
+                                <Switch
+                                    checked={allowAssigneeSelectOnCreate}
+                                    onChange={(checked) => setAllowAssigneeSelectOnCreate(checked)}
+                                    disabled={!canManageAssigneeVisibility}
+                                    checkedChildren="Bật"
+                                    unCheckedChildren="Ẩn"
+                                    className="shrink-0 self-start sm:self-center"
+                                />
+                            </div>
+
+                            {allowAssigneeSelectOnCreate && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                                    <div className="space-y-1.5">
+                                        <div className="text-xs font-semibold text-slate-700">
+                                            1. Cho phép theo Vai trò (Role):
+                                        </div>
+                                        <Select
+                                            mode="multiple"
+                                            allowClear
+                                            showSearch
+                                            placeholder="Chọn các Role được phép nhìn thấy (tùy chọn)..."
+                                            value={assigneeSelectAllowedRoles}
+                                            onChange={setAssigneeSelectAllowedRoles}
+                                            disabled={!canManageAssigneeVisibility}
+                                            className="w-full"
+                                            optionFilterProp="label"
+                                            options={metaRoles.map(r => ({
+                                                value: r.code,
+                                                label: `${r.name} (${r.code})`
+                                            }))}
+                                        />
+                                        <div className="text-[11px] text-slate-500">
+                                            Tất cả tài khoản thuộc các Role này sẽ nhìn thấy danh sách nhân sự {targetDepartment} khi tạo yêu cầu.
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <div className="text-xs font-semibold text-slate-700">
+                                            2. Cho phép theo Tài khoản cụ thể (User):
+                                        </div>
+                                        <Select
+                                            mode="multiple"
+                                            allowClear
+                                            showSearch
+                                            placeholder="Tìm và chọn đích danh tài khoản được phép thấy..."
+                                            value={assigneeSelectAllowedUserIds}
+                                            onChange={setAssigneeSelectAllowedUserIds}
+                                            disabled={!canManageAssigneeVisibility}
+                                            className="w-full"
+                                            optionFilterProp="label"
+                                            options={metaUsers.map(u => ({
+                                                value: u.id,
+                                                label: `${u.name} (${u.username}) - ${u.ten_khoa || u.role}`
+                                            }))}
+                                        />
+                                        <div className="text-[11px] text-slate-500">
+                                            Chỉ những tài khoản được chỉ định (hoặc khớp Role bên cạnh) mới nhìn thấy ô chọn người xử lý. Nếu để trống cả 2 ô, toàn bộ Khoa/Phòng vẫn sẽ bị ẩn.
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {canManageAssigneeVisibility && (
+                                <Button
+                                    type="primary"
+                                    onClick={() => handleSaveGeneralConfig()}
+                                    className="w-fit bg-purple-600 hover:bg-purple-500"
+                                >
+                                    Lưu phân quyền hiển thị
                                 </Button>
                             )}
                         </div>
