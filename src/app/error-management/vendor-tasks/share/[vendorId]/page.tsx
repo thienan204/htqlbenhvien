@@ -318,7 +318,7 @@ function VendorTasksShareContent() {
                         <Tooltip
                             title={record.ten_loi && record.ten_loi.length > 50 ? record.ten_loi : undefined}
                             placement="topLeft"
-                            overlayClassName="max-w-[420px]"
+                            classNames={{ root: "max-w-[420px]" }}
                         >
                             <span className="font-semibold text-slate-800 break-words [overflow-wrap:anywhere] leading-relaxed">
                                 {renderTextWithLinks(record.ten_loi)}

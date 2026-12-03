@@ -183,7 +183,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                             <Tooltip 
                                 title={text && text.length > 50 ? text : undefined} 
                                 placement="topLeft"
-                                overlayClassName="max-w-[450px]"
+                                classNames={{ root: "max-w-[450px]" }}
                             >
                                 <span className="min-w-0 break-words leading-relaxed [overflow-wrap:anywhere] cursor-default">
                                     {renderTextWithLinks(text)}
@@ -235,7 +235,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                                 );
                                                 if (strVal.length > 40) {
                                                     return (
-                                                        <Tooltip key={k} title={`${k}: ${strVal}`} placement="topLeft" overlayClassName="max-w-[400px]">
+                                                        <Tooltip key={k} title={`${k}: ${strVal}`} placement="topLeft" classNames={{ root: "max-w-[400px]" }}>
                                                             {tagEl}
                                                         </Tooltip>
                                                     );

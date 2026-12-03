@@ -287,7 +287,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                 <Tooltip
                                     title={ticket.ten_loi && ticket.ten_loi.length > 50 ? ticket.ten_loi : undefined}
                                     placement="topLeft"
-                                    overlayClassName="max-w-[450px]"
+                                    classNames={{ root: "max-w-[450px]" }}
                                 >
                                     <div className="font-semibold text-slate-900 text-sm sm:text-base leading-snug break-words [overflow-wrap:anywhere] cursor-default">
                                         {renderTextWithLinks(ticket.ten_loi)}
