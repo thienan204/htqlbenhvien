@@ -518,9 +518,9 @@ export async function POST(request: Request) {
         const isFocusAssignment = Boolean(isFocusTask) && Boolean(finalAssignee);
 
         let initialStatus = isSelfHandling ? 'IN_PROGRESS' : 'PENDING';
-        if (isFocusAssignment && body.status) {
+        if (body.status) {
             initialStatus = body.status;
-        } else if (isFocusAssignment && !body.status) {
+        } else if (isFocusAssignment) {
             initialStatus = 'IN_PROGRESS'; // Mặc định nhiệm vụ đi khoa phòng/tập trung thì vào việc xử lý luôn
         }
 
@@ -1450,10 +1450,12 @@ export async function PUT(request: Request) {
         });
 
         // Xử lý khi thay đổi cờ "Đi khoa phòng / Xử lý kéo dài" (isFocusTask)
-        if (isFocusTask !== undefined && Boolean(isFocusTask) !== ticket.isFocusTask) {
+        // HOẶC khi bắt đầu thực hiện (chuyển sang IN_PROGRESS) một phiếu Kế hoạch Tập trung (isFocusTask = true)
+        const isStartingFocusPlan = updated.isFocusTask && newStatus === 'IN_PROGRESS' && ticket.status !== 'IN_PROGRESS';
+        if ((isFocusTask !== undefined && Boolean(isFocusTask) !== ticket.isFocusTask) || isStartingFocusPlan) {
             const currentAssignee = updated.assigneeId || user.id;
             try {
-                if (Boolean(isFocusTask) === true) {
+                if (Boolean(updated.isFocusTask) === true) {
                     await prisma.user.update({
                         where: { id: currentAssignee },
                         data: {
@@ -1466,7 +1468,9 @@ export async function PUT(request: Request) {
                             itRequestId: id,
                             senderId: user.id,
                             senderName: (user as any).name || user.username || 'Hệ thống',
-                            content: `🚶 [ĐI KHOA PHÒNG / KÉO DÀI]: Đã bật chế độ xử lý tại hiện trường. Tạm ngưng nhận chia việc tự động cho kỹ thuật viên này.`,
+                            content: isStartingFocusPlan
+                                ? `🎯 [NHẬN VIỆC KẾ HOẠCH TẬP TRUNG]: Đã bắt đầu thực hiện nhiệm vụ tập trung và tự động tạm ngưng nhận chia việc tự động.`
+                                : `🚶 [ĐI KHOA PHÒNG / KÉO DÀI]: Đã bật chế độ xử lý tại hiện trường. Tạm ngưng nhận chia việc tự động cho kỹ thuật viên này.`,
                             isSystem: true
                         }
                     });
@@ -1475,7 +1479,7 @@ export async function PUT(request: Request) {
                         where: {
                             assigneeId: currentAssignee,
                             isFocusTask: true,
-                            status: { in: ['PENDING', 'IN_PROGRESS', 'TRANSFERRING'] },
+                            status: { in: ['IN_PROGRESS', 'TRANSFERRING'] },
                             id: { not: id }
                         }
                     });
@@ -1585,7 +1589,7 @@ export async function PUT(request: Request) {
                         where: {
                             assigneeId: targetAssigneeId,
                             isFocusTask: true,
-                            status: { in: ['PENDING', 'IN_PROGRESS', 'TRANSFERRING'] },
+                            status: { in: ['IN_PROGRESS', 'TRANSFERRING'] },
                             id: { not: id }
                         }
                     });

@@ -173,6 +173,13 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                     </Tag>
                                 </Tooltip>
                             )}
+                            {(record.dynamicFields?.['Thời gian thực hiện'] || record.dynamicFields?.scheduledAt) && (
+                                <Tooltip title="Công việc theo lịch kế hoạch do Lãnh đạo giao">
+                                    <Tag color="indigo" className="m-0 font-semibold border-indigo-300 bg-indigo-50 text-indigo-700 shadow-2xs inline-flex items-center gap-1 cursor-default shrink-0">
+                                        <span>📅 Kế hoạch: {record.dynamicFields['Thời gian thực hiện'] || dayjs(record.dynamicFields.scheduledAt).format('HH:mm DD/MM/YYYY')}</span>
+                                    </Tag>
+                                </Tooltip>
+                            )}
                             <Tooltip 
                                 title={text && text.length > 50 ? text : undefined} 
                                 placement="topLeft"
@@ -203,6 +210,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                         const excludeKeys = [
                                             'Hình ảnh đính kèm', 'Tệp đính kèm', 'File đính kèm', 'Tài liệu đính kèm', 'tệp đính kèm', 'hình ảnh đính kèm',
                                             'Mã LK', 'Lý do phân việc', 'assignReason', 'Lý do tạm dừng', 'pauseReason',
+                                            'scheduledAt', 'Thời gian thực hiện',
                                             'createdById', 'creatorUsername', 'creatorStaffId', 'creatorName', 'senderId', 'nguoi_bao_id', 'ma_nv'
                                         ];
                                         return Object.entries(record.dynamicFields)

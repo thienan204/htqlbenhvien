@@ -294,6 +294,14 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                     </div>
                                 </Tooltip>
 
+                                {(ticket.dynamicFields?.['Thời gian thực hiện'] || ticket.dynamicFields?.scheduledAt) && (
+                                    <div className="mt-1.5">
+                                        <Tag color="indigo" className="m-0 font-semibold border-indigo-300 bg-indigo-50 text-indigo-700 text-xs">
+                                            📅 Kế hoạch: {ticket.dynamicFields['Thời gian thực hiện'] || dayjs(ticket.dynamicFields.scheduledAt).format('HH:mm DD/MM/YYYY')}
+                                        </Tag>
+                                    </div>
+                                )}
+
                                 {ticket.ma_ba && (
                                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                                         <span className="text-xs font-mono font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 inline-flex items-center gap-1">

@@ -1,14 +1,15 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Avatar, Tooltip, Tag, Spin, Button, Collapse } from 'antd';
+import { Avatar, Tooltip, Tag, Spin, Button, Collapse, Popover } from 'antd';
 import { 
     TeamOutlined, 
     ReloadOutlined, 
     AimOutlined, 
     CheckCircleFilled,
     ClockCircleFilled,
-    StopFilled
+    StopFilled,
+    CalendarOutlined
 } from '@ant-design/icons';
 import { formatAvatarUrl } from '@/utils/avatar';
 import { getBasePath } from '@/utils/config';
@@ -42,6 +43,8 @@ interface DepartmentStaffStatusStripProps {
     shiftHours?: any;
     warningConfig?: any;
     onToggleMyAvailability?: () => void;
+    onReceiveTicket?: (ticketId: string) => void;
+    refreshTrigger?: number;
 }
 
 export function DepartmentStaffStatusStrip({
@@ -54,7 +57,9 @@ export function DepartmentStaffStatusStrip({
     dateRange,
     shiftHours,
     warningConfig,
-    onToggleMyAvailability
+    onToggleMyAvailability,
+    onReceiveTicket,
+    refreshTrigger = 0
 }: DepartmentStaffStatusStripProps) {
     const [staffList, setStaffList] = useState<StaffStatusItem[]>([]);
     const [loading, setLoading] = useState(false);
@@ -121,11 +126,11 @@ export function DepartmentStaffStatusStrip({
 
     useEffect(() => {
         fetchStaffStatus();
-    }, [fetchStaffStatus]);
+    }, [fetchStaffStatus, refreshTrigger]);
 
-    // Tính số ticket đang xử lý cho từng nhân sự (đồng bộ theo dateRange nếu có lọc)
+    // Tính số ticket đang xử lý & danh sách việc Kế hoạch chờ nhận cho từng nhân sự (đồng bộ theo dateRange nếu có lọc)
     const staffTicketStats = useMemo(() => {
-        const map = new Map<string, { active: number; done: number; totalPending: number }>();
+        const map = new Map<string, { active: number; done: number; totalPending: number; plannedTickets: Ticket[] }>();
         const start = dateRange && dateRange[0] ? dateRange[0] : null;
         const end = dateRange && dateRange[1] ? dateRange[1] : null;
 
@@ -133,8 +138,14 @@ export function DepartmentStaffStatusStrip({
             const assignee = t.assigneeId || t.transferToId;
             if (!assignee) return;
 
-            const current = map.get(assignee) || { active: 0, done: 0, totalPending: 0 };
+            const current = map.get(assignee) || { active: 0, done: 0, totalPending: 0, plannedTickets: [] };
             const isResolved = ['RESOLVED', 'CLOSED'].includes(t.status);
+
+            // Ghi nhận các phiếu Kế hoạch đang chờ nhận việc (PENDING và có lịch hẹn / isFocusTask)
+            const dyn = (t.dynamicFields as Record<string, any>) || {};
+            if (t.status === 'PENDING' && t.assigneeId === assignee && (dyn.scheduledAt || dyn['Thời gian thực hiện'] || t.isFocusTask)) {
+                current.plannedTickets.push(t);
+            }
 
             // Tính tổng tồn đọng chưa hoàn thành từ trước đến nay
             if (!isResolved) {
@@ -367,11 +378,16 @@ export function DepartmentStaffStatusStrip({
                                 ) : (
                                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 pt-2">
                                         {displayStaff.map(staff => {
-                                            const ticketStat = staffTicketStats.get(staff.id) || { active: 0, done: 0, totalPending: 0 };
+                                            const ticketStat = staffTicketStats.get(staff.id) || { active: 0, done: 0, totalPending: 0, plannedTickets: [] };
                                             const isFocus = Boolean(staff.autoAssignDisabled || staff.focusReason);
                                             const isReady = staff.isAvailable && !isFocus;
                                             const isOff = !staff.isAvailable && !isFocus;
                                             const isSelected = selectedStaffId === staff.id;
+                                            const plannedList = ticketStat.plannedTickets || [];
+                                            const canReceiveForStaff = Boolean(
+                                                onReceiveTicket &&
+                                                (user?.id === staff.id || user?.role === 'ADMIN' || user?.isManager)
+                                            );
 
                                             // Xác định trạng thái hiển thị
                                             let statusBadgeColor = 'bg-slate-400';
@@ -498,6 +514,81 @@ export function DepartmentStaffStatusStrip({
                                                                 </Tooltip>
                                                             )}
                                                         </div>
+
+                                                        {/* Hàng nút Kế hoạch & Nhận việc ngay trên thẻ Nhân viên khi có lịch hẹn */}
+                                                        {plannedList.length > 0 && (
+                                                            <div
+                                                                className="flex items-center gap-1 pt-1 flex-wrap"
+                                                                onClick={(e) => e.stopPropagation()}
+                                                            >
+                                                                {canReceiveForStaff && (
+                                                                    <Tooltip title={`Bắt đầu nhận việc: ${plannedList[0].ten_loi}`}>
+                                                                        <Button
+                                                                            size="small"
+                                                                            type="primary"
+                                                                            onClick={() => onReceiveTicket?.(plannedList[0].id)}
+                                                                            className="!h-5 !px-1.5 !text-[10px] font-semibold bg-green-600 hover:bg-green-500 border-green-600 rounded"
+                                                                        >
+                                                                            Nhận việc
+                                                                        </Button>
+                                                                    </Tooltip>
+                                                                )}
+                                                                <Popover
+                                                                    trigger="click"
+                                                                    placement="bottom"
+                                                                    title={
+                                                                        <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                                                                            <CalendarOutlined className="text-indigo-600" />
+                                                                            Kế hoạch giao cho {staff.name} ({plannedList.length})
+                                                                        </span>
+                                                                    }
+                                                                    content={
+                                                                        <div className="w-[320px] max-w-[85vw] space-y-2 max-h-[260px] overflow-y-auto">
+                                                                            {plannedList.map(pt => {
+                                                                                const ptDyn = (pt.dynamicFields as Record<string, any>) || {};
+                                                                                const timeLabel = ptDyn['Thời gian thực hiện'] || (ptDyn.scheduledAt ? dayjs(ptDyn.scheduledAt).format('HH:mm DD/MM/YYYY') : 'Chờ nhận việc');
+                                                                                return (
+                                                                                    <div key={pt.id} className="p-2 rounded-lg bg-indigo-50/70 border border-indigo-200 space-y-1 text-xs">
+                                                                                        <div className="flex items-center justify-between gap-2">
+                                                                                            <Tag color="indigo" className="m-0 text-[10px] font-semibold">
+                                                                                                📅 {timeLabel}
+                                                                                            </Tag>
+                                                                                            {canReceiveForStaff && (
+                                                                                                <Button
+                                                                                                    size="small"
+                                                                                                    type="primary"
+                                                                                                    onClick={() => onReceiveTicket?.(pt.id)}
+                                                                                                    className="!h-5 !px-2 !text-[10px] bg-green-600 hover:bg-green-500 border-green-600"
+                                                                                                >
+                                                                                                    Nhận việc
+                                                                                                </Button>
+                                                                                            )}
+                                                                                        </div>
+                                                                                        <div className="font-semibold text-slate-800 break-words">
+                                                                                            {pt.ten_loi}
+                                                                                        </div>
+                                                                                        {ptDyn['Người giao việc'] && (
+                                                                                            <div className="text-[11px] text-slate-500">
+                                                                                                Giao bởi: {ptDyn['Người giao việc']}
+                                                                                            </div>
+                                                                                        )}
+                                                                                    </div>
+                                                                                );
+                                                                            })}
+                                                                        </div>
+                                                                    }
+                                                                >
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="default"
+                                                                        icon={<CalendarOutlined className="text-[10px]" />}
+                                                                        className="!h-5 !px-1.5 !text-[10px] font-semibold text-indigo-700 bg-indigo-50 border-indigo-300 hover:!bg-indigo-100 rounded"
+                                                                    >
+                                                                        Kế hoạch ({plannedList.length})
+                                                                    </Button>
+                                                                </Popover>
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </div>
                                             );

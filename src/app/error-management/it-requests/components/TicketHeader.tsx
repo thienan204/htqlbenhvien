@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message } from 'antd';
-import { PlusOutlined, BugOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined } from '@ant-design/icons';
+import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker } from 'antd';
+import { PlusOutlined, BugOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import Link from 'next/link';
+import dayjs, { Dayjs } from 'dayjs';
 
 interface TicketHeaderProps {
     user: any;
@@ -15,7 +16,12 @@ interface TicketHeaderProps {
     autoAssignDisabled?: boolean;
     focusReason?: string;
     togglingFocusMode?: boolean;
-    onToggleFocusMode?: (disabled: boolean, reason?: string, targetUserId?: string) => void;
+    onToggleFocusMode?: (
+        disabled: boolean,
+        reason?: string,
+        targetUserIds?: string | string[],
+        options?: { scheduledAt?: string | null }
+    ) => void;
     staffList?: any[];
 }
 
@@ -37,8 +43,10 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     const [focusPopoverOpen, setFocusPopoverOpen] = useState(false);
     const [reasonInput, setReasonInput] = useState(focusReason);
     const [focusTarget, setFocusTarget] = useState<'SELF' | 'STAFF'>('SELF');
-    const [selectedStaffId, setSelectedStaffId] = useState<string | undefined>(undefined);
+    const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
     const [staffReasonInput, setStaffReasonInput] = useState('');
+    const [useSchedule, setUseSchedule] = useState(false);
+    const [scheduledDateTime, setScheduledDateTime] = useState<Dayjs | null>(null);
 
     useEffect(() => {
         setReasonInput(focusReason);
@@ -75,7 +83,8 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
 
     // Lọc danh sách nhân viên khác để Lãnh đạo giao việc
     const subordinateStaff = (staffList || []).filter((s: any) => s.id !== user?.id);
-    const currentTargetStaff = subordinateStaff.find((s: any) => s.id === selectedStaffId);
+    const selectedStaffObjects = subordinateStaff.filter((s: any) => selectedStaffIds.includes(s.id));
+    const activeFocusInSelection = selectedStaffObjects.filter((s: any) => s.autoAssignDisabled);
 
     return (
         <div className="flex flex-col sm:flex-row sm:justify-between items-start sm:items-center bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-100 gap-4">
@@ -193,111 +202,201 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                 </div>
                                             </div>
                                         ) : (
-                                            /* LOẠI 3: LÃNH ĐẠO PHÒNG GIAO VIỆC TẬP TRUNG CHO NHÂN VIÊN */
+                                            /* LOẠI 3: LÃNH ĐẠO PHÒNG GIAO VIỆC TẬP TRUNG CHO NHÂN VIÊN (CHỌN NHIỀU & ĐẶT LỊCH GIỜ) */
                                             <div className="space-y-3">
                                                 <p className="text-xs text-slate-500 m-0 leading-relaxed">
-                                                    👑 <strong>Lãnh đạo phân công nhiệm vụ tập trung / đi khoa phòng</strong> cho nhân viên. Hệ thống sẽ tạm ngưng chia việc tự động cho nhân viên này và tự động tạo phiếu chỉ đạo.
+                                                    👑 <strong>Lãnh đạo phân công nhiệm vụ tập trung / kế hoạch</strong> cho một hoặc nhiều nhân viên cùng lúc.
                                                 </p>
                                                 <div>
-                                                    <label className="text-xs font-semibold text-purple-900 block mb-1">Chọn nhân viên phòng {targetDepartment}:</label>
+                                                    <div className="flex items-center justify-between mb-1">
+                                                        <label className="text-xs font-semibold text-purple-900">
+                                                            Chọn nhân viên phòng {targetDepartment} ({selectedStaffIds.length}):
+                                                        </label>
+                                                        {subordinateStaff.length > 0 && (
+                                                            <div className="flex items-center gap-2 text-[11px]">
+                                                                <button
+                                                                    type="button"
+                                                                    className="text-blue-600 hover:underline font-medium bg-transparent border-0 p-0 cursor-pointer"
+                                                                    onClick={() => setSelectedStaffIds(subordinateStaff.map((s: any) => s.id))}
+                                                                >
+                                                                    Chọn tất cả
+                                                                </button>
+                                                                {selectedStaffIds.length > 0 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="text-slate-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                                                                        onClick={() => setSelectedStaffIds([])}
+                                                                    >
+                                                                        Bỏ chọn
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                     <Select
-                                                        placeholder="Chọn nhân viên thực hiện nhiệm vụ..."
-                                                        value={selectedStaffId}
-                                                        onChange={(val) => {
-                                                            setSelectedStaffId(val);
-                                                            const staff = subordinateStaff.find((s: any) => s.id === val);
-                                                            if (staff?.autoAssignDisabled && staff?.focusReason) {
-                                                                setStaffReasonInput(staff.focusReason);
-                                                            } else {
-                                                                setStaffReasonInput('');
-                                                            }
-                                                        }}
+                                                        mode="multiple"
+                                                        allowClear
+                                                        showSearch
+                                                        maxTagCount="responsive"
+                                                        placeholder="Chọn một hoặc nhiều nhân viên thực hiện..."
+                                                        value={selectedStaffIds}
+                                                        onChange={(vals: string[]) => setSelectedStaffIds(vals)}
+                                                        optionFilterProp="label"
                                                         className="w-full text-xs"
                                                         size="middle"
-                                                    >
-                                                        {subordinateStaff.map((staff: any) => {
+                                                        options={subordinateStaff.map((staff: any) => {
                                                             let statusText = '🟢 Sẵn sàng';
                                                             if (staff.autoAssignDisabled) {
-                                                                statusText = `🎯 Đang tập trung: ${staff.focusReason || 'Việc riêng'}`;
+                                                                statusText = `🎯 Đang tập trung`;
                                                             } else if (!staff.isAvailable) {
                                                                 statusText = '🔴 Tắt nhận việc';
                                                             }
-                                                            return (
-                                                                <Select.Option key={staff.id} value={staff.id}>
-                                                                    <div className="flex items-center justify-between text-xs py-0.5">
-                                                                        <span><b>{staff.name || staff.username}</b> ({staff.chuc_vu || 'KTV'})</span>
-                                                                        <span className="text-[11px] text-slate-500">{statusText}</span>
-                                                                    </div>
-                                                                </Select.Option>
-                                                            );
+                                                            return {
+                                                                value: staff.id,
+                                                                label: `${staff.name || staff.username} (${staff.chuc_vu || 'KTV'}) - ${statusText}`
+                                                            };
                                                         })}
-                                                    </Select>
+                                                    />
                                                 </div>
 
-                                                {currentTargetStaff?.autoAssignDisabled ? (
-                                                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
-                                                        <div className="text-xs text-amber-900 font-semibold flex items-center gap-1.5">
-                                                            <AimOutlined className="text-amber-600" />
-                                                            <span>{currentTargetStaff.name || currentTargetStaff.username} hiện ĐANG TẬP TRUNG:</span>
-                                                        </div>
-                                                        <div className="text-xs text-slate-700 italic bg-white p-2 rounded border border-amber-100">
-                                                            "{currentTargetStaff.focusReason || 'Không có mô tả'}"
-                                                        </div>
-                                                        <div className="flex justify-end gap-2 pt-1">
-                                                            <Button size="small" onClick={() => setFocusPopoverOpen(false)}>Đóng</Button>
-                                                            <Button 
-                                                                size="small" 
-                                                                type="primary" 
+                                                {/* Nếu trong nhóm chọn có người đang bật tập trung: hiển thị trạng thái & nút Hủy tập trung nhanh */}
+                                                {activeFocusInSelection.length > 0 && (
+                                                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
+                                                        <div className="text-[11px] text-amber-900 font-semibold flex items-center justify-between gap-2">
+                                                            <span className="flex items-center gap-1">
+                                                                <AimOutlined className="text-amber-600" />
+                                                                {activeFocusInSelection.length} nhân viên đang tập trung: {activeFocusInSelection.map((s: any) => s.name || s.username).join(', ')}
+                                                            </span>
+                                                            <Button
+                                                                size="small"
                                                                 danger
+                                                                type="primary"
                                                                 loading={togglingFocusMode}
                                                                 onClick={() => {
-                                                                    onToggleFocusMode?.(false, '', selectedStaffId);
+                                                                    onToggleFocusMode?.(false, '', activeFocusInSelection.map((s: any) => s.id));
                                                                     setFocusPopoverOpen(false);
                                                                 }}
+                                                                className="text-[11px] h-6 px-2 shrink-0"
                                                             >
-                                                                Hủy tập trung & Mở lại nhận việc
-                                                            </Button>
-                                                        </div>
-                                                    </div>
-                                                ) : (
-                                                    <div>
-                                                        <label className="text-xs font-semibold text-purple-900 block mb-1">Nhiệm vụ / Công việc giao cho nhân viên:</label>
-                                                        <Input.TextArea 
-                                                            placeholder="Ví dụ: Đi kiểm tra chuẩn bị trước khám sức khoẻ, Xử lý mạng Khoa Cấp cứu..." 
-                                                            value={staffReasonInput}
-                                                            onChange={(e) => setStaffReasonInput(e.target.value)}
-                                                            rows={3}
-                                                            showCount
-                                                            style={{ resize: 'vertical' }}
-                                                            className="rounded-lg text-xs"
-                                                        />
-                                                        <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                                                            <Button size="small" onClick={() => setFocusPopoverOpen(false)}>Đóng</Button>
-                                                            <Button 
-                                                                size="small" 
-                                                                type="primary" 
-                                                                loading={togglingFocusMode}
-                                                                disabled={!selectedStaffId}
-                                                                className="bg-purple-600 hover:bg-purple-700 border-purple-600 text-white"
-                                                                onClick={() => {
-                                                                    if (!selectedStaffId) {
-                                                                        message.warning('Vui lòng chọn nhân viên được giao việc!');
-                                                                        return;
-                                                                    }
-                                                                    if (!staffReasonInput.trim()) {
-                                                                        message.warning('Vui lòng nhập nhiệm vụ tập trung!');
-                                                                        return;
-                                                                    }
-                                                                    onToggleFocusMode?.(true, staffReasonInput, selectedStaffId);
-                                                                    setStaffReasonInput('');
-                                                                    setFocusPopoverOpen(false);
-                                                                }}
-                                                            >
-                                                                ⚡ Giao việc & Bật tập trung
+                                                                Hủy tập trung ({activeFocusInSelection.length})
                                                             </Button>
                                                         </div>
                                                     </div>
                                                 )}
+
+                                                {/* Tùy chọn Chọn ngày giờ thực hiện (Kế hoạch) */}
+                                                <div className="p-2.5 bg-blue-50/60 border border-blue-200/80 rounded-xl space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-xs font-semibold text-blue-950 flex items-center gap-1.5">
+                                                            <CalendarOutlined className="text-blue-600" />
+                                                            Hẹn ngày giờ thực hiện (Kế hoạch)
+                                                        </span>
+                                                        <Switch
+                                                            size="small"
+                                                            checked={useSchedule}
+                                                            onChange={(checked) => {
+                                                                setUseSchedule(checked);
+                                                                if (checked && !scheduledDateTime) {
+                                                                    setScheduledDateTime(dayjs().add(1, 'hour').minute(0).second(0));
+                                                                }
+                                                            }}
+                                                            checkedChildren="Hẹn giờ"
+                                                            unCheckedChildren="Làm ngay"
+                                                        />
+                                                    </div>
+
+                                                    {useSchedule ? (
+                                                        <div className="space-y-1.5">
+                                                            <DatePicker
+                                                                showTime={{ format: 'HH:mm' }}
+                                                                format="DD/MM/YYYY HH:mm"
+                                                                placeholder="Chọn ngày & giờ thực hiện..."
+                                                                value={scheduledDateTime}
+                                                                onChange={(val) => setScheduledDateTime(val)}
+                                                                className="w-full"
+                                                                size="small"
+                                                                disabledDate={(current) => current && current.isBefore(dayjs().startOf('day'))}
+                                                            />
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className="text-[10px] text-slate-500">Chọn nhanh:</span>
+                                                                <Button
+                                                                    size="small"
+                                                                    className="text-[10px] h-5 px-1.5"
+                                                                    onClick={() => setScheduledDateTime(dayjs().hour(14).minute(0).second(0))}
+                                                                >
+                                                                    <ClockCircleOutlined /> 14:00 hôm nay
+                                                                </Button>
+                                                                <Button
+                                                                    size="small"
+                                                                    className="text-[10px] h-5 px-1.5"
+                                                                    onClick={() => setScheduledDateTime(dayjs().add(1, 'day').hour(8).minute(0).second(0))}
+                                                                >
+                                                                    <ClockCircleOutlined /> 08:00 ngày mai
+                                                                </Button>
+                                                            </div>
+                                                            <div className="text-[11px] text-blue-700 leading-snug">
+                                                                📌 Sẽ tạo phiếu <b>Kế hoạch</b> chờ nhận việc (chưa khóa nhận việc tự động ngay). Đến giờ nhân viên bấm <b>Nhận việc</b> sẽ tự bật tập trung.
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        <div className="text-[11px] text-slate-500">
+                                                            ⚡ Không hẹn giờ: Sẽ <b>bật Chế độ tập trung ngay</b> cho nhân viên và tạo phiếu đang xử lý.
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <div>
+                                                    <label className="text-xs font-semibold text-purple-900 block mb-1">Nhiệm vụ / Công việc giao cho nhân viên:</label>
+                                                    <Input.TextArea 
+                                                        placeholder="Ví dụ: Đi kiểm tra chuẩn bị trước khám sức khoẻ, Xử lý mạng Khoa Cấp cứu..." 
+                                                        value={staffReasonInput}
+                                                        onChange={(e) => setStaffReasonInput(e.target.value)}
+                                                        rows={3}
+                                                        showCount
+                                                        style={{ resize: 'vertical' }}
+                                                        className="rounded-lg text-xs"
+                                                    />
+                                                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 mt-2">
+                                                        <Button size="small" onClick={() => setFocusPopoverOpen(false)}>Đóng</Button>
+                                                        <Button 
+                                                            size="small" 
+                                                            type="primary" 
+                                                            loading={togglingFocusMode}
+                                                            disabled={selectedStaffIds.length === 0}
+                                                            className={useSchedule ? 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white' : 'bg-purple-600 hover:bg-purple-700 border-purple-600 text-white'}
+                                                            onClick={() => {
+                                                                if (selectedStaffIds.length === 0) {
+                                                                    message.warning('Vui lòng chọn ít nhất 1 nhân viên được giao việc!');
+                                                                    return;
+                                                                }
+                                                                if (useSchedule && !scheduledDateTime) {
+                                                                    message.warning('Vui lòng chọn ngày giờ thực hiện kế hoạch!');
+                                                                    return;
+                                                                }
+                                                                if (!staffReasonInput.trim()) {
+                                                                    message.warning('Vui lòng nhập nhiệm vụ tập trung!');
+                                                                    return;
+                                                                }
+                                                                onToggleFocusMode?.(
+                                                                    true,
+                                                                    staffReasonInput,
+                                                                    selectedStaffIds,
+                                                                    { scheduledAt: useSchedule && scheduledDateTime ? scheduledDateTime.toISOString() : null }
+                                                                );
+                                                                setStaffReasonInput('');
+                                                                setSelectedStaffIds([]);
+                                                                setUseSchedule(false);
+                                                                setScheduledDateTime(null);
+                                                                setFocusPopoverOpen(false);
+                                                            }}
+                                                        >
+                                                            {useSchedule
+                                                                ? `📅 Giao kế hoạch (${selectedStaffIds.length} NV)`
+                                                                : `⚡ Giao việc & Bật tập trung (${selectedStaffIds.length} NV)`
+                                                            }
+                                                        </Button>
+                                                    </div>
+                                                </div>
                                             </div>
                                         )}
                                     </div>

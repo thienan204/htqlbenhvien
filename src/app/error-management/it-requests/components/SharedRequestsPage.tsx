@@ -85,6 +85,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
     const [viewMode, setViewMode] = useState<'AUTO' | 'CARD' | 'TABLE'>('AUTO');
     const [onlyUnread, setOnlyUnread] = useState(false);
     const [selectedStaffFilter, setSelectedStaffFilter] = useState<string | null>(null);
+    const [staffStripRefreshKey, setStaffStripRefreshKey] = useState(0);
 
     const [togglingFocusMode, setTogglingFocusMode] = useState(false);
 
@@ -341,46 +342,76 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         }
     };
 
-    const handleToggleFocusMode = async (disabled: boolean, reason?: string, targetUserId?: string) => {
+    const handleToggleFocusMode = async (
+        disabled: boolean,
+        reason?: string,
+        targetUserIds?: string | string[],
+        options?: { scheduledAt?: string | null }
+    ) => {
         if (!user) return;
-        const targetId = targetUserId || user.id;
-        const isSelf = targetId === user.id;
-        const targetStaff = itUsers.find((u: any) => u.id === targetId);
-        const staffName = targetStaff?.name || targetStaff?.username || 'nhân viên';
+        const targetIds: string[] = Array.isArray(targetUserIds)
+            ? targetUserIds.filter(Boolean)
+            : [targetUserIds || user.id];
+
+        if (targetIds.length === 0) return;
+
+        const isSingleSelf = targetIds.length === 1 && targetIds[0] === user.id;
+        const staffNames = targetIds.map(id => {
+            const found = itUsers.find((u: any) => u.id === id);
+            return found?.name || found?.username || 'nhân viên';
+        });
+        const staffNamesStr = staffNames.join(', ');
+        const scheduledAt = options?.scheduledAt || null;
+        const isScheduledPlan = Boolean(disabled && scheduledAt);
 
         setTogglingFocusMode(true);
         try {
             const taskReason = reason?.trim() || 'Nhiệm vụ tập trung';
 
-            // 1. Cập nhật trạng thái miễn chia việc tự động trong duty-roster
-            const res = await fetch(`${getBasePath()}/api/error-management/duty-roster`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    targetDepartment,
-                    users: [{ 
-                        id: targetId, 
-                        isAvailable: isSelf ? (disabled ? true : isAvailable) : undefined,
+            // 1. Nếu KHÔNG phải giao kế hoạch hẹn giờ tương lai: Cập nhật trạng thái miễn chia việc tự động ngay trong duty-roster
+            let rosterData: any = null;
+            if (!isScheduledPlan) {
+                const rosterPayloadUsers = targetIds.map(id => {
+                    const isSelfId = id === user.id;
+                    return {
+                        id,
+                        isAvailable: isSelfId ? (disabled ? true : isAvailable) : undefined,
                         autoAssignDisabled: disabled,
                         focusReason: disabled ? taskReason : null
-                    }]
-                })
-            });
-            const data = await res.json();
+                    };
+                });
 
-            if (res.ok) {
-                if (isSelf) {
+                const res = await fetch(`${getBasePath()}/api/error-management/duty-roster`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        targetDepartment,
+                        users: rosterPayloadUsers
+                    })
+                });
+                rosterData = await res.json();
+
+                if (!res.ok) {
+                    message.error(rosterData?.error || 'Lỗi khi cập nhật trạng thái');
+                    return;
+                }
+
+                if (targetIds.includes(user.id)) {
                     if (disabled && !isAvailable) {
                         setIsAvailable(true);
                     }
                     setAutoAssignDisabled(disabled);
                     setFocusReason(disabled ? taskReason : '');
                 }
+            }
 
-                // 2. NẾU BẬT TẬP TRUNG (disabled === true): Tự động tạo luôn một Phiếu Yêu cầu
-                if (disabled) {
-                    try {
-                        const createRes = await fetch(`${getBasePath()}/api/error-management/it-requests`, {
+            // 2. NẾU BẬT TẬP TRUNG hoặc GIAO KẾ HOẠCH HẸN GIỜ: Tự động tạo phiếu cho từng nhân viên được chọn
+            if (disabled) {
+                try {
+                    const scheduledLabel = scheduledAt ? dayjs(scheduledAt).format('HH:mm DD/MM/YYYY') : null;
+                    const createPromises = targetIds.map(targetId => {
+                        const isSelfId = targetId === user.id;
+                        return fetch(`${getBasePath()}/api/error-management/it-requests`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -388,70 +419,77 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 category: 'SOFTWARE',
                                 targetDepartment: targetDepartment || 'CNTT',
                                 assigneeId: targetId,
-                                selfAssign: isSelf,
+                                selfAssign: isSelfId && !isScheduledPlan,
                                 isFocusTask: true,
                                 focusReason: taskReason,
-                                status: 'IN_PROGRESS',
+                                status: isScheduledPlan ? 'PENDING' : 'IN_PROGRESS',
                                 ma_khoa: user.ma_khoa || targetDepartment || 'CNTT',
                                 nguoi_bao_id: (user as any).staff?.id || user.id,
                                 sdt: (user as any).staff?.so_dien_thoai || (user as any).phone || '',
                                 dynamicFields: {
-                                    'Loại yêu cầu': isSelf ? 'Nhiệm vụ tập trung (Cá nhân tự tạo)' : 'Nhiệm vụ tập trung (Lãnh đạo giao việc)',
-                                    'Người giao việc': isSelf ? undefined : (user.name || user.username),
+                                    'Loại yêu cầu': isScheduledPlan
+                                        ? 'Kế hoạch tập trung (Lãnh đạo giao)'
+                                        : (isSelfId ? 'Nhiệm vụ tập trung (Cá nhân tự tạo)' : 'Nhiệm vụ tập trung (Lãnh đạo giao việc)'),
+                                    'Người giao việc': isSelfId ? undefined : (user.name || user.username),
                                     'Người báo': user.name || user.username,
                                     'Lý do tập trung': taskReason,
+                                    ...(scheduledAt ? { scheduledAt, 'Thời gian thực hiện': scheduledLabel } : {}),
                                     'Tự động tạo': true
                                 }
                             })
                         });
+                    });
 
-                        if (createRes.ok) {
-                            if (isSelf) {
-                                message.success(`Đã bật Chế độ tập trung và tự động tạo Yêu cầu: "${taskReason}"!`);
-                            } else {
-                                message.success(`Đã giao việc tập trung cho ${staffName} và tạo Yêu cầu: "${taskReason}"!`);
-                            }
-                            fetchTickets();
+                    const responses = await Promise.all(createPromises);
+                    const successCount = responses.filter(r => r.ok).length;
+
+                    if (successCount > 0) {
+                        if (isScheduledPlan) {
+                            message.success(`Đã giao kế hoạch tập trung (${scheduledLabel}) cho ${staffNamesStr}!`);
+                        } else if (isSingleSelf) {
+                            message.success(`Đã bật Chế độ tập trung và tự động tạo Yêu cầu: "${taskReason}"!`);
                         } else {
-                            message.success(isSelf ? 'Đã bật Chế độ tập trung!' : `Đã chuyển ${staffName} sang Chế độ tập trung!`);
+                            message.success(`Đã giao việc tập trung cho ${staffNamesStr} và tạo ${successCount} Yêu cầu!`);
                         }
-                    } catch (createErr) {
-                        console.error('Lỗi tự động tạo yêu cầu tập trung:', createErr);
-                        message.success(isSelf ? 'Đã bật Chế độ tập trung!' : `Đã chuyển ${staffName} sang Chế độ tập trung!`);
-                    }
-
-                    // Cảnh báo nếu cả phòng không còn ai nhận việc tự động
-                    if (data?.allStaffOff) {
-                        Modal.warning({
-                            title: <span className="text-amber-600 font-bold text-base">⚠️ CẢNH BÁO: PHÒNG {targetDepartment} KHÔNG CÒN AI NHẬN VIỆC TỰ ĐỘNG!</span>,
-                            content: (
-                                <div className="space-y-2 text-slate-700 py-1 text-sm">
-                                    <p>Nhân viên <strong>{staffName}</strong> vừa được chuyển sang <strong>Chế độ tập trung</strong> (miễn chia việc tự động).</p>
-                                    <p className="text-amber-800 font-medium bg-amber-50 p-2.5 rounded-lg border border-amber-200">
-                                        🚨 Hiện tại phòng <strong>{targetDepartment}</strong> KHÔNG CÒN nhân viên nào khác sẵn sàng nhận việc tự động!
-                                    </p>
-                                    <p className="text-xs text-slate-500">
-                                        Hệ thống đã tự động gửi cảnh báo khẩn cấp lên nhóm Telegram để nhắc nhở nhân viên ca trực.
-                                    </p>
-                                </div>
-                            ),
-                            okText: 'Tôi đã hiểu',
-                            width: 520
-                        });
-                    }
-                } else {
-                    if (isSelf) {
-                        message.success('Đã tắt chế độ tập trung, bạn sẽ tiếp tục nhận việc tự động từ khoa phòng!');
+                        fetchTickets();
                     } else {
-                        message.success(`Đã tắt chế độ tập trung cho ${staffName}. Nhân viên sẽ tiếp tục nhận việc tự động!`);
+                        message.success(isSingleSelf ? 'Đã bật Chế độ tập trung!' : `Đã chuyển ${staffNamesStr} sang Chế độ tập trung!`);
                     }
-                    fetchTickets();
+                } catch (createErr) {
+                    console.error('Lỗi tự động tạo yêu cầu tập trung:', createErr);
+                    message.success(isSingleSelf ? 'Đã bật Chế độ tập trung!' : `Đã chuyển ${staffNamesStr} sang Chế độ tập trung!`);
                 }
 
-                await fetchITUsers();
+                // Cảnh báo nếu cả phòng không còn ai nhận việc tự động
+                if (rosterData?.allStaffOff) {
+                    Modal.warning({
+                        title: <span className="text-amber-600 font-bold text-base">⚠️ CẢNH BÁO: PHÒNG {targetDepartment} KHÔNG CÒN AI NHẬN VIỆC TỰ ĐỘNG!</span>,
+                        content: (
+                            <div className="space-y-2 text-slate-700 py-1 text-sm">
+                                <p>Nhân viên <strong>{staffNamesStr}</strong> vừa được chuyển sang <strong>Chế độ tập trung</strong> (miễn chia việc tự động).</p>
+                                <p className="text-amber-800 font-medium bg-amber-50 p-2.5 rounded-lg border border-amber-200">
+                                    🚨 Hiện tại phòng <strong>{targetDepartment}</strong> KHÔNG CÒN nhân viên nào khác sẵn sàng nhận việc tự động!
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                    Hệ thống đã tự động gửi cảnh báo khẩn cấp lên nhóm Telegram để nhắc nhở nhân viên ca trực.
+                                </p>
+                            </div>
+                        ),
+                        okText: 'Tôi đã hiểu',
+                        width: 520
+                    });
+                }
             } else {
-                message.error(data?.error || 'Lỗi khi cập nhật trạng thái');
+                if (isSingleSelf) {
+                    message.success('Đã tắt chế độ tập trung, bạn sẽ tiếp tục nhận việc tự động từ khoa phòng!');
+                } else {
+                    message.success(`Đã tắt chế độ tập trung cho ${staffNamesStr}. Nhân viên sẽ tiếp tục nhận việc tự động!`);
+                }
+                fetchTickets();
             }
+
+            await fetchITUsers();
+            setStaffStripRefreshKey(prev => prev + 1);
         } catch (error) {
             message.error('Lỗi kết nối');
         } finally {
@@ -489,6 +527,12 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 shiftHours={shiftHours}
                 warningConfig={warningConfig}
                 onToggleMyAvailability={!isAvailable ? () => handleToggleAvailability(true) : undefined}
+                onReceiveTicket={async (ticketId: string) => {
+                    await handleReceiveTicketById(ticketId);
+                    await fetchITUsers();
+                    setStaffStripRefreshKey(prev => prev + 1);
+                }}
+                refreshTrigger={staffStripRefreshKey}
             />
 
             {/* Thanh bộ lọc: Tối ưu responsive đầy đủ cho cả Mobile và Desktop */}

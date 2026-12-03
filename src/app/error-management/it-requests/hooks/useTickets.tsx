@@ -173,9 +173,10 @@ export const useTickets = (
             if (ticket.status === 'TRANSFERRING' && ticket.transferToId === user?.id) {
                 payload = { id: ticket.id, action: 'ACCEPT_TRANSFER', keepFocusTaskRunning };
             } else {
+                const targetAssignee = ticket.assigneeId || user?.id;
                 payload = {
                     id: ticket.id,
-                    assigneeId: user?.id,
+                    assigneeId: targetAssignee,
                     status: 'IN_PROGRESS',
                     keepFocusTaskRunning
                 };
@@ -194,9 +195,9 @@ export const useTickets = (
                         return {
                             ...t,
                             status: 'IN_PROGRESS',
-                            assigneeId: user?.id,
-                            assigneeName: user?.name || user?.username,
-                            assigneePhone: user?.phone || user?.staff?.so_dien_thoai || t.assigneePhone,
+                            assigneeId: ticket.assigneeId || user?.id,
+                            assigneeName: ticket.assigneeName || user?.name || user?.username,
+                            assigneePhone: ticket.assigneePhone || user?.phone || user?.staff?.so_dien_thoai,
                             startedAt: t.startedAt || new Date().toISOString()
                         };
                     }
