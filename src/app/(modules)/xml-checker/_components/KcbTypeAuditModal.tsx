@@ -52,6 +52,7 @@ import {
     formatOutOfHoursOrderSummary,
     KCB_TYPE_ERROR_META,
     KcbTypeAuditOptions,
+    KcbTypeCodeSummary,
     KcbTypeDepartmentSummary,
     KcbTypeErrorType,
     KcbTypeRecordAudit,
@@ -84,6 +85,7 @@ const formatDurationText = (minutes: number): string => {
 };
 
 const ERROR_TYPE_LIST: KcbTypeErrorType[] = [
+    '01_INVALID_BED_OR_INPATIENT',
     '02_HAS_PL1_DISEASE',
     '05_08_NO_PL1_DISEASE',
     '03_UNDER_4H',
@@ -91,6 +93,10 @@ const ERROR_TYPE_LIST: KcbTypeErrorType[] = [
     '04_OVERNIGHT',
     '04_INPATIENT_BED',
     '05_HAS_DVKT',
+    '06_INVALID_FOR_HOSPITAL',
+    '07_NON_DRUG_COST',
+    '08_NO_DVKT',
+    '09_OVER_4H_OR_BED',
 ];
 
 export default function KcbTypeAuditModal({
@@ -218,12 +224,23 @@ export default function KcbTypeAuditModal({
 
     const handleQuickKpiClick = (errType: KcbTypeErrorType | 'ALL') => {
         setShowErrorsOnly(true);
+        setFilterMaLoaiKcb('ALL');
+        setFilterDept('ALL');
+        setSearchText('');
         setFilterErrorType(errType);
         setActiveTab('detail');
     };
 
+    const handleResetTableFilters = () => {
+        setFilterErrorType('ALL');
+        setFilterMaLoaiKcb('ALL');
+        setFilterDept('ALL');
+        setSearchText('');
+        setShowErrorsOnly(true);
+    };
+
     // Xuất Excel nhiều sheet chuyên nghiệp
-    const handleExportExcel = async () => {
+    const handleExportExcel = async (exportMode: 'FILTERED' | 'ALL_ERRORS' = 'FILTERED') => {
         try {
             setExporting(true);
             const workbook = new ExcelJS.Workbook();
@@ -251,13 +268,13 @@ export default function KcbTypeAuditModal({
             const wsDept = workbook.addWorksheet('Tong_Hop_Theo_Khoa', {
                 views: [{ state: 'frozen', ySplit: 4 }],
             });
-            wsDept.mergeCells('A1:L1');
+            wsDept.mergeCells('A1:R1');
             wsDept.getCell('A1').value = 'BÁO CÁO TỔNG HỢP RÀ SOÁT MÃ LOẠI KCB (THÔNG TƯ 25/2025/TT-BYT)';
             wsDept.getCell('A1').font = { name: 'Arial', size: 14, bold: true, color: { argb: 'FF1E3A8A' } };
             wsDept.getCell('A1').alignment = { vertical: 'middle', horizontal: 'center' };
             wsDept.getRow(1).height = 28;
 
-            wsDept.mergeCells('A2:L2');
+            wsDept.mergeCells('A2:R2');
             wsDept.getCell('A2').value = `Ngày xuất: ${dayjs().format('DD/MM/YYYY HH:mm')} | Tổng hồ sơ: ${batchResult.totalRecords} | Hồ sơ sai loại KCB: ${batchResult.totalErrors} | Danh mục PL I TT25: ${Object.keys(pl1IcdMap).length} mã`;
             wsDept.getCell('A2').font = { name: 'Arial', size: 10, italic: true, color: { argb: 'FF475569' } };
             wsDept.getCell('A2').alignment = { vertical: 'middle', horizontal: 'center' };
@@ -270,13 +287,18 @@ export default function KcbTypeAuditModal({
                 'Tổng Hồ sơ',
                 'Số HS Sai',
                 'Tỷ lệ đúng (%)',
-                '02 → 05/08 (PL I TT25)',
-                '05/08 → 02 (Ngược PL I)',
-                '03 → 09 (< 4h)',
-                '04 → 09 (< 4h)',
-                '04 Qua đêm (17h-07h)',
+                '01 Lỗi',
+                '02 → 05/08',
+                '05/08 → 02',
+                '03 → 09 (<4h)',
+                '04 → 09 (<4h)',
+                '04 Ngoài giờ',
                 '04 Giường NT',
-                '05 → 08 (Có DVKT)',
+                '05 → 08 (DVKT)',
+                '06 Sai tuyến',
+                '07 Ngoài thuốc',
+                '08 → 05',
+                '09 → 03',
             ];
             wsDept.columns = [
                 { width: 6 },
@@ -285,19 +307,19 @@ export default function KcbTypeAuditModal({
                 { width: 12 },
                 { width: 12 },
                 { width: 14 },
-                { width: 16 },
-                { width: 16 },
+                { width: 10 },
+                { width: 13 },
+                { width: 13 },
+                { width: 13 },
+                { width: 13 },
+                { width: 13 },
+                { width: 13 },
                 { width: 14 },
+                { width: 13 },
                 { width: 14 },
-                { width: 16 },
-                { width: 14 },
-                { width: 16 },
+                { width: 11 },
+                { width: 11 },
             ];
-            // Adjust merge to M because 13 cols
-            wsDept.unMergeCells('A1:L1');
-            wsDept.mergeCells('A1:M1');
-            wsDept.unMergeCells('A2:L2');
-            wsDept.mergeCells('A2:M2');
 
             const deptHeaderRow = wsDept.getRow(4);
             deptHeaderRow.values = deptHeaders;
@@ -311,6 +333,7 @@ export default function KcbTypeAuditModal({
                     d.totalRecords,
                     d.errorRecords,
                     d.complianceRate,
+                    d.countByType['01_INVALID_BED_OR_INPATIENT'],
                     d.countByType['02_HAS_PL1_DISEASE'],
                     d.countByType['05_08_NO_PL1_DISEASE'],
                     d.countByType['03_UNDER_4H'],
@@ -318,6 +341,10 @@ export default function KcbTypeAuditModal({
                     d.countByType['04_OVERNIGHT'],
                     d.countByType['04_INPATIENT_BED'],
                     d.countByType['05_HAS_DVKT'],
+                    d.countByType['06_INVALID_FOR_HOSPITAL'],
+                    d.countByType['07_NON_DRUG_COST'],
+                    d.countByType['08_NO_DVKT'],
+                    d.countByType['09_OVER_4H_OR_BED'],
                 ]);
                 row.eachCell((cell, colNumber) => {
                     cell.font = { name: 'Arial', size: 10 };
@@ -332,11 +359,78 @@ export default function KcbTypeAuditModal({
                 });
             });
 
+            // === SHEET 1B: TONG HOP THEO MA LOAI KCB (01 - 11) ===
+            const wsKcb = workbook.addWorksheet('Tong_Hop_Theo_Ma_KCB', {
+                views: [{ state: 'frozen', ySplit: 4 }],
+            });
+            wsKcb.mergeCells('A1:H1');
+            wsKcb.getCell('A1').value = 'THỐNG KÊ RÀ SOÁT ĐẦY ĐỦ THEO TỪNG MÃ LOẠI KCB (01 - 11)';
+            wsKcb.getCell('A1').font = { name: 'Arial', size: 13, bold: true, color: { argb: 'FF1E3A8A' } };
+            wsKcb.getCell('A1').alignment = { vertical: 'middle', horizontal: 'center' };
+            wsKcb.getRow(1).height = 26;
+
+            wsKcb.mergeCells('A2:H2');
+            wsKcb.getCell('A2').value = `Ngày xuất: ${dayjs().format('DD/MM/YYYY HH:mm')} | Tổng hồ sơ: ${batchResult.totalRecords} | Tổng vi phạm: ${batchResult.totalErrors}`;
+            wsKcb.getCell('A2').font = { name: 'Arial', size: 10, italic: true, color: { argb: 'FF475569' } };
+            wsKcb.getCell('A2').alignment = { vertical: 'middle', horizontal: 'center' };
+            wsKcb.getRow(2).height = 20;
+
+            wsKcb.columns = [
+                { width: 12 },
+                { width: 34 },
+                { width: 12 },
+                { width: 12 },
+                { width: 12 },
+                { width: 14 },
+                { width: 38 },
+                { width: 48 },
+            ];
+            const kcbHeaderRow = wsKcb.getRow(4);
+            kcbHeaderRow.values = [
+                'Mã KCB',
+                'Tên loại hình KCB',
+                'Tổng HS',
+                'Hợp lệ',
+                'Vi phạm',
+                'Tỷ lệ đúng (%)',
+                'Chi tiết lỗi phát hiện',
+                'Phạm vi quy tắc rà soát',
+            ];
+            styleHeaderRow(kcbHeaderRow, 'FF1D4ED8');
+
+            batchResult.kcbCodeSummaries.forEach(item => {
+                const row = wsKcb.addRow([
+                    item.maLoaiKcb,
+                    item.tenLoaiKcb,
+                    item.totalRecords,
+                    item.validRecords,
+                    item.errorRecords,
+                    item.complianceRate,
+                    item.errorBreakdownText || '-',
+                    item.auditScopeNote,
+                ]);
+                row.eachCell((cell, col) => {
+                    cell.font = { name: 'Arial', size: 10 };
+                    cell.border = borderThin;
+                    cell.alignment = {
+                        vertical: 'middle',
+                        horizontal: [1, 3, 4, 5, 6].includes(col) ? 'center' : 'left',
+                        wrapText: true,
+                    };
+                    if (col === 5 && item.errorRecords > 0) {
+                        cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFDC2626' } };
+                    }
+                });
+            });
+
             // === SHEET 2: CHI TIET VI PHAM ===
             const wsDetail = workbook.addWorksheet('Chi_Tiet_Vi_Pham', {
                 views: [{ state: 'frozen', ySplit: 4 }],
             });
-            const exportList = filteredAudits;
+            const exportList =
+                exportMode === 'ALL_ERRORS' || (filteredAudits.length === 0 && batchResult.errorAudits.length > 0)
+                    ? batchResult.errorAudits
+                    : filteredAudits;
             wsDetail.mergeCells('A1:X1');
             wsDetail.getCell('A1').value = `CHI TIẾT HỒ SƠ RÀ SOÁT MÃ LOẠI KCB (TT25/2025/TT-BYT) — ${exportList.length} HỒ SƠ`;
             wsDetail.getCell('A1').font = { name: 'Arial', size: 13, bold: true, color: { argb: 'FF1E3A8A' } };
@@ -344,7 +438,10 @@ export default function KcbTypeAuditModal({
             wsDetail.getRow(1).height = 26;
 
             wsDetail.mergeCells('A2:X2');
-            wsDetail.getCell('A2').value = `Bộ lọc đang áp dụng: ${showErrorsOnly ? 'Chỉ hồ sơ lỗi' : 'Tất cả hồ sơ'} | Loại lỗi: ${filterErrorType === 'ALL' ? 'Tất cả' : KCB_TYPE_ERROR_META[filterErrorType as KcbTypeErrorType]?.label || filterErrorType} | Mã KCB: ${filterMaLoaiKcb} | Khoa: ${filterDept}`;
+            wsDetail.getCell('A2').value =
+                exportMode === 'ALL_ERRORS' || (filteredAudits.length === 0 && batchResult.errorAudits.length > 0)
+                    ? `Phạm vi xuất: Toàn bộ hồ sơ vi phạm (${exportList.length} hồ sơ)`
+                    : `Bộ lọc đang áp dụng: ${showErrorsOnly ? 'Chỉ hồ sơ lỗi' : 'Tất cả hồ sơ'} | Loại lỗi: ${filterErrorType === 'ALL' ? 'Tất cả' : KCB_TYPE_ERROR_META[filterErrorType as KcbTypeErrorType]?.label || filterErrorType} | Mã KCB: ${filterMaLoaiKcb} | Khoa: ${filterDept}`;
             wsDetail.getCell('A2').font = { name: 'Arial', size: 10, italic: true, color: { argb: 'FF475569' } };
             wsDetail.getCell('A2').alignment = { vertical: 'middle', horizontal: 'center' };
             wsDetail.getRow(2).height = 20;
@@ -589,6 +686,8 @@ export default function KcbTypeAuditModal({
                 .join(', ');
             const configRows: Array<[string, string]> = [
                 ['Số lượng mã bệnh Phụ lục I TT25 đã nạp', `${Object.keys(pl1IcdMap).length} mã ICD-10`],
+                ['Kiểm tra mã 01 có tiền giường / NGAY_VAO_NOI_TRU', options.check01InvalidBedOrNoiTru ? 'BẬT' : 'TẮT'],
+                ['Kiểm tra mã 01 khám kéo dài nhiều ngày', options.check01MultiDay ? 'BẬT' : 'TẮT'],
                 ['Kiểm tra mã 02 với bệnh Phụ lục I TT25', options.check02AgainstPl1 ? 'BẬT' : 'TẮT'],
                 ['Bao gồm Mã bệnh kèm theo (MA_BENH_KT)', options.includeMaBenhKtFor02 ? 'CÓ' : 'KHÔNG (Chỉ Bệnh chính)'],
                 ['Bao gồm Mã bệnh YHCT (MA_BENH_YHCT)', options.includeMaBenhYhctFor02 ? 'CÓ' : 'KHÔNG'],
@@ -616,6 +715,10 @@ export default function KcbTypeAuditModal({
                 ['Kiểm tra mã 05 có phát sinh DVKT → 08', options.check05WithDvktTo08 ? 'BẬT' : 'TẮT'],
                 ['Chế độ nhóm DVKT XML3 cho mã 05 → 08', options.dvktCheckMode === 'ALL_EXCEPT_EXAM' ? 'Tất cả nhóm XML3 trừ Tiền khám (13)' : `Các nhóm chọn: ${options.dvktMaNhomList.join(', ')}`],
                 ['Kiểm tra dự phòng DVKT trên XML1', options.checkXml1DvktFallback ? 'BẬT' : 'TẮT'],
+                ['Cảnh báo mã 06 tại BVĐK', options.check06ForGeneralHospital ? 'BẬT' : 'TẮT'],
+                ['Kiểm tra mã 07 phát sinh chi phí ngoài thuốc', options.check07NonDrugCost ? 'BẬT' : 'TẮT'],
+                ['Kiểm tra chiều ngược mã 08 không có DVKT → 05', options.check08WithoutDvktTo05 ? 'BẬT' : 'TẮT'],
+                ['Kiểm tra chiều ngược mã 09 (≥ 4h / có tiền giường) → 03', options.check09Over4HoursOrBed ? 'BẬT' : 'TẮT'],
             ];
             configRows.forEach(([k, v]) => {
                 const r = wsConfig.addRow([k, v]);
@@ -919,60 +1022,112 @@ export default function KcbTypeAuditModal({
             ),
         },
         {
+            title: '01 Lỗi',
+            key: 't01',
+            width: 70,
+            align: 'center',
+            render: (_, r) => r.countByType['01_INVALID_BED_OR_INPATIENT'] || 0,
+        },
+        {
             title: '02→05/08',
             key: 't1',
-            width: 85,
+            width: 80,
             align: 'center',
             render: (_, r) => r.countByType['02_HAS_PL1_DISEASE'] || 0,
         },
         {
             title: '05/08→02',
             key: 't2',
-            width: 85,
+            width: 80,
             align: 'center',
             render: (_, r) => r.countByType['05_08_NO_PL1_DISEASE'] || 0,
         },
         {
-            title: '03→09 (<4h)',
+            title: '03→09',
             key: 't3',
-            width: 95,
+            width: 75,
             align: 'center',
             render: (_, r) => r.countByType['03_UNDER_4H'] || 0,
         },
         {
-            title: '04→09 (<4h)',
+            title: '04→09',
             key: 't4',
-            width: 95,
+            width: 75,
             align: 'center',
             render: (_, r) => r.countByType['04_UNDER_4H'] || 0,
         },
         {
-            title: '04 Qua đêm',
+            title: '04 Ngoài giờ',
             key: 't5',
-            width: 95,
+            width: 90,
             align: 'center',
             render: (_, r) => r.countByType['04_OVERNIGHT'] || 0,
         },
         {
-            title: '05→08 DVKT',
+            title: '05→08',
             key: 't6',
-            width: 95,
+            width: 75,
             align: 'center',
             render: (_, r) => r.countByType['05_HAS_DVKT'] || 0,
+        },
+        {
+            title: '06 Lỗi',
+            key: 't06',
+            width: 70,
+            align: 'center',
+            render: (_, r) => r.countByType['06_INVALID_FOR_HOSPITAL'] || 0,
+        },
+        {
+            title: '07 Lỗi',
+            key: 't07',
+            width: 70,
+            align: 'center',
+            render: (_, r) => r.countByType['07_NON_DRUG_COST'] || 0,
+        },
+        {
+            title: '08→05',
+            key: 't08',
+            width: 70,
+            align: 'center',
+            render: (_, r) => r.countByType['08_NO_DVKT'] || 0,
+        },
+        {
+            title: '09→03',
+            key: 't09',
+            width: 70,
+            align: 'center',
+            render: (_, r) => r.countByType['09_OVER_4H_OR_BED'] || 0,
         },
     ];
 
     const configPanel = (
         <div className="space-y-3 text-xs">
             <Row gutter={[12, 12]}>
-                {/* Khối 1: Mã 02 & Chiều ngược 05/08 */}
+                {/* Khối 1: Mã 01, 02 & Chiều ngược 05/08 */}
                 <Col xs={24} lg={12}>
                     <Card
                         size="small"
-                        title={<span className="text-xs font-bold text-rose-700">1. Mã 02 & Chiều ngược 05/08 (Phụ lục I TT25)</span>}
+                        title={<span className="text-xs font-bold text-rose-700">1. Mã 01, Mã 02 & Chiều ngược 05/08 (Phụ lục I TT25)</span>}
                         className="h-full border-rose-200 bg-rose-50/30"
                     >
                         <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                                <span>Kiểm tra <b>Mã 01 (Khám bệnh)</b> phát sinh giường / <Text code>NGAY_VAO_NOI_TRU</Text>:</span>
+                                <Switch
+                                    size="small"
+                                    checked={options.check01InvalidBedOrNoiTru}
+                                    onChange={val => updateOption('check01InvalidBedOrNoiTru', val)}
+                                />
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                                <span>Kiểm tra <b>Mã 01</b> khám kéo dài nhiều ngày (khác ngày &amp; ≥ 4h):</span>
+                                <Switch
+                                    size="small"
+                                    checked={options.check01MultiDay}
+                                    onChange={val => updateOption('check01MultiDay', val)}
+                                />
+                            </div>
+                            <Divider className="my-1.5" />
                             <div className="flex items-center justify-between gap-2">
                                 <span>Kiểm tra <b>Mã 02</b> có bệnh thuộc Phụ lục I TT25 (Bắt buộc 05/08):</span>
                                 <Switch
@@ -1195,15 +1350,24 @@ export default function KcbTypeAuditModal({
                                     />
                                 </Space>
                             </div>
+                            <Divider className="my-1.5" />
+                            <div className="flex items-center justify-between gap-2">
+                                <span><b>Chiều ngược Mã 09:</b> Nội trú &lt; 4h nhưng nằm ≥ 4h hoặc có tiền giường (→ 03):</span>
+                                <Switch
+                                    size="small"
+                                    checked={options.check09Over4HoursOrBed}
+                                    onChange={val => updateOption('check09Over4HoursOrBed', val)}
+                                />
+                            </div>
                         </div>
                     </Card>
                 </Col>
 
-                {/* Khối 3: Mã 05 phát sinh DVKT -> 08 */}
+                {/* Khối 3: Mã 05, 06, 07, 08 */}
                 <Col xs={24}>
                     <Card
                         size="small"
-                        title={<span className="text-xs font-bold text-blue-700">3. Mã 05 (Phát sinh DVKT trong XML3 → Bắt buộc chuyển sang Mã 08)</span>}
+                        title={<span className="text-xs font-bold text-blue-700">3. Mã 05 ↔ 08 (DVKT XML3), Mã 06 &amp; Mã 07 (Nhận thuốc theo hẹn)</span>}
                         className="border-blue-200 bg-blue-50/30"
                         extra={
                             <Space size={8}>
@@ -1221,6 +1385,27 @@ export default function KcbTypeAuditModal({
                             </Space>
                         }
                     >
+                        <div className="space-y-2.5">
+                            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 bg-white/80 rounded p-2 border border-blue-100">
+                                <Checkbox
+                                    checked={options.check08WithoutDvktTo05}
+                                    onChange={e => updateOption('check08WithoutDvktTo05', e.target.checked)}
+                                >
+                                    <b>Chiều ngược 08 → 05:</b> Kê 08 nhưng không có DVKT (chỉ khám + thuốc)
+                                </Checkbox>
+                                <Checkbox
+                                    checked={options.check06ForGeneralHospital}
+                                    onChange={e => updateOption('check06ForGeneralHospital', e.target.checked)}
+                                >
+                                    <b>Mã 06:</b> Cảnh báo kê nhầm lưu PKĐK khu vực / TYT tại BVĐK
+                                </Checkbox>
+                                <Checkbox
+                                    checked={options.check07NonDrugCost}
+                                    onChange={e => updateOption('check07NonDrugCost', e.target.checked)}
+                                >
+                                    <b>Mã 07:</b> Nhận thuốc theo hẹn phát sinh chi phí ngoài thuốc
+                                </Checkbox>
+                            </div>
                         {options.check05WithDvktTo08 && (
                             <div className="space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1259,6 +1444,7 @@ export default function KcbTypeAuditModal({
                                 </div>
                             </div>
                         )}
+                        </div>
                     </Card>
                 </Col>
             </Row>
@@ -1278,15 +1464,28 @@ export default function KcbTypeAuditModal({
                             {pl1Loading ? 'Đang nạp PL I...' : `${Object.keys(pl1IcdMap).length} mã bệnh PL I TT25`}
                         </Tag>
                     </div>
-                    <Button
-                        type="primary"
-                        icon={<FileExcelOutlined />}
-                        loading={exporting}
-                        onClick={handleExportExcel}
-                        style={{ backgroundColor: '#15803d', borderColor: '#15803d' }}
-                    >
-                        Xuất Excel Rà soát ({filteredAudits.length})
-                    </Button>
+                    <Space wrap>
+                        {batchResult.totalErrors > 0 && filteredAudits.length !== batchResult.totalErrors && (
+                            <Button
+                                icon={<FileExcelOutlined />}
+                                loading={exporting}
+                                onClick={() => handleExportExcel('ALL_ERRORS')}
+                            >
+                                Xuất tất cả lỗi ({batchResult.totalErrors})
+                            </Button>
+                        )}
+                        <Button
+                            type="primary"
+                            icon={<FileExcelOutlined />}
+                            loading={exporting}
+                            onClick={() => handleExportExcel(filteredAudits.length === 0 && batchResult.totalErrors > 0 ? 'ALL_ERRORS' : 'FILTERED')}
+                            style={{ backgroundColor: '#15803d', borderColor: '#15803d' }}
+                        >
+                            {filteredAudits.length === 0 && batchResult.totalErrors > 0
+                                ? `Xuất Excel toàn bộ lỗi (${batchResult.totalErrors})`
+                                : `Xuất Excel Rà soát (${filteredAudits.length})`}
+                        </Button>
+                    </Space>
                 </div>
             }
             open={isOpen}
@@ -1465,6 +1664,11 @@ export default function KcbTypeAuditModal({
                                         >
                                             Chỉ hiển thị hồ sơ vi phạm
                                         </Checkbox>
+                                        {(filterErrorType !== 'ALL' || filterMaLoaiKcb !== 'ALL' || filterDept !== 'ALL' || searchText) && (
+                                            <Button size="small" icon={<ReloadOutlined />} onClick={handleResetTableFilters}>
+                                                Đặt lại bộ lọc
+                                            </Button>
+                                        )}
                                     </div>
 
                                     <Table<KcbTypeRecordAudit>
@@ -1484,6 +1688,108 @@ export default function KcbTypeAuditModal({
                                         rowClassName={rec => (rec.isError ? 'bg-rose-50/20 hover:bg-rose-50/40' : '')}
                                     />
                                 </div>
+                            ),
+                        },
+                        {
+                            key: 'kcbSummary',
+                            label: (
+                                <span>
+                                    <AuditOutlined /> Thống kê theo Mã KCB ({batchResult.kcbCodeSummaries.length})
+                                </span>
+                            ),
+                            children: (
+                                <Table<KcbTypeCodeSummary>
+                                    rowKey="maLoaiKcb"
+                                    size="small"
+                                    bordered
+                                    tableLayout="fixed"
+                                    dataSource={batchResult.kcbCodeSummaries}
+                                    scroll={{ x: 1120, y: 480 }}
+                                    pagination={false}
+                                    columns={[
+                                        {
+                                            title: 'Mã KCB',
+                                            dataIndex: 'maLoaiKcb',
+                                            key: 'maLoaiKcb',
+                                            width: 90,
+                                            align: 'center',
+                                            render: (code: string, row) => (
+                                                <Tooltip title="Bấm để xem hồ sơ thuộc mã KCB này">
+                                                    <Tag
+                                                        color={row.errorRecords > 0 ? 'red' : row.totalRecords > 0 ? 'blue' : 'default'}
+                                                        className="cursor-pointer font-bold font-mono"
+                                                        onClick={() => {
+                                                            setFilterErrorType('ALL');
+                                                            setFilterMaLoaiKcb(code);
+                                                            setShowErrorsOnly(row.errorRecords > 0);
+                                                            setActiveTab('detail');
+                                                        }}
+                                                    >
+                                                        {code}
+                                                    </Tag>
+                                                </Tooltip>
+                                            ),
+                                        },
+                                        {
+                                            title: 'Tên loại hình KCB (QĐ 130 / TT25)',
+                                            dataIndex: 'tenLoaiKcb',
+                                            key: 'tenLoaiKcb',
+                                            width: 240,
+                                        },
+                                        {
+                                            title: 'Tổng HS',
+                                            dataIndex: 'totalRecords',
+                                            key: 'totalRecords',
+                                            width: 90,
+                                            align: 'center',
+                                            render: (v: number) => <Text strong>{v}</Text>,
+                                        },
+                                        {
+                                            title: 'Hợp lệ',
+                                            dataIndex: 'validRecords',
+                                            key: 'validRecords',
+                                            width: 90,
+                                            align: 'center',
+                                            render: (v: number) => <Text type="success">{v}</Text>,
+                                        },
+                                        {
+                                            title: 'Vi phạm',
+                                            dataIndex: 'errorRecords',
+                                            key: 'errorRecords',
+                                            width: 90,
+                                            align: 'center',
+                                            render: (v: number) => <Text strong type={v > 0 ? 'danger' : 'secondary'}>{v}</Text>,
+                                        },
+                                        {
+                                            title: 'Tỷ lệ đúng',
+                                            dataIndex: 'complianceRate',
+                                            key: 'complianceRate',
+                                            width: 95,
+                                            align: 'center',
+                                            render: (v: number, row) =>
+                                                row.totalRecords > 0 ? (
+                                                    <Tag color={v >= 95 ? 'green' : v >= 80 ? 'gold' : 'red'}>{v}%</Tag>
+                                                ) : (
+                                                    <span className="text-slate-400">-</span>
+                                                ),
+                                        },
+                                        {
+                                            title: 'Lỗi phát hiện',
+                                            dataIndex: 'errorBreakdownText',
+                                            key: 'errorBreakdownText',
+                                            width: 210,
+                                            render: (v: string) =>
+                                                v ? <span className="text-xs text-rose-700 font-medium">{v}</span> : <span className="text-slate-400 text-xs">Không có lỗi</span>,
+                                        },
+                                        {
+                                            title: 'Phạm vi quy tắc kiểm tra',
+                                            dataIndex: 'auditScopeNote',
+                                            key: 'auditScopeNote',
+                                            width: 260,
+                                            render: (v: string) => <span className="text-xs text-slate-600">{v}</span>,
+                                        },
+                                    ]}
+                                />
                             ),
                         },
                         {
@@ -1525,10 +1831,15 @@ export default function KcbTypeAuditModal({
                                         title="Tóm tắt quy tắc kiểm tra Mã loại KCB (Thông tư 25/2025/TT-BYT ngày 30/06/2025)"
                                         description={
                                             <ul className="list-disc pl-5 space-y-1 text-xs mt-1 mb-0">
-                                                <li><b>Mã 02 (Điều trị ngoại trú):</b> Không áp dụng đối với các bệnh cần chữa trị dài ngày thuộc <b>Phụ lục I TT25/2025/TT-BYT</b> (Nếu thuộc PL I → dùng mã <b>05</b> hoặc <b>08</b>). Ngược lại, hồ sơ kê mã <b>05/08</b> nhưng bệnh không thuộc PL I → cần rà soát chuyển về <b>02</b>.</li>
+                                                <li><b>Mã 01 (Khám bệnh):</b> Khám bệnh ngoại trú thông thường, không phát sinh tiền giường nội trú (<Text code>14/15</Text>) và không có <Text code>NGAY_VAO_NOI_TRU</Text>.</li>
+                                                <li><b>Mã 02 (Điều trị ngoại trú):</b> Không áp dụng đối với các bệnh cần chữa trị dài ngày thuộc <b>Phụ lục I TT25/2025/TT-BYT</b> (Nếu thuộc PL I → dùng mã <b>05</b> hoặc <b>08</b>). Ngược lại, hồ sơ kê mã <b>05/08</b> nhưng bệnh không thuộc PL I → rà soát chuyển về <b>02</b>.</li>
                                                 <li><b>Mã 03 (Điều trị nội trú):</b> Trường hợp thời gian điều trị nội trú <b>dưới 4 giờ</b> → bắt buộc sử dụng mã <b>09</b>.</li>
-                                                <li><b>Mã 04 (Điều trị ban ngày):</b> Người bệnh không phải lưu lại qua đêm tại cơ sở KCB (khung giờ hành chính 07:00 - 17:00 tính cả buổi trưa; khung qua đêm tính 17:00 - 07:00 hôm sau). Không áp dụng cho trường hợp điều trị dưới 4 giờ (<b>mã 09</b>).</li>
-                                                <li><b>Mã 05 (Điều trị ngoại trú bệnh dài ngày PL I TT25, khám bệnh &amp; lĩnh thuốc):</b> Nếu có thực hiện dịch vụ kỹ thuật (xét nghiệm, CĐHA, chạy thận nhân tạo, PTTT...) → bắt buộc dùng mã <b>08</b>, không dùng mã <b>05</b>.</li>
+                                                <li><b>Mã 04 (Điều trị ban ngày):</b> Điều trị ban ngày trong giờ hành chính (<Text code>07:00 - 17:00</Text> tính cả buổi trưa), không phát sinh chi phí/y lệnh ngoài giờ (<Text code>17:00 - 07:00</Text> hôm sau). Không áp dụng điều trị dưới 4 giờ (<b>mã 09</b>).</li>
+                                                <li><b>Mã 05 (Ngoại trú dài ngày PL I TT25, khám &amp; lĩnh thuốc):</b> Nếu có thực hiện DVKT (XN, CĐHA, chạy thận nhân tạo, PTTT...) → bắt buộc dùng mã <b>08</b>, không dùng <b>05</b>.</li>
+                                                <li><b>Mã 06 (Lưu tại PKĐK khu vực / Nhà hộ sinh / TYT):</b> Cảnh báo nếu kê nhầm tại Bệnh viện đa khoa tuyến tỉnh.</li>
+                                                <li><b>Mã 07 (Nhận thuốc theo hẹn):</b> Không thuộc trường hợp đi KCB, nghiêm cấm phát sinh chi phí ngoài thuốc (tiền khám, XN, CĐHA, PTTT, giường...).</li>
+                                                <li><b>Mã 08 (Ngoại trú dài ngày PL I TT25, có DVKT):</b> Ngược lại với mã 05, nếu không thực hiện DVKT nào (chỉ khám + thuốc) thì dùng mã <b>05</b>; nếu không thuộc PL I → dùng <b>02</b>.</li>
+                                                <li><b>Mã 09 (Điều trị nội trú dưới 04 giờ):</b> Nếu thời gian điều trị thực tế từ 4 giờ trở lên hoặc phát sinh tiền giường → phải dùng mã <b>03</b> (hoặc <b>04</b>).</li>
                                             </ul>
                                         }
                                     />

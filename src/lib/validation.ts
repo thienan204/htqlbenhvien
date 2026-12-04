@@ -1213,7 +1213,7 @@ export class ValidationEngine {
                 CHECK_LOAI_KCB_TT25: () => {
                     if (!this.currentRecord) return false;
                     const pl1Set = this.masterData?.['ICD10_PL1_TT25'];
-                    const opts = loadKcbAuditOptionsFromStorage();
+                    const opts = { ...loadKcbAuditOptionsFromStorage(), check07NonDrugCost: false };
                     const audit = auditKcbTypeForRecord(this.currentRecord, pl1Set, opts);
                     if (audit.isError) {
                         this.dynamicMessage = audit.summaryReason;
@@ -1588,7 +1588,7 @@ export class ValidationEngine {
             cleanCode = cleanCode.replace(/CHECK_LOAI_KCB_TT25\([^)]*\)/g, () => {
                 if (!this.currentRecord) return "false";
                 const pl1Set = this.masterData?.['ICD10_PL1_TT25'];
-                const opts = loadKcbAuditOptionsFromStorage();
+                const opts = { ...loadKcbAuditOptionsFromStorage(), check07NonDrugCost: false };
                 const audit = auditKcbTypeForRecord(this.currentRecord, pl1Set, opts);
                 if (audit.isError) {
                     this.dynamicMessage = audit.summaryReason;

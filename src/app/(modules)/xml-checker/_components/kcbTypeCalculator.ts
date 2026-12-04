@@ -5,15 +5,21 @@ import {
     parseXmlDateTime,
     formatXmlDateDisplay,
 } from './bedDaysCalculator';
+import { auditNhanThuocTheoHenForRecord } from './bhytRateCalculator';
 
 export type KcbTypeErrorType =
+    | '01_INVALID_BED_OR_INPATIENT'
     | '02_HAS_PL1_DISEASE'
     | '05_08_NO_PL1_DISEASE'
     | '03_UNDER_4H'
     | '04_UNDER_4H'
     | '04_OVERNIGHT'
     | '04_INPATIENT_BED'
-    | '05_HAS_DVKT';
+    | '05_HAS_DVKT'
+    | '06_INVALID_FOR_HOSPITAL'
+    | '07_NON_DRUG_COST'
+    | '08_NO_DVKT'
+    | '09_OVER_4H_OR_BED';
 
 export interface KcbTypeErrorMeta {
     type: KcbTypeErrorType;
@@ -25,6 +31,14 @@ export interface KcbTypeErrorMeta {
 }
 
 export const KCB_TYPE_ERROR_META: Record<KcbTypeErrorType, KcbTypeErrorMeta> = {
+    '01_INVALID_BED_OR_INPATIENT': {
+        type: '01_INVALID_BED_OR_INPATIENT',
+        label: 'Mã 01 (Khám bệnh) nhưng có tiền giường / vào nội trú / nhiều ngày',
+        shortLabel: '01 Có giường / Nội trú',
+        tagColor: 'gold',
+        suggestedKcb: '02 / 03 / 04',
+        ruleRef: 'TT25/2025/TT-BYT (Mục 1 - Mã 01)',
+    },
     '02_HAS_PL1_DISEASE': {
         type: '02_HAS_PL1_DISEASE',
         label: 'Mã 02 nhưng bệnh thuộc Phụ lục I TT25',
@@ -81,6 +95,38 @@ export const KCB_TYPE_ERROR_META: Record<KcbTypeErrorType, KcbTypeErrorMeta> = {
         suggestedKcb: '08',
         ruleRef: 'TT25/2025/TT-BYT (Mục 5 - Mã 05)',
     },
+    '06_INVALID_FOR_HOSPITAL': {
+        type: '06_INVALID_FOR_HOSPITAL',
+        label: 'Mã 06 (Lưu PKĐK khu vực / Nhà hộ sinh / TYT) không đúng tuyến BVĐK',
+        shortLabel: '06 Sai tuyến PKĐK/TYT',
+        tagColor: 'lime',
+        suggestedKcb: '02 / 03 / 01',
+        ruleRef: 'TT25/2025/TT-BYT (Mục 6 - Mã 06)',
+    },
+    '07_NON_DRUG_COST': {
+        type: '07_NON_DRUG_COST',
+        label: 'Mã 07 (Nhận thuốc theo hẹn) phát sinh chi phí ngoài thuốc',
+        shortLabel: '07 Phát sinh ngoài thuốc',
+        tagColor: 'cyan',
+        suggestedKcb: '01 / 02 / 05 / 08',
+        ruleRef: 'TT25/2025 & QĐ 824/QĐ-BYT (Mục 7 - Mã 07)',
+    },
+    '08_NO_DVKT': {
+        type: '08_NO_DVKT',
+        label: 'Mã 08 (Có DVKT) nhưng chỉ khám & thuốc, không có DVKT (nên dùng 05)',
+        shortLabel: '08 → 05 (Không có DVKT)',
+        tagColor: 'processing',
+        suggestedKcb: '05',
+        ruleRef: 'TT25/2025/TT-BYT (Chiều ngược mã 08)',
+    },
+    '09_OVER_4H_OR_BED': {
+        type: '09_OVER_4H_OR_BED',
+        label: 'Mã 09 (Nội trú < 4h) nhưng nằm ≥ 4h hoặc có phát sinh tiền giường',
+        shortLabel: '09 → 03 (≥ 4h / Có giường)',
+        tagColor: 'error',
+        suggestedKcb: '03',
+        ruleRef: 'TT25/2025 & Điều 6 TT39 (Mã 09)',
+    },
 };
 
 export interface Xml3MaNhomOption {
@@ -108,6 +154,8 @@ export const XML3_MA_NHOM_OPTIONS: Xml3MaNhomOption[] = [
 export const DEFAULT_DVKT_MA_NHOM_LIST = XML3_MA_NHOM_OPTIONS.filter(o => o.defaultDvkt).map(o => o.code);
 
 export interface KcbTypeAuditOptions {
+    check01InvalidBedOrNoiTru: boolean;
+    check01MultiDay: boolean;
     check02AgainstPl1: boolean;
     includeMaBenhKtFor02: boolean;
     includeMaBenhYhctFor02: boolean;
@@ -135,9 +183,15 @@ export interface KcbTypeAuditOptions {
     dvktCheckMode: 'SELECTED_GROUPS' | 'ALL_EXCEPT_EXAM';
     dvktMaNhomList: string[];
     checkXml1DvktFallback: boolean;
+    check06ForGeneralHospital: boolean;
+    check07NonDrugCost: boolean;
+    check08WithoutDvktTo05: boolean;
+    check09Over4HoursOrBed: boolean;
 }
 
 export const DEFAULT_KCB_TYPE_AUDIT_OPTIONS: KcbTypeAuditOptions = {
+    check01InvalidBedOrNoiTru: true,
+    check01MultiDay: false,
     check02AgainstPl1: true,
     includeMaBenhKtFor02: false,
     includeMaBenhYhctFor02: false,
@@ -165,6 +219,10 @@ export const DEFAULT_KCB_TYPE_AUDIT_OPTIONS: KcbTypeAuditOptions = {
     dvktCheckMode: 'SELECTED_GROUPS',
     dvktMaNhomList: [...DEFAULT_DVKT_MA_NHOM_LIST],
     checkXml1DvktFallback: true,
+    check06ForGeneralHospital: true,
+    check07NonDrugCost: true,
+    check08WithoutDvktTo05: true,
+    check09Over4HoursOrBed: true,
 };
 
 export const KCB_AUDIT_OPTIONS_STORAGE_KEY = 'xml_checker_kcb_type_audit_options_v1';
@@ -304,19 +362,38 @@ export interface KcbTypeDepartmentSummary {
     complianceRate: number;
 }
 
+export interface KcbTypeCodeSummary {
+    maLoaiKcb: string;
+    tenLoaiKcb: string;
+    totalRecords: number;
+    validRecords: number;
+    errorRecords: number;
+    complianceRate: number;
+    auditScopeNote: string;
+    errorBreakdownText: string;
+}
+
 export interface KcbTypeAuditBatchResult {
     allAudits: KcbTypeRecordAudit[];
     errorAudits: KcbTypeRecordAudit[];
     departmentSummaries: KcbTypeDepartmentSummary[];
+    kcbCodeSummaries: KcbTypeCodeSummary[];
     totalRecords: number;
     totalErrors: number;
     countByType: Record<KcbTypeErrorType, number>;
     countCheckedByKcb: {
+        kcb01: number;
         kcb02: number;
         kcb03: number;
         kcb04: number;
         kcb05: number;
+        kcb06: number;
+        kcb07: number;
         kcb08: number;
+        kcb09: number;
+        kcb10: number;
+        kcb11: number;
+        other: number;
     };
 }
 
@@ -731,6 +808,11 @@ export function auditKcbTypeForRecord(
         }
     };
 
+    // Quét thêm số dòng tiền giường thực tế (nhóm 14 hoặc 15) dùng cho các quy tắc 01, 09
+    let anyBedItemsCount = 0;
+    let anyBedQty = 0;
+    const xml1BedCost = Number(summary.T_GIUONG) || 0;
+
     if (Array.isArray(xml3Items)) {
         for (const item of xml3Items) {
             const maNhomNorm = normalizeMaNhom(item.MA_NHOM);
@@ -742,6 +824,11 @@ export function auditKcbTypeForRecord(
             const ngayYl = String(item.NGAY_YL || '').trim();
             const ngayThYl = String(item.NGAY_TH_YL || '').trim();
             const ngayKq = String(item.NGAY_KQ || '').trim();
+
+            if (maNhomNorm === '14' || maNhomNorm === '15') {
+                anyBedItemsCount++;
+                anyBedQty += isNaN(qty) ? 0 : qty;
+            }
 
             if (isDvktItemFor05(maNhomNorm, options)) {
                 dvktItems.push({
@@ -821,6 +908,40 @@ export function auditKcbTypeForRecord(
             ruleRef: meta.ruleRef,
         });
     };
+
+    // 0. Mã 01: Khám bệnh — không được kê tiền giường / vào nội trú / (tuỳ chọn) điều trị nhiều ngày
+    if (maLoaiKcb === '01') {
+        const reasons01: string[] = [];
+        let suggest01 = '02 / 03';
+        if (options.check01InvalidBedOrNoiTru) {
+            if (anyBedItemsCount > 0 || xml1BedCost > 0) {
+                reasons01.push(
+                    `phát sinh tiền giường (${anyBedItemsCount} dòng nhóm 14/15, SL ${Math.round(anyBedQty * 100) / 100}, T_GIUONG = ${xml1BedCost.toLocaleString('vi-VN')} đ)`
+                );
+                suggest01 = '03';
+            }
+            if (ngayVaoNoiTruStr) {
+                reasons01.push(`có trường NGAY_VAO_NOI_TRU (${formatXmlDateDisplay(ngayVaoNoiTruStr) || ngayVaoNoiTruStr})`);
+                suggest01 = '03';
+            }
+        }
+        if (options.check01MultiDay && dateVao && dateRa && dateRa >= dateVao) {
+            const calVao = new Date(dateVao.getFullYear(), dateVao.getMonth(), dateVao.getDate());
+            const calRa = new Date(dateRa.getFullYear(), dateRa.getMonth(), dateRa.getDate());
+            const diffDays = Math.round((calRa.getTime() - calVao.getTime()) / 86400000);
+            if (diffDays >= 1 && (!hasTimePrecision || timeBreakdown.totalDurationMinutes >= 240)) {
+                reasons01.push(`thời gian khám kéo dài ${diffDays + 1} ngày (${formatXmlDateDisplay(ngayVaoStr)} → ${formatXmlDateDisplay(ngayRaStr)})`);
+                if (suggest01 === '02 / 03') suggest01 = '02';
+            }
+        }
+        if (reasons01.length > 0) {
+            addViolation(
+                '01_INVALID_BED_OR_INPATIENT',
+                `Mã loại KCB là 01 (Khám bệnh) nhưng ${reasons01.join('; ')} → Không phù hợp khám bệnh đơn thuần, kiểm tra chuyển mã ${suggest01}.`,
+                suggest01
+            );
+        }
+    }
 
     // 1. Mã 02: Không được là bệnh dài ngày thuộc Phụ lục I TT25
     const catalogAvailable = pl1Catalog instanceof Set ? pl1Catalog.size > 0 : Boolean(pl1Catalog && Object.keys(pl1Catalog).length > 0);
@@ -965,6 +1086,69 @@ export function auditKcbTypeForRecord(
         }
     }
 
+    // 5. Mã 06: Lưu người bệnh tại PKĐK, PKĐK khu vực, nhà hộ sinh, trạm y tế xã/phường
+    if (maLoaiKcb === '06' && options.check06ForGeneralHospital) {
+        addViolation(
+            '06_INVALID_FOR_HOSPITAL',
+            `Mã loại KCB là 06 (Lưu người bệnh tại PKĐK, PKĐK khu vực, nhà hộ sinh, trạm y tế xã/phường) — không phù hợp loại hình Bệnh viện đa khoa → Kiểm tra chuyển sang mã 02 / 03 / 04 / 01.`,
+            '02 / 03'
+        );
+    }
+
+    // 6. Mã 07: Nhận thuốc theo hẹn -> tái sử dụng auditNhanThuocTheoHenForRecord
+    if (maLoaiKcb === '07' && options.check07NonDrugCost) {
+        const audit07 = auditNhanThuocTheoHenForRecord(record);
+        if (audit07.isError) {
+            addViolation(
+                '07_NON_DRUG_COST',
+                audit07.detailedReason || audit07.summaryMessage,
+                '01 / 02 / 05 / 08'
+            );
+        }
+    }
+
+    // 7. Mã 08: Điều trị ngoại trú PL I có DVKT -> nếu bệnh thuộc PL I mà KHÔNG có DVKT nào (chỉ khám + thuốc) thì dùng mã 05
+    if (maLoaiKcb === '08' && options.check08WithoutDvktTo05 && !hasAnyDvkt) {
+        const missingPl1 = options.checkReverse05_08 && catalogAvailable && maBenhChinh && matchedPl1Diseases.length === 0;
+        if (!missingPl1) {
+            addViolation(
+                '08_NO_DVKT',
+                `Mã loại KCB là 08 (Điều trị ngoại trú PL I có thực hiện DVKT) nhưng hồ sơ KHÔNG có dịch vụ kỹ thuật (chỉ khám/thuốc) → Theo TT25/2025 nên sử dụng mã 05.`,
+                '05'
+            );
+        }
+    }
+
+    // 8. Mã 09: Điều trị nội trú dưới 04 giờ -> ngược lại nếu >= 4h hoặc có tiền giường thì phải dùng mã 03
+    if (maLoaiKcb === '09' && options.check09Over4HoursOrBed) {
+        const reasons09: string[] = [];
+        if (hasTimePrecision && dateVao && dateRa && dateRa >= dateVao) {
+            const isOverThreshold =
+                options.fourHourThresholdMode === 'LTE'
+                    ? timeBreakdown.totalDurationMinutes > 240
+                    : timeBreakdown.totalDurationMinutes >= 240;
+            if (isOverThreshold) {
+                const label09 =
+                    options.fourHourThresholdMode === 'LTE' ? '> 4 giờ (> 240 phút)' : '≥ 4 giờ (≥ 240 phút)';
+                reasons09.push(
+                    `thời gian điều trị thực tế ${formatDurationHm(timeBreakdown.totalDurationMinutes)} (${timeBreakdown.totalDurationMinutes} phút, ${label09})`
+                );
+            }
+        }
+        if (anyBedItemsCount > 0 || xml1BedCost > 0) {
+            reasons09.push(
+                `có phát sinh tiền ngày giường (${anyBedItemsCount} dòng nhóm 14/15, SL ${Math.round(anyBedQty * 100) / 100}, T_GIUONG = ${xml1BedCost.toLocaleString('vi-VN')} đ)`
+            );
+        }
+        if (reasons09.length > 0) {
+            addViolation(
+                '09_OVER_4H_OR_BED',
+                `Mã loại KCB là 09 (Điều trị nội trú dưới 04 giờ) nhưng ${reasons09.join(' và ')} → Bắt buộc chuyển sang mã 03 (Điều trị nội trú) hoặc 04.`,
+                '03'
+            );
+        }
+    }
+
     const errorTypes = violations.map(v => v.type);
     const primaryViolation = violations[0] || null;
     const isError = violations.length > 0;
@@ -1022,6 +1206,7 @@ export function auditKcbTypeForRecord(
 
 function createEmptyCountByType(): Record<KcbTypeErrorType, number> {
     return {
+        '01_INVALID_BED_OR_INPATIENT': 0,
         '02_HAS_PL1_DISEASE': 0,
         '05_08_NO_PL1_DISEASE': 0,
         '03_UNDER_4H': 0,
@@ -1029,8 +1214,26 @@ function createEmptyCountByType(): Record<KcbTypeErrorType, number> {
         '04_OVERNIGHT': 0,
         '04_INPATIENT_BED': 0,
         '05_HAS_DVKT': 0,
+        '06_INVALID_FOR_HOSPITAL': 0,
+        '07_NON_DRUG_COST': 0,
+        '08_NO_DVKT': 0,
+        '09_OVER_4H_OR_BED': 0,
     };
 }
+
+const KCB_SCOPE_NOTE_MAP: Record<string, string> = {
+    '01': 'Kiểm tra tiền giường (14/15), NGAY_VAO_NOI_TRU, (tuỳ chọn) khám nhiều ngày',
+    '02': 'Kiểm tra bệnh thuộc Phụ lục I TT25 → 05/08',
+    '03': 'Kiểm tra điều trị nội trú dưới 4 giờ → bắt buộc 09',
+    '04': 'Kiểm tra < 4h (→09), phát sinh ngoài giờ 17h-07h (→03), giường nội trú',
+    '05': 'Kiểm tra phát sinh DVKT XML3 (→08) & không thuộc Phụ lục I TT25 (→02)',
+    '06': 'Cảnh báo lưu PKĐK khu vực / TYT / Nhà hộ sinh tại BVĐK',
+    '07': 'Kiểm tra phát sinh chi phí ngoài thuốc (XML3, T_KHAM, CLS, giường...)',
+    '08': 'Kiểm tra không thuộc Phụ lục I TT25 (→02) & không phát sinh DVKT (→05)',
+    '09': 'Kiểm tra chiều ngược: thời gian ≥ 4h hoặc phát sinh tiền giường (→03)',
+    '10': 'Thống kê số lượng hồ sơ (Các trường hợp khác)',
+    '11': 'Thống kê số lượng hồ sơ (KCB lưu động)',
+};
 
 /**
  * Rà soát hàng loạt toàn bộ danh sách hồ sơ XML theo TT25/2025/TT-BYT
@@ -1044,7 +1247,42 @@ export function auditKcbTypesBatch(
     const allAudits: KcbTypeRecordAudit[] = [];
     const errorAudits: KcbTypeRecordAudit[] = [];
     const countByType = createEmptyCountByType();
-    const countCheckedByKcb = { kcb02: 0, kcb03: 0, kcb04: 0, kcb05: 0, kcb08: 0 };
+    const countCheckedByKcb = {
+        kcb01: 0,
+        kcb02: 0,
+        kcb03: 0,
+        kcb04: 0,
+        kcb05: 0,
+        kcb06: 0,
+        kcb07: 0,
+        kcb08: 0,
+        kcb09: 0,
+        kcb10: 0,
+        kcb11: 0,
+        other: 0,
+    };
+
+    const kcbCodeMap = new Map<
+        string,
+        {
+            maLoaiKcb: string;
+            tenLoaiKcb: string;
+            totalRecords: number;
+            errorRecords: number;
+            typeCounts: Record<string, number>;
+        }
+    >();
+
+    // Khởi tạo trước đầy đủ 11 mã chuẩn 01 -> 11 để luôn hiển thị đủ bảng
+    for (const [code, label] of Object.entries(MA_LOAI_KCB_MAP)) {
+        kcbCodeMap.set(code, {
+            maLoaiKcb: code,
+            tenLoaiKcb: label,
+            totalRecords: 0,
+            errorRecords: 0,
+            typeCounts: {},
+        });
+    }
 
     const deptMap = new Map<
         string,
@@ -1061,11 +1299,32 @@ export function auditKcbTypesBatch(
         const audit = auditKcbTypeForRecord(rec, pl1Catalog, options, departmentsMap);
         allAudits.push(audit);
 
-        if (audit.maLoaiKcb === '02') countCheckedByKcb.kcb02++;
-        else if (audit.maLoaiKcb === '03') countCheckedByKcb.kcb03++;
-        else if (audit.maLoaiKcb === '04') countCheckedByKcb.kcb04++;
-        else if (audit.maLoaiKcb === '05') countCheckedByKcb.kcb05++;
-        else if (audit.maLoaiKcb === '08') countCheckedByKcb.kcb08++;
+        const codeKey = audit.maLoaiKcb || 'N/A';
+        if (codeKey === '01') countCheckedByKcb.kcb01++;
+        else if (codeKey === '02') countCheckedByKcb.kcb02++;
+        else if (codeKey === '03') countCheckedByKcb.kcb03++;
+        else if (codeKey === '04') countCheckedByKcb.kcb04++;
+        else if (codeKey === '05') countCheckedByKcb.kcb05++;
+        else if (codeKey === '06') countCheckedByKcb.kcb06++;
+        else if (codeKey === '07') countCheckedByKcb.kcb07++;
+        else if (codeKey === '08') countCheckedByKcb.kcb08++;
+        else if (codeKey === '09') countCheckedByKcb.kcb09++;
+        else if (codeKey === '10') countCheckedByKcb.kcb10++;
+        else if (codeKey === '11') countCheckedByKcb.kcb11++;
+        else countCheckedByKcb.other++;
+
+        let kcbBucket = kcbCodeMap.get(codeKey);
+        if (!kcbBucket) {
+            kcbBucket = {
+                maLoaiKcb: codeKey,
+                tenLoaiKcb: audit.tenLoaiKcb,
+                totalRecords: 0,
+                errorRecords: 0,
+                typeCounts: {},
+            };
+            kcbCodeMap.set(codeKey, kcbBucket);
+        }
+        kcbBucket.totalRecords++;
 
         let dept = deptMap.get(audit.maKhoa);
         if (!dept) {
@@ -1083,12 +1342,36 @@ export function auditKcbTypesBatch(
         if (audit.isError) {
             errorAudits.push(audit);
             dept.errorRecords++;
+            kcbBucket.errorRecords++;
             for (const errType of audit.errorTypes) {
                 countByType[errType]++;
                 dept.countByType[errType]++;
+                kcbBucket.typeCounts[errType] = (kcbBucket.typeCounts[errType] || 0) + 1;
             }
         }
     }
+
+    const kcbCodeSummaries: KcbTypeCodeSummary[] = Array.from(kcbCodeMap.values())
+        .filter(item => Boolean(MA_LOAI_KCB_MAP[item.maLoaiKcb]) || item.totalRecords > 0)
+        .sort((a, b) => a.maLoaiKcb.localeCompare(b.maLoaiKcb))
+        .map(item => {
+            const validRecords = item.totalRecords - item.errorRecords;
+            const breakdownParts = Object.entries(item.typeCounts).map(([t, cnt]) => {
+                const meta = KCB_TYPE_ERROR_META[t as KcbTypeErrorType];
+                return `${meta?.shortLabel || t}: ${cnt}`;
+            });
+            return {
+                maLoaiKcb: item.maLoaiKcb,
+                tenLoaiKcb: item.tenLoaiKcb,
+                totalRecords: item.totalRecords,
+                validRecords,
+                errorRecords: item.errorRecords,
+                complianceRate:
+                    item.totalRecords > 0 ? Math.round((validRecords / item.totalRecords) * 1000) / 10 : 100,
+                auditScopeNote: KCB_SCOPE_NOTE_MAP[item.maLoaiKcb] || 'Kiểm tra danh mục Mã loại KCB',
+                errorBreakdownText: breakdownParts.join('; '),
+            };
+        });
 
     const departmentSummaries: KcbTypeDepartmentSummary[] = Array.from(deptMap.values())
         .filter(d => d.errorRecords > 0 || d.totalRecords > 0)
@@ -1105,6 +1388,7 @@ export function auditKcbTypesBatch(
         allAudits,
         errorAudits,
         departmentSummaries,
+        kcbCodeSummaries,
         totalRecords: records.length,
         totalErrors: errorAudits.length,
         countByType,
