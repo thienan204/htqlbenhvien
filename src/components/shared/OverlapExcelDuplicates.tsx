@@ -259,7 +259,14 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
         const wb = new ExcelJS.Workbook();
         const visibleCols = colConfigs.filter(c => c.visible);
         const orderedOriginalIndices = visibleCols.map(c => headers.indexOf(c.name));
-        const exportHeaders = ['STT', violationColName, 'Khoảng thời gian trùng', ...visibleCols.map(c => c.alias || c.name)];
+        const hasRowMessages = filteredDups.some(item => Array.isArray(item._rowMessages) && item._rowMessages.length > 0);
+        const exportHeaders = [
+            'STT',
+            violationColName,
+            'Khoảng thời gian trùng',
+            ...(hasRowMessages ? ['Chi tiết lỗi dữ liệu'] : []),
+            ...visibleCols.map(c => c.alias || c.name)
+        ];
 
         const sanitizeSheetName = (name: string) => {
             return name.replace(/[\\/?*[\]:]/g, '').substring(0, 31);
@@ -283,7 +290,8 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
                 const rowVals: any[] = [
                     index + 1,
                     (item._violations || []).join('\n'),
-                    (item._overlapTimes || []).join('\n')
+                    (item._overlapTimes || []).join('\n'),
+                    ...(hasRowMessages ? [(item._rowMessages || []).join('\n')] : [])
                 ];
                 orderedOriginalIndices.forEach((originalIndex) => {
                     let val = item[originalIndex];
@@ -298,6 +306,11 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
                     const colorObj = COLOR_PALETTE[item.__groupIndex % COLOR_PALETTE.length];
                     r.eachCell({ includeEmpty: true }, (cell) => {
                         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colorObj.argb } };
+                        cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+                    });
+                } else if (Array.isArray(item._rowMessages) && item._rowMessages.length > 0) {
+                    r.eachCell({ includeEmpty: true }, (cell) => {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
                         cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
                     });
                 }
@@ -325,7 +338,7 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
         }
 
         const buf = await wb.xlsx.writeBuffer();
-        saveAs(new Blob([buf]), `PTTT_DuLieuTrung_${new Date().toISOString().substring(0, 10)}.xlsx`);
+        saveAs(new Blob([buf]), `${ruleType}_ViPhamQuyTac_${new Date().toISOString().substring(0, 10)}.xlsx`);
     };
 
     if (loading) {
@@ -352,6 +365,7 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
     const visibleCols = colConfigs.filter(c => c.visible);
     const orderedOriginalIndices = visibleCols.map(c => headers.indexOf(c.name));
 
+    const hasRowMessages = filteredDups.some(item => Array.isArray(item._rowMessages) && item._rowMessages.length > 0);
     const maxRuleWidth = 140;
     const maxTimeWidth = filteredDups.length === 0 ? 200 : Math.max(180, Math.min(600, Math.max(...filteredDups.map(item => {
         const times = Array.isArray(item._overlapTimes) ? item._overlapTimes : (item._overlapTimes ? [item._overlapTimes] : []);
@@ -375,18 +389,29 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
             width: maxRuleWidth,
             fixed: 'left' as const,
             align: 'center' as const,
-            render: (violations: any) => {
+            render: (violations: any, record: any) => {
                 const arr = Array.isArray(violations) ? violations : (violations ? [violations] : []);
+                const rowMsgs: string[] = Array.isArray(record?._rowMessages) ? record._rowMessages : [];
                 return arr.length > 0 ? (
                     <Tooltip 
                         title={
-                            <div className="flex flex-col gap-1 p-1" style={{ maxWidth: 400 }}>
+                            <div className="flex flex-col gap-1 p-1" style={{ maxWidth: 420 }}>
                                 <strong className="text-slate-200 border-b border-slate-600 pb-1 mb-1 block">Các quy tắc vi phạm:</strong>
                                 <ul className="list-disc pl-4 text-red-400 space-y-1 m-0">
                                     {arr.map((v: string, i: number) => (
                                         <li key={i} className="text-[13px] leading-relaxed">{v}</li>
                                     ))}
                                 </ul>
+                                {rowMsgs.length > 0 && (
+                                    <>
+                                        <strong className="text-slate-200 border-b border-slate-600 pb-1 mb-1 mt-1 block">Chi tiết lỗi dữ liệu:</strong>
+                                        <ul className="list-disc pl-4 text-rose-300 space-y-1 m-0 max-h-48 overflow-y-auto">
+                                            {rowMsgs.map((m: string, i: number) => (
+                                                <li key={i} className="text-[12px] leading-relaxed">{m}</li>
+                                            ))}
+                                        </ul>
+                                    </>
+                                )}
                             </div>
                         } 
                         color="#1e293b" 
@@ -436,6 +461,43 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
                 );
             }
         },
+        ...(hasRowMessages ? [{
+            title: <span className="font-bold">Chi tiết lỗi dữ liệu</span>,
+            dataIndex: '_rowMessages',
+            key: '_rowMessages',
+            width: 340,
+            fixed: 'left' as const,
+            render: (msgs: string[]) => {
+                const arr = Array.isArray(msgs) ? msgs : [];
+                if (arr.length === 0) return null;
+                if (arr.length === 1) {
+                    return <Tag color="magenta" className="whitespace-normal m-0 font-medium leading-snug py-0.5">{arr[0]}</Tag>;
+                }
+                return (
+                    <div className="flex flex-col gap-1 items-start">
+                        <Tag color="magenta" className="whitespace-normal m-0 font-medium leading-snug py-0.5">{arr[0]}</Tag>
+                        <Tooltip
+                            title={
+                                <div className="flex flex-col gap-1 p-1" style={{ maxWidth: 440 }}>
+                                    <strong className="text-slate-200 border-b border-slate-600 pb-1 mb-1 block">Chi tiết các lỗi dữ liệu trên dòng:</strong>
+                                    <ul className="list-disc pl-4 text-rose-300 space-y-1 m-0 max-h-60 overflow-y-auto">
+                                        {arr.map((m: string, i: number) => (
+                                            <li key={i} className="text-[12px] leading-relaxed">{m}</li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            }
+                            color="#1e293b"
+                            placement="right"
+                        >
+                            <Tag color="magenta" className="m-0 cursor-help font-medium border-dashed">
+                                + {arr.length - 1} lỗi dữ liệu khác
+                            </Tag>
+                        </Tooltip>
+                    </div>
+                );
+            }
+        }] : []),
         ...orderedOriginalIndices.map((originalIndex) => {
             const header = headers[originalIndex];
             const config = visibleCols.find(c => c.name === header);
@@ -539,6 +601,9 @@ export default function OverlapExcelDuplicates({ ruleType, pageTitle = 'Danh sá
                             if (record.__groupIndex !== undefined) {
                                 const colorObj = COLOR_PALETTE[record.__groupIndex % COLOR_PALETTE.length];
                                 return { style: { backgroundColor: colorObj.css } };
+                            }
+                            if (Array.isArray(record._rowMessages) && record._rowMessages.length > 0) {
+                                return { style: { backgroundColor: '#fff1f2' } };
                             }
                             return {};
                         }}

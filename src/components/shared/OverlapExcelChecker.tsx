@@ -10,6 +10,15 @@ import { saveAs } from 'file-saver';
 import { createDuplicateRule, deleteDuplicateRule, getDuplicateRules, updateDuplicateRule } from '@/actions/duplicate-rules';
 import { getCurrentUser, type UserPayload } from '@/actions/auth';
 import { useAuth } from '@/contexts/AuthContext';
+import { getBasePath } from '@/utils/config';
+import {
+    evaluateExcelRowRule,
+    ExcelRowCondition,
+    findColumnIndex,
+    getRequiredCatalogKeysForRowRules,
+    getRequiredColumnsForRowRule,
+    normalizeCatalogDataMap,
+} from '@/lib/excelRowRuleEngine';
 import { useRouter } from 'next/navigation';
 import { Resizable } from 'react-resizable';
 import type { ResizeCallbackData } from 'react-resizable';
@@ -110,6 +119,11 @@ const isValidBedSharingGroup = (
 
 interface DuplicateRule {
     id: string;
+    ruleType?: string;
+    ruleKind?: string;
+    conditionLogic?: string;
+    conditions?: ExcelRowCondition[] | null;
+    errorMessage?: string | null;
     name: string;
     machineCols: string[]; // List of header names (not indices)
     serviceCol?: string;   // Header name
@@ -127,6 +141,9 @@ interface DuplicateRule {
     departmentExclusions?: any;
     allowedOverlapGroups?: string[][];
 }
+
+const isRowViolated = (row: any): boolean =>
+    row?.__groupIndex !== undefined || (Array.isArray(row?._violations) && row._violations.length > 0);
 
 
 
@@ -266,6 +283,8 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
     const [ruleLoading, setRuleLoading] = useState(false);
     const [showOnlyDuplicates, setShowOnlyDuplicates] = useState(false);
     const [hide50Percent, setHide50Percent] = useState(false);
+    const [filterRuleName, setFilterRuleName] = useState<string>('ALL');
+    const rowRuleCatalogsRef = React.useRef<Record<string, Set<string>>>({});
     const { user: currentUser, hasPermission } = useAuth();
     const router = useRouter();
     
@@ -335,6 +354,10 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
         const res = await updateDuplicateRule(editingRule.id, {
             name: values.name,
             ruleType: values.ruleType || ruleType,
+            ruleKind: editingRule.ruleKind || 'TIME_OVERLAP',
+            conditionLogic: editingRule.conditionLogic || 'AND',
+            conditions: editingRule.conditions || undefined,
+            errorMessage: editingRule.errorMessage || undefined,
             machineCols: values.machineCols,
             serviceCol: values.serviceCol,
             startCol: values.startCol,
@@ -563,12 +586,16 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
             setTableData(data);
         }
 
-        // Auto-detect matching rules
+        // Auto-detect matching rules (cả Trùng thời gian & Kiểm tra dòng/Danh mục)
         const matchedRules = rules.filter(rule => {
             if (rule.active === false) return false;
-            const requiredCols = [...rule.machineCols, rule.startCol, rule.endCol];
+            if (rule.ruleKind === 'ROW_CHECK') {
+                const reqCols = getRequiredColumnsForRowRule(rule);
+                return reqCols.length > 0 && reqCols.every(col => findColumnIndex(col, h) !== -1);
+            }
+            const requiredCols = [...(rule.machineCols || []), rule.startCol, rule.endCol].filter(Boolean);
             if (rule.serviceCol) requiredCols.push(rule.serviceCol);
-            return requiredCols.every(col => h.includes(col));
+            return requiredCols.length > 0 && requiredCols.every(col => findColumnIndex(col, h) !== -1);
         });
 
         if (matchedRules.length > 0) {
@@ -576,7 +603,7 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
             setSelectedRuleIds(ruleIds);
             message.success(`Đã tự động chọn ${matchedRules.length} quy tắc phù hợp. Đang kiểm tra...`);
             setTimeout(() => {
-                handleExecuteRule(ruleIds, h, data);
+                void handleExecuteRule(ruleIds, h, data);
             }, 100);
         }
     };
@@ -662,7 +689,7 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
     // State for service selection logic mainly for rendering/debugging, 
     // but actual mapping happens at runtime now.
 
-    const handleExecuteRule = (ruleIdsToRun?: string[], currentHeaders?: string[], currentData?: any[]) => {
+    const handleExecuteRule = async (ruleIdsToRun?: string[], currentHeaders?: string[], currentData?: any[]) => {
         const ids = ruleIdsToRun || selectedRuleIds;
         if (!ids || ids.length === 0) {
             message.error("Vui lòng chọn ít nhất 1 quy tắc trước!");
@@ -676,314 +703,380 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
         const baseData = currentData || (rawTableData.length > 0 ? rawTableData : tableData);
 
         setLoading(true);
+        setFilterRuleName('ALL');
 
-        const getInd = (name: string, hdArray: string[]) => {
-            const lowerName = String(name).trim().toLowerCase();
-            return hdArray.findIndex(h => h && String(h).trim().toLowerCase() === lowerName);
-        };
+        try {
+            const activeOverlapRules = activeRules.filter(r => r.ruleKind !== 'ROW_CHECK');
+            const activeRowRules = activeRules.filter(r => r.ruleKind === 'ROW_CHECK');
 
-        const items = baseData.map((row, idx) => ({
-            ...row,
-            _uid: idx
-        }));
-
-        let globalGroupCounter = 0;
-        let totalDuplicates = 0;
-        let totalIgnoredMinusOne = 0;
-        let totalIgnoredNull = 0;
-        const allDuplicates: any[] = [];
-
-        activeRules.forEach(rule => {
-            const machineIndices = rule.machineCols.map(c => getInd(c, hds)).filter(i => i !== -1);
-            const startIndex = getInd(rule.startCol, hds);
-            const endIndex = getInd(rule.endCol, hds);
-            const serviceIndex = rule.serviceCol ? getInd(rule.serviceCol, hds) : -1;
-            const ignoreSameColIdx = rule.ignoreIfSameField ? getInd(rule.ignoreIfSameField, hds) : -1;
-            const rateColIdx = rule.rateCol ? getInd(rule.rateCol, hds) : -1;
-            const ignoredRatesList = (rule.ignoredRates || []).map(r => normalizeRate(r)).filter(Boolean);
-
-            if (machineIndices.length === 0 || startIndex === -1 || endIndex === -1) {
-                console.warn(`Bỏ qua quy tắc "${rule.name}" do không tìm thấy đủ cột trong file.`);
-                return;
+            // Tải các danh mục hệ thống (read-only) nếu có quy tắc ROW_CHECK cần đối chiếu
+            const neededCatalogs = getRequiredCatalogKeysForRowRules(activeRowRules);
+            const missingCatalogs = neededCatalogs.filter(k => !rowRuleCatalogsRef.current[k]);
+            if (missingCatalogs.length > 0) {
+                try {
+                    const params = missingCatalogs.map(c => `refs=${encodeURIComponent(c)}`).join('&');
+                    const catRes = await fetch(`${getBasePath()}/api/dynamic-master?${params}&_t=${Date.now()}`, {
+                        cache: 'no-store'
+                    });
+                    if (catRes.ok) {
+                        const catJson = await catRes.json();
+                        const normalized = normalizeCatalogDataMap(catJson);
+                        rowRuleCatalogsRef.current = {
+                            ...rowRuleCatalogsRef.current,
+                            ...normalized
+                        };
+                    }
+                } catch (err) {
+                    console.error("Không thể tải danh mục đối chiếu cho Excel rules:", err);
+                }
             }
 
-            const mapGroup: Record<string, any[]> = {};
+            const getInd = (name: string, hdArray: string[]) => {
+                const lowerName = String(name).trim().toLowerCase();
+                return hdArray.findIndex(h => h && String(h).trim().toLowerCase() === lowerName);
+            };
 
-            items.forEach((item, originalIdx) => {
-                if (serviceIndex !== -1) {
-                    const rowVal = String(item[serviceIndex] || '').trim();
-                    const deptConfig = (currentUser?.ma_khoa && rule.departmentExclusions && Array.isArray(rule.departmentExclusions)) 
-                        ? rule.departmentExclusions.find((d: any) => d.department === currentUser.ma_khoa) 
-                        : null;
+            const items = baseData.map((row, idx) => ({
+                ...row,
+                _uid: idx
+            }));
 
-                    if (deptConfig && deptConfig.includedServices && Array.isArray(deptConfig.includedServices) && deptConfig.includedServices.length > 0) {
-                        if (!deptConfig.includedServices.includes(rowVal)) return; // Not in dept's allowed list
-                    } else if (rule.serviceValues && rule.serviceValues.length > 0) {
-                        if (!rule.serviceValues.includes(rowVal)) return; // Not in global allowed list
-                    }
+            let globalGroupCounter = 0;
+            let totalIgnoredMinusOne = 0;
+            let totalIgnoredNull = 0;
 
-                    let isExcluded = false;
-                    if (rule.excludedServiceValues && rule.excludedServiceValues.length > 0) {
-                        if (rule.excludedServiceValues.includes(rowVal)) isExcluded = true;
-                    }
-                    if (deptConfig && deptConfig.excludedServices && Array.isArray(deptConfig.excludedServices)) {
-                        if (deptConfig.excludedServices.includes(rowVal)) isExcluded = true;
-                    }
-                    if (isExcluded) return;
+            // Gom mọi vi phạm (kể cả trùng giờ & quy tắc dòng) vào đúng 1 bản ghi theo _uid để không bị nhân đôi dòng
+            const mergedViolationMap = new Map<
+                number,
+                {
+                    groupIndex?: number;
+                    violations: Set<string>;
+                    overlapTimes: Set<string>;
+                    rowMessages: string[];
                 }
+            >();
 
-                const machineValues = machineIndices.map(col => item[col]);
-                const valMachineKey = machineValues.join('|');
-
-                if (rule.ignoreMaMayMinusOne && machineValues.some((v: any) => String(v) === '-1')) {
-                    totalIgnoredMinusOne++;
-                    return;
-                }
-                if (rule.ignoreNullValues && machineValues.some((v: any) => v === null || v === undefined || String(v).trim() === '' || String(v).toLowerCase() === 'null')) {
-                    totalIgnoredNull++;
-                    return;
-                }
-
-                const key = String(valMachineKey || '');
-                if (!key) return;
-                
-                if (!mapGroup[key]) mapGroup[key] = [];
-                mapGroup[key].push({ ...item, _originalIdx: originalIdx });
-            });
-
-            Object.values(mapGroup).forEach(group => {
-                if (group.length < 2) return;
-
-                // Chuẩn bị timestamp cho từng phần tử một lần duy nhất
-                const parsedGroup = group.map((item, idx) => {
-                    const s = parseDateStr(item[startIndex]);
-                    const e = parseDateStr(item[endIndex]);
-                    return {
-                        item,
-                        idx,
-                        startTs: s ? s.getTime() : null,
-                        endTs: e ? e.getTime() : null,
+            const getOrInitMergedEntry = (uid: number) => {
+                let entry = mergedViolationMap.get(uid);
+                if (!entry) {
+                    entry = {
+                        violations: new Set<string>(),
+                        overlapTimes: new Set<string>(),
+                        rowMessages: []
                     };
-                }).filter(p => p.startTs !== null && p.endTs !== null) as Array<{
-                    item: any;
-                    idx: number;
-                    startTs: number;
-                    endTs: number;
-                }>;
+                    mergedViolationMap.set(uid, entry);
+                }
+                return entry;
+            };
 
-                if (parsedGroup.length < 2) return;
+            activeOverlapRules.forEach(rule => {
+                const machineIndices = (rule.machineCols || []).map(c => getInd(c, hds)).filter(i => i !== -1);
+                const startIndex = getInd(rule.startCol, hds);
+                const endIndex = getInd(rule.endCol, hds);
+                const serviceIndex = rule.serviceCol ? getInd(rule.serviceCol, hds) : -1;
+                const ignoreSameColIdx = rule.ignoreIfSameField ? getInd(rule.ignoreIfSameField, hds) : -1;
+                const rateColIdx = rule.rateCol ? getInd(rule.rateCol, hds) : -1;
+                const ignoredRatesList = (rule.ignoredRates || []).map(r => normalizeRate(r)).filter(Boolean);
 
-                // Sắp xếp theo startTs tăng dần để áp dụng Sweep-line Pruning (nhanh hơn gấp 100 lần)
-                parsedGroup.sort((a, b) => a.startTs - b.startTs);
+                if (machineIndices.length === 0 || startIndex === -1 || endIndex === -1) {
+                    console.warn(`Bỏ qua quy tắc "${rule.name}" do không tìm thấy đủ cột trong file.`);
+                    return;
+                }
 
-                const adj: Record<number, number[]> = {};
-                for (let i = 0; i < parsedGroup.length; i++) adj[i] = [];
+                const mapGroup: Record<string, any[]> = {};
 
-                const minGapMs = (rule.minGapMinutes && rule.minGapMinutes > 0) ? rule.minGapMinutes * 60000 : 0;
+                items.forEach((item, originalIdx) => {
+                    if (serviceIndex !== -1) {
+                        const rowVal = String(item[serviceIndex] || '').trim();
+                        const deptConfig = (currentUser?.ma_khoa && rule.departmentExclusions && Array.isArray(rule.departmentExclusions))
+                            ? rule.departmentExclusions.find((d: any) => d.department === currentUser.ma_khoa)
+                            : null;
 
-                for (let i = 0; i < parsedGroup.length; i++) {
-                    const pA = parsedGroup[i];
-                    const itemA = pA.item;
-                    const startA = pA.startTs;
-                    const endA = pA.endTs;
-                    const lenA = endA - startA;
-
-                    for (let j = i + 1; j < parsedGroup.length; j++) {
-                        const pB = parsedGroup[j];
-                        const itemB = pB.item;
-                        const startB = pB.startTs;
-                        const endB = pB.endTs;
-                        const lenB = endB - startB;
-
-                        // Vì đã sort theo startTs tăng dần (startB >= startA):
-                        if (minGapMs > 0) {
-                            if (startB >= endA + minGapMs) {
-                                break;
-                            }
-                        } else {
-                            if (startB > endA) {
-                                break;
-                            }
+                        if (deptConfig && deptConfig.includedServices && Array.isArray(deptConfig.includedServices) && deptConfig.includedServices.length > 0) {
+                            if (!deptConfig.includedServices.includes(rowVal)) return;
+                        } else if (rule.serviceValues && rule.serviceValues.length > 0) {
+                            if (!rule.serviceValues.includes(rowVal)) return;
                         }
 
-                        if (ignoreSameColIdx !== -1) {
-                            const valA = itemA[ignoreSameColIdx];
-                            const valB = itemB[ignoreSameColIdx];
-                            if (valA !== undefined && valB !== undefined) {
-                                const strA = String(valA).trim();
-                                const strB = String(valB).trim();
-                                if (strA !== '' && strA === strB) {
-                                    // Bỏ qua nếu cùng mã BN và thời gian bắt đầu, kết thúc giống hệt nhau (do lỗi HIS xuất lặp)
-                                    if (startA === startB && endA === endB) {
-                                        continue;
-                                    }
-                                }
-                            }
+                        let isExcluded = false;
+                        if (rule.excludedServiceValues && rule.excludedServiceValues.length > 0) {
+                            if (rule.excludedServiceValues.includes(rowVal)) isExcluded = true;
                         }
-
-                        const overlapStart = Math.max(startA, startB);
-                        const overlapEnd = Math.min(endA, endB);
-
-                        let isOverlap = false;
-
-                        if (minGapMs > 0) {
-                            const gapMs = overlapStart - overlapEnd;
-                            if (gapMs < minGapMs) {
-                                isOverlap = true;
-                            }
-                        } else {
-                            if (overlapEnd > overlapStart) {
-                                isOverlap = true;
-                            } else if (overlapEnd === overlapStart) {
-                                if (lenA === 0 || lenB === 0) {
-                                    isOverlap = true;
-                                }
-                            }
+                        if (deptConfig && deptConfig.excludedServices && Array.isArray(deptConfig.excludedServices)) {
+                            if (deptConfig.excludedServices.includes(rowVal)) isExcluded = true;
                         }
+                        if (isExcluded) return;
+                    }
 
-                        if (isOverlap && serviceIndex !== -1) {
-                            const svcA = String(itemA[serviceIndex]).trim();
-                            const svcB = String(itemB[serviceIndex]).trim();
-                            
-                            const deptConfig = (currentUser?.ma_khoa && rule.departmentExclusions && Array.isArray(rule.departmentExclusions)) 
-                                ? rule.departmentExclusions.find((d: any) => d.department === currentUser.ma_khoa) 
-                                : null;
-                                
-                            const groupsToCheck: any[] = [];
-                            if (deptConfig?.allowedOverlapGroups && Array.isArray(deptConfig.allowedOverlapGroups)) {
-                                groupsToCheck.push(...deptConfig.allowedOverlapGroups);
-                            }
-                            if (rule.allowedOverlapGroups && Array.isArray(rule.allowedOverlapGroups)) {
-                                groupsToCheck.push(...rule.allowedOverlapGroups);
-                            }
-                            
-                            for (const group of groupsToCheck) {
-                                if (group && Array.isArray(group)) {
-                                    if (group.includes(svcA) && group.includes(svcB)) {
-                                        isOverlap = false;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                    const machineValues = machineIndices.map(col => item[col]);
+                    const valMachineKey = machineValues.join('|');
 
-                        if (isOverlap) {
-                            adj[i].push(j);
-                            adj[j].push(i);
+                    if (rule.ignoreMaMayMinusOne && machineValues.some((v: any) => String(v) === '-1')) {
+                        totalIgnoredMinusOne++;
+                        return;
+                    }
+                    if (rule.ignoreNullValues && machineValues.some((v: any) => v === null || v === undefined || String(v).trim() === '' || String(v).toLowerCase() === 'null')) {
+                        totalIgnoredNull++;
+                        return;
+                    }
 
-                            const formatTime = (ts: number) => {
-                                const d = new Date(ts);
-                                return `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}/${d.getFullYear()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-                            };
-                            let overlapText = '';
-                            if (overlapStart <= overlapEnd) {
-                                overlapText = `${formatTime(overlapStart)} đến ${formatTime(overlapEnd)}`;
+                    const key = String(valMachineKey || '');
+                    if (!key) return;
+
+                    if (!mapGroup[key]) mapGroup[key] = [];
+                    mapGroup[key].push({ ...item, _originalIdx: originalIdx });
+                });
+
+                Object.values(mapGroup).forEach(group => {
+                    if (group.length < 2) return;
+
+                    const parsedGroup = group.map((item, idx) => {
+                        const s = parseDateStr(item[startIndex]);
+                        const e = parseDateStr(item[endIndex]);
+                        return {
+                            item,
+                            idx,
+                            startTs: s ? s.getTime() : null,
+                            endTs: e ? e.getTime() : null,
+                        };
+                    }).filter(p => p.startTs !== null && p.endTs !== null) as Array<{
+                        item: any;
+                        idx: number;
+                        startTs: number;
+                        endTs: number;
+                    }>;
+
+                    if (parsedGroup.length < 2) return;
+
+                    parsedGroup.sort((a, b) => a.startTs - b.startTs);
+
+                    const adj: Record<number, number[]> = {};
+                    for (let i = 0; i < parsedGroup.length; i++) adj[i] = [];
+
+                    const minGapMs = (rule.minGapMinutes && rule.minGapMinutes > 0) ? rule.minGapMinutes * 60000 : 0;
+
+                    for (let i = 0; i < parsedGroup.length; i++) {
+                        const pA = parsedGroup[i];
+                        const itemA = pA.item;
+                        const startA = pA.startTs;
+                        const endA = pA.endTs;
+                        const lenA = endA - startA;
+
+                        for (let j = i + 1; j < parsedGroup.length; j++) {
+                            const pB = parsedGroup[j];
+                            const itemB = pB.item;
+                            const startB = pB.startTs;
+                            const endB = pB.endTs;
+                            const lenB = endB - startB;
+
+                            if (minGapMs > 0) {
+                                if (startB >= endA + minGapMs) break;
                             } else {
-                                overlapText = `Khoảng cách < ${rule.minGapMinutes} phút`;
+                                if (startB > endA) break;
                             }
-                            
-                            if (!itemA._overlapTimes) itemA._overlapTimes = new Set<string>();
-                            if (!itemB._overlapTimes) itemB._overlapTimes = new Set<string>();
-                            itemA._overlapTimes.add(overlapText);
-                            itemB._overlapTimes.add(overlapText);
+
+                            if (ignoreSameColIdx !== -1) {
+                                const valA = itemA[ignoreSameColIdx];
+                                const valB = itemB[ignoreSameColIdx];
+                                if (valA !== undefined && valB !== undefined) {
+                                    const strA = String(valA).trim();
+                                    const strB = String(valB).trim();
+                                    if (strA !== '' && strA === strB) {
+                                        if (startA === startB && endA === endB) {
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+
+                            const overlapStart = Math.max(startA, startB);
+                            const overlapEnd = Math.min(endA, endB);
+
+                            let isOverlap = false;
+
+                            if (minGapMs > 0) {
+                                const gapMs = overlapStart - overlapEnd;
+                                if (gapMs < minGapMs) isOverlap = true;
+                            } else {
+                                if (overlapEnd > overlapStart) {
+                                    isOverlap = true;
+                                } else if (overlapEnd === overlapStart) {
+                                    if (lenA === 0 || lenB === 0) isOverlap = true;
+                                }
+                            }
+
+                            if (isOverlap && serviceIndex !== -1) {
+                                const svcA = String(itemA[serviceIndex]).trim();
+                                const svcB = String(itemB[serviceIndex]).trim();
+
+                                const deptConfig = (currentUser?.ma_khoa && rule.departmentExclusions && Array.isArray(rule.departmentExclusions))
+                                    ? rule.departmentExclusions.find((d: any) => d.department === currentUser.ma_khoa)
+                                    : null;
+
+                                const groupsToCheck: any[] = [];
+                                if (deptConfig?.allowedOverlapGroups && Array.isArray(deptConfig.allowedOverlapGroups)) {
+                                    groupsToCheck.push(...deptConfig.allowedOverlapGroups);
+                                }
+                                if (rule.allowedOverlapGroups && Array.isArray(rule.allowedOverlapGroups)) {
+                                    groupsToCheck.push(...rule.allowedOverlapGroups);
+                                }
+
+                                for (const g of groupsToCheck) {
+                                    if (g && Array.isArray(g)) {
+                                        if (g.includes(svcA) && g.includes(svcB)) {
+                                            isOverlap = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isOverlap) {
+                                adj[i].push(j);
+                                adj[j].push(i);
+
+                                const formatTime = (ts: number) => {
+                                    const d = new Date(ts);
+                                    return `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}/${d.getFullYear()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+                                };
+                                let overlapText = '';
+                                if (overlapStart <= overlapEnd) {
+                                    overlapText = `${formatTime(overlapStart)} đến ${formatTime(overlapEnd)}`;
+                                } else {
+                                    overlapText = `Khoảng cách < ${rule.minGapMinutes} phút`;
+                                }
+
+                                if (!itemA._overlapTimes) itemA._overlapTimes = new Set<string>();
+                                if (!itemB._overlapTimes) itemB._overlapTimes = new Set<string>();
+                                itemA._overlapTimes.add(`[${rule.name}] ${overlapText}`);
+                                itemB._overlapTimes.add(`[${rule.name}] ${overlapText}`);
+                            }
                         }
                     }
-                }
 
-                const visited = new Set<number>();
-                for (let i = 0; i < parsedGroup.length; i++) {
-                    if (visited.has(i)) continue;
-                    if (adj[i].length === 0) continue;
+                    const visited = new Set<number>();
+                    for (let i = 0; i < parsedGroup.length; i++) {
+                        if (visited.has(i)) continue;
+                        if (adj[i].length === 0) continue;
 
-                    const comp: number[] = [];
-                    const q = [i];
-                    visited.add(i);
+                        const comp: number[] = [];
+                        const q = [i];
+                        visited.add(i);
 
-                    while (q.length > 0) {
-                        const u = q.shift()!;
-                        comp.push(u);
-                        for (const v of adj[u]) {
-                            if (!visited.has(v)) {
-                                visited.add(v);
-                                q.push(v);
-                            }
-                        }
-                    }
-
-                    if (comp.length > 1) {
-                        // Bỏ qua nếu là nhóm nằm ghép hợp lệ theo tỷ lệ (tổng tỷ lệ giường <= 100%, không lẫn dòng 100%)
-                        if (rateColIdx !== -1) {
-                            const compItems = comp.map(idx => parsedGroup[idx].item);
-                            if (isValidBedSharingGroup(compItems, rateColIdx, ignoreSameColIdx, ignoredRatesList)) {
-                                return;
+                        while (q.length > 0) {
+                            const u = q.shift()!;
+                            comp.push(u);
+                            for (const v of adj[u]) {
+                                if (!visited.has(v)) {
+                                    visited.add(v);
+                                    q.push(v);
+                                }
                             }
                         }
 
-                        comp.forEach(idx => {
-                            const origIdx = parsedGroup[idx].item._originalIdx;
-                            const clone = {
-                                ...items[origIdx],
-                                __groupIndex: globalGroupCounter,
-                                _violations: [rule.name],
-                                _overlapTimes: parsedGroup[idx].item._overlapTimes ? Array.from(parsedGroup[idx].item._overlapTimes) : []
-                            };
-                            allDuplicates.push(clone);
-                        });
-                        globalGroupCounter++;
-                        totalDuplicates += comp.length;
+                        if (comp.length > 1) {
+                            if (rateColIdx !== -1) {
+                                const compItems = comp.map(idx => parsedGroup[idx].item);
+                                if (isValidBedSharingGroup(compItems, rateColIdx, ignoreSameColIdx, ignoredRatesList)) {
+                                    continue;
+                                }
+                            }
+
+                            comp.forEach(idx => {
+                                const origIdx = parsedGroup[idx].item._originalIdx;
+                                const entry = getOrInitMergedEntry(origIdx);
+                                if (entry.groupIndex === undefined) {
+                                    entry.groupIndex = globalGroupCounter;
+                                }
+                                entry.violations.add(rule.name);
+                                if (parsedGroup[idx].item._overlapTimes) {
+                                    for (const t of Array.from(parsedGroup[idx].item._overlapTimes) as string[]) {
+                                        entry.overlapTimes.add(t);
+                                    }
+                                }
+                            });
+                            globalGroupCounter++;
+                        }
                     }
-                }
+                });
             });
-        });
 
-        if (totalDuplicates > 0) {
-            message.warning(`Tìm thấy bản ghi vi phạm ${activeRules.length} quy tắc trùng lặp!`);
-            setShowOnlyDuplicates(true);
-        } else {
-            let msg = "Không tìm thấy dữ liệu trùng theo các tiêu chí đã chọn.";
-            if (totalIgnoredMinusOne > 0 || totalIgnoredNull > 0) {
-                msg += ` (Đã bỏ qua ${totalIgnoredMinusOne > 0 ? totalIgnoredMinusOne + ' dòng có mã máy -1' : ''}${totalIgnoredMinusOne > 0 && totalIgnoredNull > 0 ? ', ' : ''}${totalIgnoredNull > 0 ? totalIgnoredNull + ' dòng có giá trị trống' : ''} theo cài đặt quy tắc)`;
+            // Chạy các quy tắc kiểm tra từng dòng / danh mục (ROW_CHECK)
+            if (activeRowRules.length > 0) {
+                items.forEach((item, origIdx) => {
+                    for (const rowRule of activeRowRules) {
+                        const evalRes = evaluateExcelRowRule(item, hds, rowRule, rowRuleCatalogsRef.current);
+                        if (evalRes.violated) {
+                            const entry = getOrInitMergedEntry(origIdx);
+                            entry.violations.add(rowRule.name);
+                            if (evalRes.message) {
+                                entry.rowMessages.push(evalRes.message);
+                            }
+                        }
+                    }
+                });
             }
-            message.success(msg);
-            setShowOnlyDuplicates(false);
-        }
 
-        const violatedUids = new Set(allDuplicates.map(d => d._uid));
-        const nonViolated = items.filter(i => !violatedUids.has(i._uid));
+            const allDuplicates: any[] = [];
+            mergedViolationMap.forEach((entry, origIdx) => {
+                allDuplicates.push({
+                    ...items[origIdx],
+                    __groupIndex: entry.groupIndex,
+                    _violations: Array.from(entry.violations),
+                    _overlapTimes: Array.from(entry.overlapTimes),
+                    _rowMessages: entry.rowMessages
+                });
+            });
 
-        // Tối ưu hóa bộ nhớ: Giữ toàn bộ dòng trùng 100% + tối đa 1.000 dòng không trùng để render Table siêu mượt
-        let finalData: any[] = [];
-        if (allDuplicates.length > 0) {
-            finalData = [...allDuplicates];
-            if (nonViolated.length > 0 && nonViolated.length <= 1000) {
-                finalData = [...finalData, ...nonViolated];
-            } else if (nonViolated.length > 1000) {
-                finalData = [...finalData, ...nonViolated.slice(0, 500)];
+            if (allDuplicates.length > 0) {
+                message.warning(`Tìm thấy ${allDuplicates.length} dòng vi phạm khi chạy ${activeRules.length} quy tắc!`);
+                setShowOnlyDuplicates(true);
+            } else {
+                let msg = "Không tìm thấy dòng vi phạm theo các quy tắc đã chọn.";
+                if (totalIgnoredMinusOne > 0 || totalIgnoredNull > 0) {
+                    msg += ` (Đã bỏ qua ${totalIgnoredMinusOne > 0 ? totalIgnoredMinusOne + ' dòng có mã máy -1' : ''}${totalIgnoredMinusOne > 0 && totalIgnoredNull > 0 ? ', ' : ''}${totalIgnoredNull > 0 ? totalIgnoredNull + ' dòng có giá trị trống' : ''} theo cài đặt quy tắc trùng giờ)`;
+                }
+                message.success(msg);
+                setShowOnlyDuplicates(false);
             }
-        } else {
-            finalData = nonViolated.slice(0, 1000);
-        }
 
-        finalData = finalData.map((item, idx) => ({
-            ...item,
-            key: `row-${idx}`
-        }));
-        
-        setTableData(finalData);
-        setLoading(false);
+            const violatedUids = new Set(allDuplicates.map(d => d._uid));
+            const nonViolated = items.filter(i => !violatedUids.has(i._uid));
+
+            let finalData: any[] = [];
+            if (allDuplicates.length > 0) {
+                finalData = [...allDuplicates];
+                if (nonViolated.length > 0 && nonViolated.length <= 1000) {
+                    finalData = [...finalData, ...nonViolated];
+                } else if (nonViolated.length > 1000) {
+                    finalData = [...finalData, ...nonViolated.slice(0, 500)];
+                }
+            } else {
+                finalData = nonViolated.slice(0, 1000);
+            }
+
+            finalData = finalData.map((item, idx) => ({
+                ...item,
+                key: `row-${idx}`
+            }));
+
+            setTableData(finalData);
+        } finally {
+            setLoading(false);
+        }
     };
 
     const handleExportDuplicates = async () => {
-        const dups = filteredTableData.filter(x => x.__groupIndex !== undefined);
+        const dups = filteredTableData.filter(isRowViolated);
         if (dups.length === 0) {
-            message.info("Không có dữ liệu trùng để xuất. Hãy chạy kiểm tra trước.");
+            message.info("Không có dòng vi phạm để xuất. Hãy chạy kiểm tra trước.");
             return;
         }
 
         const wb = new ExcelJS.Workbook();
-        const ws = wb.addWorksheet("Du Lieu Trung");
+        const ws = wb.addWorksheet("Du Lieu Vi Pham");
 
-        const exportHeaders = ['STT', 'Quy tắc vi phạm', 'Khoảng thời gian trùng', ...headers];
+        const exportHeaders = ['STT', 'Quy tắc vi phạm', 'Chi tiết lỗi dữ liệu', 'Khoảng thời gian trùng', ...headers];
         const headerRow = ws.addRow(exportHeaders);
         headerRow.font = { bold: true };
 
@@ -991,6 +1084,7 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
             const rowVals: any[] = [
                 index + 1,
                 (item._violations || []).join('\n'),
+                (item._rowMessages || []).join('\n'),
                 (item._overlapTimes || []).join('\n')
             ];
             headers.forEach((_, idx) => {
@@ -1002,19 +1096,19 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
             });
             const r = ws.addRow(rowVals);
 
-            if (item.__groupIndex !== undefined) {
-                const colorObj = COLOR_PALETTE[item.__groupIndex % COLOR_PALETTE.length];
-                r.eachCell({ includeEmpty: true }, (cell) => {
-                    cell.fill = {
-                        type: 'pattern',
-                        pattern: 'solid',
-                        fgColor: { argb: colorObj.argb }
-                    };
-                    cell.border = {
-                        top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' }
-                    };
-                });
-            }
+            const bgArgb = item.__groupIndex !== undefined
+                ? COLOR_PALETTE[item.__groupIndex % COLOR_PALETTE.length].argb
+                : 'FFFFE4E6';
+            r.eachCell({ includeEmpty: true }, (cell) => {
+                cell.fill = {
+                    type: 'pattern',
+                    pattern: 'solid',
+                    fgColor: { argb: bgArgb }
+                };
+                cell.border = {
+                    top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' }
+                };
+            });
         });
 
         // Auto-fit columns
@@ -1100,10 +1194,24 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
         return tableData.filter(item => item.__groupIndex !== undefined && validBedShareGroups.has(item.__groupIndex));
     }, [tableData, hide50Percent, headers, rules, selectedRuleIds]);
 
+    const detectedViolatedRuleNames = React.useMemo(() => {
+        const set = new Set<string>();
+        tableData.forEach(item => {
+            if (Array.isArray(item._violations)) {
+                item._violations.forEach((v: string) => set.add(v));
+            }
+        });
+        return Array.from(set);
+    }, [tableData]);
+
     const filteredTableData = React.useMemo(() => {
         let data = showOnlyDuplicates
-            ? tableData.filter(x => x.__groupIndex !== undefined)
+            ? tableData.filter(isRowViolated)
             : tableData;
+
+        if (filterRuleName !== 'ALL') {
+            data = data.filter(item => Array.isArray(item._violations) && item._violations.includes(filterRuleName));
+        }
 
         if (hide50Percent && hidden50PercentDups.length > 0) {
             const hiddenKeys = new Set(hidden50PercentDups.map(x => x.key));
@@ -1122,7 +1230,7 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
         });
 
         return data;
-    }, [tableData, showOnlyDuplicates, columnFilters, hide50Percent, hidden50PercentDups]);
+    }, [tableData, showOnlyDuplicates, filterRuleName, columnFilters, hide50Percent, hidden50PercentDups]);
 
     const maxRuleWidth = 140;
 
@@ -1261,9 +1369,9 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                 <Button
                                     icon={<AuditOutlined />}
                                     onClick={async () => {
-                                        const dups = filteredTableData.filter(x => x.__groupIndex !== undefined);
+                                        const dups = filteredTableData.filter(isRowViolated);
                                         if (dups.length === 0) {
-                                            message.info("Không có dữ liệu trùng để hiển thị. Hãy chạy kiểm tra trước.");
+                                            message.info("Không có dòng vi phạm để hiển thị. Hãy chạy kiểm tra trước.");
                                         } else {
                                             const db = await initDB();
                                             await db.put('files', { headers, dups }, 'currentDuplicates');
@@ -1273,7 +1381,7 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                     }}
                                     className="border-purple-600 text-purple-600 ml-2"
                                 >
-                                    Danh sách Trùng
+                                    Danh sách Vi phạm
                                 </Button>
 
                                 <Button
@@ -1281,18 +1389,30 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                     onClick={handleExportDuplicates}
                                     className="border-green-600 text-green-600 ml-2"
                                 >
-                                    Xuất trùng
+                                    Xuất vi phạm
                                 </Button>
                             </div>
                         </div>
 
-                        <div className="mt-4 flex items-center gap-4">
+                        <div className="mt-4 flex flex-wrap items-center gap-4">
                             <Checkbox
                                 checked={showOnlyDuplicates}
                                 onChange={(e) => setShowOnlyDuplicates(e.target.checked)}
                             >
-                                Chỉ hiện dòng trùng
+                                Chỉ hiện dòng vi phạm
                             </Checkbox>
+                            {detectedViolatedRuleNames.length > 0 && (
+                                <Select
+                                    size="small"
+                                    value={filterRuleName}
+                                    onChange={setFilterRuleName}
+                                    className="min-w-[240px]"
+                                    options={[
+                                        { value: 'ALL', label: `Tất cả quy tắc vi phạm (${detectedViolatedRuleNames.length})` },
+                                        ...detectedViolatedRuleNames.map(name => ({ value: name, label: name })),
+                                    ]}
+                                />
+                            )}
                             <Checkbox
                                 checked={hide50Percent}
                                 onChange={(e) => {
@@ -1304,16 +1424,16 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                             >
                                 Bỏ qua nhóm nằm ghép (50%, 30%)
                             </Checkbox>
-                            {tableData.some(x => x.__groupIndex !== undefined) && (
-                                <Tag color="processing" className="ml-4 px-3 py-1 font-medium text-sm rounded-full">
-                                    Còn lại: {filteredTableData.filter(x => x.__groupIndex !== undefined).length} dòng trùng
+                            {tableData.some(isRowViolated) && (
+                                <Tag color="processing" className="ml-2 px-3 py-1 font-medium text-sm rounded-full">
+                                    Còn lại: {filteredTableData.filter(isRowViolated).length} dòng vi phạm
                                     <a
                                         className="ml-2 text-blue-600 underline cursor-pointer hover:text-blue-800"
                                         onClick={async (e) => {
                                             e.preventDefault();
-                                            const dups = filteredTableData.filter(x => x.__groupIndex !== undefined);
+                                            const dups = filteredTableData.filter(isRowViolated);
                                             if (dups.length === 0) {
-                                                message.info("Không có dữ liệu trùng để hiển thị. Hãy chạy kiểm tra trước.");
+                                                message.info("Không có dòng vi phạm để hiển thị. Hãy chạy kiểm tra trước.");
                                             } else {
                                                 const db = await initDB();
                                                 await db.put('files', { headers, dups }, 'currentDuplicates');
@@ -1382,17 +1502,27 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                         width: maxRuleWidth,
                                         fixed: 'left',
                                         align: 'center',
-                                        render: (violations: string[]) => (
+                                        render: (violations: string[], record: any) => (
                                             violations && violations.length > 0 ? (
                                                 <Tooltip 
                                                     title={
-                                                        <div className="flex flex-col gap-1 p-1" style={{ maxWidth: 400 }}>
+                                                        <div className="flex flex-col gap-1 p-1" style={{ maxWidth: 450 }}>
                                                             <strong className="text-slate-200 border-b border-slate-600 pb-1 mb-1 block">Các quy tắc vi phạm:</strong>
                                                             <ul className="list-disc pl-4 text-red-400 space-y-1 m-0">
                                                                 {violations.map((v, i) => (
                                                                     <li key={i} className="text-[13px] leading-relaxed">{v}</li>
                                                                 ))}
                                                             </ul>
+                                                            {Array.isArray(record?._rowMessages) && record._rowMessages.length > 0 && (
+                                                                <>
+                                                                    <strong className="text-slate-200 border-b border-slate-600 pb-1 mt-2 mb-1 block">Chi tiết lỗi dữ liệu:</strong>
+                                                                    <ul className="list-disc pl-4 text-amber-300 space-y-1 m-0">
+                                                                        {record._rowMessages.map((m: string, i: number) => (
+                                                                            <li key={i} className="text-[12px] leading-relaxed">{m}</li>
+                                                                        ))}
+                                                                    </ul>
+                                                                </>
+                                                            )}
                                                         </div>
                                                     } 
                                                     color="#1e293b" 
@@ -1405,6 +1535,26 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                             ) : null
                                         )
                                     },
+                                    ...(tableData.some(r => Array.isArray(r._rowMessages) && r._rowMessages.length > 0)
+                                        ? [{
+                                            title: 'Chi tiết lỗi dữ liệu',
+                                            dataIndex: '_rowMessages',
+                                            key: '_rowMessages',
+                                            width: 260,
+                                            fixed: 'left' as const,
+                                            render: (msgs: string[]) => (
+                                                msgs && msgs.length > 0 ? (
+                                                    <div className="flex flex-col gap-1">
+                                                        {msgs.map((m, idx) => (
+                                                            <Tag key={idx} color="volcano" className="whitespace-normal m-0 text-[11px] leading-snug">
+                                                                {m}
+                                                            </Tag>
+                                                        ))}
+                                                    </div>
+                                                ) : null
+                                            )
+                                        }]
+                                        : []),
                                     {
                                         title: 'Khoảng thời gian trùng',
                                         dataIndex: '_overlapTimes',
@@ -1443,7 +1593,7 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                     },
                                     ...tableColumns
                                 ].map((col: any) => {
-                                    if (col.key === '_violations' || col.key === '_overlapTimes') return col;
+                                    if (col.key === '_violations' || col.key === '_overlapTimes' || col.key === '_rowMessages' || col.key === 'stt') return col;
                                     const width = colWidths[col.dataIndex] || col.width || 150;
                                     return {
                                         ...col,
@@ -1484,6 +1634,9 @@ export default function OverlapExcelChecker({ ruleType, pageTitle, enableTyleDvF
                                     if (record.__groupIndex !== undefined) {
                                         const colorObj = COLOR_PALETTE[record.__groupIndex % COLOR_PALETTE.length];
                                         return { style: { backgroundColor: colorObj.css } };
+                                    }
+                                    if (isRowViolated(record)) {
+                                        return { style: { backgroundColor: '#fff1f2' } };
                                     }
                                     return {};
                                 }}

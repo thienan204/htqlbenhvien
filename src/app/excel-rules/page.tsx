@@ -1,17 +1,27 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Card, Button, message, Spin, Modal, Form, Input, Select, Checkbox, Row, Col, Space, Popconfirm, Tag, Switch, Upload, AutoComplete, Tabs } from 'antd';
-import { PlusOutlined, DeleteOutlined, EditOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
+import { Card, Button, message, Spin, Modal, Form, Input, Select, Checkbox, Row, Col, Space, Popconfirm, Tag, Switch, Upload, AutoComplete, Tabs, Radio, Alert, Divider } from 'antd';
+import { PlusOutlined, DeleteOutlined, EditOutlined, SaveOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'next/navigation';
 import ExcelJS from 'exceljs';
 import { createDuplicateRule, deleteDuplicateRule, getDuplicateRules, updateDuplicateRule } from '@/actions/duplicate-rules';
+import {
+    EXCEL_CATALOG_OPTIONS,
+    EXCEL_OPERATOR_OPTIONS,
+    EXCEL_ROW_RULE_PRESETS,
+    ExcelRowCondition,
+} from '@/lib/excelRowRuleEngine';
 import { getCurrentUser, type UserPayload } from '@/actions/auth';
 import { useRouter } from 'next/navigation';
 
 interface DuplicateRule {
     id: string;
     ruleType?: string;
+    ruleKind?: string;
+    conditionLogic?: string;
+    conditions?: ExcelRowCondition[] | null;
+    errorMessage?: string | null;
     name: string;
     machineCols: string[];
     serviceCol?: string;
@@ -28,6 +38,23 @@ interface DuplicateRule {
     departmentExclusions?: any[];
     allowedOverlapGroups?: string[][];
 }
+
+const COMMON_EXCEL_COL_SUGGESTIONS = [
+    'MA_MAY',
+    'MA_DICH_VU',
+    'TEN_DICH_VU',
+    'MA_NHOM',
+    'MA_KHOA',
+    'MA_LK',
+    'MA_BN',
+    'NGAY_YL',
+    'NGAY_TH_YL',
+    'NGAY_KQ',
+    'NGAY_VAO',
+    'NGAY_RA',
+    'TYLE_TT',
+    'THANH_TIEN',
+];
 
 export default function ExcelRulesPage() {
     const [rules, setRules] = useState<DuplicateRule[]>([]);
@@ -81,8 +108,16 @@ export default function ExcelRulesPage() {
 
     const handleCreateRule = async (values: any) => {
         setLoading(true);
+        const isRowCheck = values.ruleKind === 'ROW_CHECK';
         const res = await createDuplicateRule({
             ...values,
+            ruleKind: values.ruleKind || 'TIME_OVERLAP',
+            conditionLogic: values.conditionLogic || 'AND',
+            conditions: isRowCheck ? (values.conditions || []) : null,
+            errorMessage: isRowCheck ? (values.errorMessage || '') : null,
+            machineCols: isRowCheck ? [] : (values.machineCols || []),
+            startCol: isRowCheck ? '' : (values.startCol || ''),
+            endCol: isRowCheck ? '' : (values.endCol || ''),
             ignoreMaMayMinusOne: values.ignoreMaMayMinusOne || false,
             active: values.active !== undefined ? values.active : true,
             ignoreIfSameField: values.ignoreIfSameField || '',
@@ -106,8 +141,16 @@ export default function ExcelRulesPage() {
     const handleUpdateRule = async (values: any) => {
         if (!editingRule) return;
         setLoading(true);
+        const isRowCheck = values.ruleKind === 'ROW_CHECK';
         const res = await updateDuplicateRule(editingRule.id, {
             ...values,
+            ruleKind: values.ruleKind || 'TIME_OVERLAP',
+            conditionLogic: values.conditionLogic || 'AND',
+            conditions: isRowCheck ? (values.conditions || []) : null,
+            errorMessage: isRowCheck ? (values.errorMessage || '') : null,
+            machineCols: isRowCheck ? [] : (values.machineCols || []),
+            startCol: isRowCheck ? '' : (values.startCol || ''),
+            endCol: isRowCheck ? '' : (values.endCol || ''),
             ignoreMaMayMinusOne: values.ignoreMaMayMinusOne || false,
             ignoreIfSameField: values.ignoreIfSameField || '',
             rateCol: values.rateCol || '',
@@ -174,6 +217,10 @@ export default function ExcelRulesPage() {
         return false; // Prevent default upload behavior
     };
 
+    const mergedHeaderSuggestions = Array.from(
+        new Set([...(sampleHeaders || []), ...COMMON_EXCEL_COL_SUGGESTIONS])
+    );
+
     const openCreateModal = () => {
         if (currentUser?.role !== 'ADMIN') {
             message.warning("Chỉ Quản trị viên mới được tạo quy tắc.");
@@ -181,7 +228,15 @@ export default function ExcelRulesPage() {
         }
         setEditingRule(null);
         form.resetFields();
-        form.setFieldsValue({ ignoreMaMayMinusOne: false, active: true, ruleType: defaultRuleType, allowedOverlapGroups: [] });
+        form.setFieldsValue({
+            ruleKind: 'TIME_OVERLAP',
+            conditionLogic: 'AND',
+            conditions: [{ colName: 'MA_MAY', operator: 'IS_EMPTY_OR_MINUS_ONE' }],
+            ignoreMaMayMinusOne: false,
+            active: true,
+            ruleType: defaultRuleType,
+            allowedOverlapGroups: []
+        });
         setIsModalOpen(true);
     };
 
@@ -194,7 +249,14 @@ export default function ExcelRulesPage() {
         setEditingRule(rule);
         
         if (currentUser.role === 'ADMIN') {
-            form.setFieldsValue(rule);
+            form.setFieldsValue({
+                ...rule,
+                ruleKind: rule.ruleKind || 'TIME_OVERLAP',
+                conditionLogic: rule.conditionLogic || 'AND',
+                conditions: Array.isArray(rule.conditions) && rule.conditions.length > 0
+                    ? rule.conditions
+                    : [{ colName: 'MA_MAY', operator: 'IS_EMPTY_OR_MINUS_ONE' }],
+            });
             setIsModalOpen(true);
         } else {
             const deptConfig = rule.departmentExclusions?.find((d: any) => d.department === currentUser.ma_khoa) || {
@@ -222,6 +284,8 @@ export default function ExcelRulesPage() {
 
         const res = await updateDuplicateRule(editingRule.id, {
             ...editingRule,
+            conditions: Array.isArray(editingRule.conditions) ? editingRule.conditions : undefined,
+            errorMessage: editingRule.errorMessage ?? undefined,
             departmentExclusions: newDeptExclusions
         });
 
@@ -259,18 +323,43 @@ export default function ExcelRulesPage() {
                             <div className="absolute top-0 left-0 w-1 h-full bg-gradient-to-b from-cyan-500 to-blue-500"></div>
                             <div className="flex justify-between items-start">
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-3">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                         <h3 className="font-bold text-lg text-slate-800">{rule.name}</h3>
                                         <Tag color="blue">{rule.ruleType}</Tag>
+                                        <Tag color={rule.ruleKind === 'ROW_CHECK' ? 'purple' : 'cyan'}>
+                                            {rule.ruleKind === 'ROW_CHECK' ? 'Kiểm tra dòng / Danh mục' : 'Trùng thời gian'}
+                                        </Tag>
                                         {rule.active === false ? <Tag color="default">Đã ẩn</Tag> : <Tag color="green">Hoạt động</Tag>}
                                     </div>
-                                    <div className="text-sm text-slate-500 space-y-1">
-                                        <p><span className="font-semibold text-slate-700">Cột định danh (Gộp nhóm):</span> {rule.machineCols.join(', ')}</p>
-                                        <p><span className="font-semibold text-slate-700">Mốc thời gian:</span> {rule.startCol} - {rule.endCol}</p>
-                                        {rule.serviceCol && <p><span className="font-semibold text-slate-700">Lọc theo dịch vụ:</span> {rule.serviceCol} {rule.serviceValues?.length ? `(${rule.serviceValues.join(', ')})` : ''}</p>}
-                                        {rule.minGapMinutes ? <p><span className="font-semibold text-slate-700">Khoảng cách tối thiểu:</span> {rule.minGapMinutes} phút</p> : null}
-                                        {rule.ignoreMaMayMinusOne && <p className="text-orange-600 italic">Caution: Bỏ qua nếu giá trị = -1</p>}
-                                    </div>
+                                    {rule.ruleKind === 'ROW_CHECK' ? (
+                                        <div className="text-sm text-slate-500 space-y-1">
+                                            <p>
+                                                <span className="font-semibold text-slate-700">Kết hợp ({rule.conditionLogic || 'AND'}):</span>{' '}
+                                                {Array.isArray(rule.conditions) && rule.conditions.length > 0
+                                                    ? rule.conditions.map((c, idx) => {
+                                                        const opLabel = EXCEL_OPERATOR_OPTIONS.find(o => o.value === c.operator)?.label || c.operator;
+                                                        const target = c.catalogKey || c.compareCol || c.value || (c.values?.join(', ')) || '';
+                                                        return (
+                                                            <Tag key={idx} color="geekblue" className="mr-1 mb-1">
+                                                                {c.colName} [{opLabel}]{target ? ` → ${target}` : ''}
+                                                            </Tag>
+                                                        );
+                                                    })
+                                                    : 'Chưa cấu hình điều kiện'}
+                                            </p>
+                                            {rule.errorMessage && (
+                                                <p className="text-rose-600"><span className="font-semibold">Thông báo lỗi:</span> {rule.errorMessage}</p>
+                                            )}
+                                        </div>
+                                    ) : (
+                                        <div className="text-sm text-slate-500 space-y-1">
+                                            <p><span className="font-semibold text-slate-700">Cột định danh (Gộp nhóm):</span> {rule.machineCols.join(', ')}</p>
+                                            <p><span className="font-semibold text-slate-700">Mốc thời gian:</span> {rule.startCol} - {rule.endCol}</p>
+                                            {rule.serviceCol && <p><span className="font-semibold text-slate-700">Lọc theo dịch vụ:</span> {rule.serviceCol} {rule.serviceValues?.length ? `(${rule.serviceValues.join(', ')})` : ''}</p>}
+                                            {rule.minGapMinutes ? <p><span className="font-semibold text-slate-700">Khoảng cách tối thiểu:</span> {rule.minGapMinutes} phút</p> : null}
+                                            {rule.ignoreMaMayMinusOne && <p className="text-orange-600 italic">Caution: Bỏ qua nếu giá trị = -1</p>}
+                                        </div>
+                                    )}
                                 </div>
 
                                 <Space className="opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
@@ -348,7 +437,7 @@ export default function ExcelRulesPage() {
                     </Form.Item>
                     <Row gutter={16}>
                         <Col span={12}>
-                            <Form.Item name="ruleType" label="Loại quy tắc (Rule Type)" help="Phải nhập khớp với đuôi đường dẫn URL. VD: GIUONG1">
+                            <Form.Item name="ruleType" label="Phân hệ / URL áp dụng (Rule Type)" help="VD: PTTT (cho /excel-check/pttt), GIUONG, XE-CAP-CUU">
                                 <Input placeholder="Ví dụ: PTTT, GIUONG, XE-CAP-CUU" />
                             </Form.Item>
                         </Col>
@@ -359,6 +448,214 @@ export default function ExcelRulesPage() {
                         </Col>
                     </Row>
 
+                    <Form.Item name="ruleKind" label="Kiểu quy tắc kiểm tra Excel (Độc lập với XML /rules)">
+                        <Radio.Group
+                            optionType="button"
+                            buttonStyle="solid"
+                            options={[
+                                { label: 'Kiểm tra Trùng thời gian (Khoảng giờ)', value: 'TIME_OVERLAP' },
+                                { label: 'Kiểm tra Điều kiện / Danh mục theo dòng (MA_MAY, Mẫu 05/06...)', value: 'ROW_CHECK' },
+                            ]}
+                        />
+                    </Form.Item>
+
+                    <Form.Item noStyle shouldUpdate={(prev, cur) => prev.ruleKind !== cur.ruleKind}>
+                        {({ getFieldValue }) => {
+                            const currentKind = getFieldValue('ruleKind') || 'TIME_OVERLAP';
+                            if (currentKind === 'ROW_CHECK') {
+                                return (
+                                    <div className="space-y-4 bg-purple-50/40 p-4 rounded-lg border border-purple-200 mb-4">
+                                        <Alert
+                                            type="info"
+                                            showIcon
+                                            title="Quy tắc kiểm tra dữ liệu từng dòng trên file Excel (Tách riêng, không ảnh hưởng /rules XML)"
+                                            description="Hỗ trợ kết hợp nhiều cột (VD: MA_DICH_VU và MA_MAY). Nếu 1 ô chứa nhiều mã máy ngăn cách bởi ';' hoặc ',', bật tuỳ chọn tách mã để kiểm tra từng mã một."
+                                        />
+
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="text-xs font-semibold text-purple-800 flex items-center gap-1">
+                                                <ThunderboltOutlined /> Điền nhanh mẫu gợi ý:
+                                            </span>
+                                            {EXCEL_ROW_RULE_PRESETS.map(preset => (
+                                                <Button
+                                                    key={preset.key}
+                                                    size="small"
+                                                    onClick={() => {
+                                                        form.setFieldsValue({
+                                                            name: preset.name,
+                                                            conditionLogic: preset.conditionLogic,
+                                                            conditions: preset.conditions,
+                                                            errorMessage: preset.errorMessage,
+                                                        });
+                                                    }}
+                                                >
+                                                    {preset.title}
+                                                </Button>
+                                            ))}
+                                        </div>
+
+                                        <Form.Item
+                                            name="conditionLogic"
+                                            label="Cách kết hợp các điều kiện bên dưới để báo lỗi"
+                                        >
+                                            <Radio.Group
+                                                options={[
+                                                    { label: 'Thoả TẤT CẢ điều kiện (VÀ / AND)', value: 'AND' },
+                                                    { label: 'Thoả ÍT NHẤT 1 điều kiện (HOẶC / OR)', value: 'OR' },
+                                                ]}
+                                            />
+                                        </Form.Item>
+
+                                        <Form.List name="conditions">
+                                            {(fields, { add, remove }) => (
+                                                <div className="space-y-3">
+                                                    {fields.map(({ key, name, ...restField }, idx) => (
+                                                        <Card key={key} size="small" className="bg-white border-purple-100">
+                                                            <Row gutter={[10, 8]} align="middle">
+                                                                <Col xs={24} md={7}>
+                                                                    <Form.Item
+                                                                        {...restField}
+                                                                        name={[name, 'colName']}
+                                                                        label={`Điều kiện #${idx + 1} - Cột Excel`}
+                                                                        rules={[{ required: true, message: 'Chọn hoặc nhập tên cột' }]}
+                                                                        className="mb-1"
+                                                                    >
+                                                                        <AutoComplete
+                                                                            placeholder="VD: MA_MAY hoặc MA_DICH_VU"
+                                                                            options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
+                                                                            filterOption={(inputValue, option) =>
+                                                                                option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
+                                                                            }
+                                                                        />
+                                                                    </Form.Item>
+                                                                </Col>
+                                                                <Col xs={24} md={7}>
+                                                                    <Form.Item
+                                                                        {...restField}
+                                                                        name={[name, 'operator']}
+                                                                        label="Điều kiện / Phép kiểm tra"
+                                                                        rules={[{ required: true, message: 'Chọn phép kiểm tra' }]}
+                                                                        className="mb-1"
+                                                                    >
+                                                                        <Select
+                                                                            options={EXCEL_OPERATOR_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                                                        />
+                                                                    </Form.Item>
+                                                                </Col>
+                                                                <Col xs={22} md={9}>
+                                                                    <Form.Item noStyle shouldUpdate>
+                                                                        {() => {
+                                                                            const opVal = form.getFieldValue(['conditions', name, 'operator']);
+                                                                            const meta = EXCEL_OPERATOR_OPTIONS.find(o => o.value === opVal);
+                                                                            if (!meta) return null;
+                                                                            if (meta.needsCatalog) {
+                                                                                return (
+                                                                                    <div className="space-y-1">
+                                                                                        <Form.Item
+                                                                                            {...restField}
+                                                                                            name={[name, 'catalogKey']}
+                                                                                            label="Chọn Danh mục đối chiếu"
+                                                                                            rules={[{ required: true, message: 'Chọn danh mục' }]}
+                                                                                            className="mb-1"
+                                                                                        >
+                                                                                            <Select
+                                                                                                options={EXCEL_CATALOG_OPTIONS.map(c => ({ value: c.key, label: c.label }))}
+                                                                                            />
+                                                                                        </Form.Item>
+                                                                                        <Form.Item
+                                                                                            {...restField}
+                                                                                            name={[name, 'splitTokens']}
+                                                                                            valuePropName="checked"
+                                                                                            initialValue={true}
+                                                                                            className="mb-0"
+                                                                                        >
+                                                                                            <Checkbox className="text-xs">
+                                                                                                Tách kiểm tra từng mã nếu có dấu &quot;;&quot; hoặc &quot;,&quot;
+                                                                                            </Checkbox>
+                                                                                        </Form.Item>
+                                                                                    </div>
+                                                                                );
+                                                                            }
+                                                                            if (meta.needsCompareCol) {
+                                                                                return (
+                                                                                    <Form.Item
+                                                                                        {...restField}
+                                                                                        name={[name, 'compareCol']}
+                                                                                        label="So với Cột Excel"
+                                                                                        rules={[{ required: true, message: 'Nhập cột so sánh' }]}
+                                                                                        className="mb-1"
+                                                                                    >
+                                                                                        <AutoComplete
+                                                                                            placeholder="VD: NGAY_TH_YL"
+                                                                                            options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
+                                                                                            filterOption={(inputValue, option) =>
+                                                                                                option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
+                                                                                            }
+                                                                                        />
+                                                                                    </Form.Item>
+                                                                                );
+                                                                            }
+                                                                            if (meta.needsValuesList) {
+                                                                                return (
+                                                                                    <Form.Item
+                                                                                        {...restField}
+                                                                                        name={[name, 'values']}
+                                                                                        label="Danh sách giá trị"
+                                                                                        rules={[{ required: true, message: 'Nhập ít nhất 1 giá trị' }]}
+                                                                                        className="mb-1"
+                                                                                    >
+                                                                                        <Select mode="tags" placeholder="Nhập giá trị rồi nhấn Enter..." />
+                                                                                    </Form.Item>
+                                                                                );
+                                                                            }
+                                                                            if (meta.needsValue) {
+                                                                                return (
+                                                                                    <Form.Item
+                                                                                        {...restField}
+                                                                                        name={[name, 'value']}
+                                                                                        label="Giá trị đối chiếu"
+                                                                                        rules={[{ required: true, message: 'Nhập giá trị' }]}
+                                                                                        className="mb-1"
+                                                                                    >
+                                                                                        <Input placeholder="VD: -1" />
+                                                                                    </Form.Item>
+                                                                                );
+                                                                            }
+                                                                            return <div className="text-xs text-slate-400 pt-5">Không cần tham số phụ</div>;
+                                                                        }}
+                                                                    </Form.Item>
+                                                                </Col>
+                                                                <Col xs={2} md={1} className="flex justify-end pt-4">
+                                                                    <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(name)} />
+                                                                </Col>
+                                                            </Row>
+                                                        </Card>
+                                                    ))}
+                                                    <Button
+                                                        type="dashed"
+                                                        block
+                                                        icon={<PlusOutlined />}
+                                                        onClick={() => add({ colName: '', operator: 'IS_EMPTY_OR_MINUS_ONE' })}
+                                                    >
+                                                        Thêm điều kiện cột Excel
+                                                    </Button>
+                                                </div>
+                                            )}
+                                        </Form.List>
+
+                                        <Form.Item
+                                            name="errorMessage"
+                                            label="Thông báo lỗi hiển thị trên dòng vi phạm (Tuỳ chọn)"
+                                            help="Có thể chèn giá trị cột bằng ngoặc nhọn: {MA_MAY}, {MA_DICH_VU}, {TEN_DICH_VU}, {INVALID_TOKENS}"
+                                        >
+                                            <Input placeholder="VD: Mã máy [{MA_MAY}] của DV {MA_DICH_VU} không thuộc Mẫu 06/TB" />
+                                        </Form.Item>
+                                    </div>
+                                );
+                            }
+
+                            return (
+                                <>
                     <Row gutter={16}>
                         <Col span={24}>
                             <div className="bg-blue-50 p-3 mb-4 rounded border border-blue-100 text-blue-700 text-sm">
@@ -371,14 +668,14 @@ export default function ExcelRulesPage() {
                                 name="machineCols"
                                 rules={[{ required: true, message: 'Nhập ít nhất 1 cột' }]}
                             >
-                                <Select mode="tags" placeholder="Nhập tên cột rồi ấn Enter hoặc chọn từ danh sách..." options={sampleHeaders.map(h => ({ value: h, label: h }))} />
+                                <Select mode="tags" placeholder="Nhập tên cột rồi ấn Enter hoặc chọn từ danh sách..." options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))} />
                             </Form.Item>
                         </Col>
                         <Col span={12}>
                             <Form.Item label="Cột Bắt đầu (Start Time)" name="startCol" rules={[{ required: true }]}>
                                 <AutoComplete
                                     placeholder="VD: NGAY_VAO"
-                                    options={sampleHeaders.map(h => ({ value: h, label: h }))}
+                                    options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
                                     filterOption={(inputValue, option) =>
                                         option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
                                     }
@@ -389,7 +686,7 @@ export default function ExcelRulesPage() {
                             <Form.Item label="Cột Kết thúc (End Time)" name="endCol" rules={[{ required: true }]}>
                                 <AutoComplete
                                     placeholder="VD: NGAY_RA"
-                                    options={sampleHeaders.map(h => ({ value: h, label: h }))}
+                                    options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
                                     filterOption={(inputValue, option) =>
                                         option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
                                     }
@@ -400,7 +697,7 @@ export default function ExcelRulesPage() {
                             <Form.Item label="Cột Dịch vụ (Tùy chọn)" name="serviceCol">
                                 <AutoComplete
                                     placeholder="VD: MA_DICH_VU"
-                                    options={sampleHeaders.map(h => ({ value: h, label: h }))}
+                                    options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
                                     filterOption={(inputValue, option) =>
                                         option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
                                     }
@@ -521,7 +818,7 @@ export default function ExcelRulesPage() {
                             <Form.Item label="Giá trị cần bỏ qua nếu trùng (Tuỳ chọn)" name="ignoreIfSameField">
                                 <AutoComplete
                                     placeholder="VD: MA_BN (Bỏ qua báo lỗi nếu chung giá trị)"
-                                    options={sampleHeaders.map(h => ({ value: h, label: h }))}
+                                    options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
                                     filterOption={(inputValue, option) =>
                                         option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
                                     }
@@ -541,7 +838,7 @@ export default function ExcelRulesPage() {
                             >
                                 <AutoComplete
                                     placeholder="VD: TYLE_TT hoặc TYLE_DV"
-                                    options={sampleHeaders.map(h => ({ value: h, label: h }))}
+                                    options={mergedHeaderSuggestions.map(h => ({ value: h, label: h }))}
                                     filterOption={(inputValue, option) =>
                                         option!.value.toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
                                     }
@@ -599,6 +896,10 @@ export default function ExcelRulesPage() {
                                 </>
                             )}
                         </Form.List>
+                    </Form.Item>
+                                </>
+                            );
+                        }}
                     </Form.Item>
 
                     <div className="flex justify-end gap-2 mt-4">

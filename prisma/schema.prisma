@@ -377,6 +377,10 @@ model DuplicateRule {
   minGapMinutes         Int      @default(0)
   departmentExclusions  Json?
   allowedOverlapGroups  Json?
+  ruleKind              String?  @default("TIME_OVERLAP")
+  conditionLogic        String?  @default("AND")
+  conditions            Json?
+  errorMessage          String?
 }
 
 model SpecializedRule {
