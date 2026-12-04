@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Table, Button, Space, Modal, Form, Input, InputNumber, Popconfirm, message, Upload, Card, Tooltip, Row, Col, Tag, Switch, Select, Badge, Alert } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined, SyncOutlined, HeartOutlined, ContainerOutlined, ExperimentOutlined, CloudSyncOutlined, FileExcelOutlined, AuditOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined, SyncOutlined, HeartOutlined, ContainerOutlined, ExperimentOutlined, CloudSyncOutlined, FileExcelOutlined, AuditOutlined, CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
 import { getBasePath } from '@/utils/config';
 import { useAuth } from '@/contexts/AuthContext';
@@ -17,6 +17,7 @@ export default function Mau05CatalogPage() {
     const [searchText, setSearchText] = useState('');
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ACTIVE');
     const [machineFilter, setMachineFilter] = useState<'ALL' | 'REQUIRED' | 'NOT_REQUIRED' | 'DISCREPANT'>('ALL');
+    const [afterDischargeFilter, setAfterDischargeFilter] = useState<'ALL' | 'ALLOWED' | 'NOT_ALLOWED'>('ALL');
     const [sourceFilter, setSourceFilter] = useState<'ALL' | 'BENH_VIEN' | 'BHYT_PORTAL'>('ALL');
     const [syncLoading, setSyncLoading] = useState(false);
     const [auditData, setAuditData] = useState<any>(null);
@@ -24,11 +25,15 @@ export default function Mau05CatalogPage() {
     const [auditLoading, setAuditLoading] = useState(false);
     const [restoringAudit, setRestoringAudit] = useState(false);
     const [uploadingAuditFile, setUploadingAuditFile] = useState(false);
+    const [syncingAfterDischarge, setSyncingAfterDischarge] = useState(false);
+    const [afterSyncModalOpen, setAfterSyncModalOpen] = useState(false);
+    const [afterSyncResult, setAfterSyncResult] = useState<any>(null);
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(15);
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [togglingId, setTogglingId] = useState<string | null>(null);
     const [togglingMachineId, setTogglingMachineId] = useState<string | null>(null);
+    const [togglingAfterId, setTogglingAfterId] = useState<string | null>(null);
     const { user } = useAuth();
 
     const fetchAuditData = async () => {
@@ -178,6 +183,7 @@ export default function Mau05CatalogPage() {
                 form.setFieldsValue({
                     ...editingRecord,
                     bat_buoc_co_ma_may: Boolean(editingRecord.bat_buoc_co_ma_may),
+                    tra_ket_qua_sau: Boolean(editingRecord.tra_ket_qua_sau),
                     isActive: editingRecord.isActive !== false,
                     nguon_du_lieu: editingRecord.nguon_du_lieu || 'BENH_VIEN'
                 });
@@ -186,6 +192,7 @@ export default function Mau05CatalogPage() {
                 form.setFieldsValue({
                     isActive: true,
                     bat_buoc_co_ma_may: false,
+                    tra_ket_qua_sau: false,
                     nguon_du_lieu: 'BENH_VIEN'
                 });
             }
@@ -376,6 +383,96 @@ export default function Mau05CatalogPage() {
         }
     };
 
+    const handleToggleAfterDischarge = async (id: string, checked: boolean) => {
+        try {
+            setTogglingAfterId(id);
+            const res = await fetch(`${getBasePath()}/api/mau05-catalog/${id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tra_ket_qua_sau: checked })
+            });
+            if (res.ok) {
+                const updated = await res.json();
+                message.success(checked ? 'Đã bật: Cho phép trả KQ sau ngày ra viện' : 'Đã tắt: Không trả KQ sau ngày ra viện');
+                setData(prev => prev.map(item =>
+                    (item.id === id || (updated?.MA_DICH_VU && item.MA_DICH_VU === updated.MA_DICH_VU))
+                        ? { ...item, tra_ket_qua_sau: checked }
+                        : item
+                ));
+            } else {
+                message.error('Cập nhật thất bại');
+            }
+        } catch (error) {
+            message.error('Lỗi hệ thống');
+        } finally {
+            setTogglingAfterId(null);
+        }
+    };
+
+    const handleBulkUpdateAfterDischarge = async (tra_ket_qua_sau: boolean) => {
+        if (selectedRowKeys.length === 0) return;
+        try {
+            setLoading(true);
+            const res = await fetch(`${getBasePath()}/api/mau05-catalog/bulk`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ids: selectedRowKeys, tra_ket_qua_sau })
+            });
+            if (res.ok) {
+                message.success(`Đã cập nhật trạng thái Trả KQ sau cho ${selectedRowKeys.length} dòng`);
+                setSelectedRowKeys([]);
+                fetchData();
+            } else {
+                message.error('Cập nhật thất bại');
+            }
+        } catch (error) {
+            message.error('Lỗi hệ thống');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleUploadSyncAfterDischarge = (file: any) => {
+        const reader = new FileReader();
+        setSyncingAfterDischarge(true);
+        reader.onload = async (e) => {
+            try {
+                const dataBuffer = new Uint8Array(e.target?.result as ArrayBuffer);
+                const workbook = XLSX.read(dataBuffer, { type: 'array' });
+                const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                const jsonData = XLSX.utils.sheet_to_json(sheet);
+
+                if (!jsonData || jsonData.length === 0) {
+                    message.warning('File Excel trống!');
+                    setSyncingAfterDischarge(false);
+                    return;
+                }
+
+                const res = await fetch(`${getBasePath()}/api/mau05-catalog/sync-tra-kq-sau`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ rows: jsonData })
+                });
+
+                const result = await res.json();
+                if (res.ok && result.success) {
+                    setAfterSyncResult({ ...result, fileName: file.name });
+                    setAfterSyncModalOpen(true);
+                    message.success(result.message || 'Cập nhật Trả kết quả sau thành công!');
+                    fetchData();
+                } else {
+                    message.error(result.error || 'Lỗi khi cập nhật từ file Excel');
+                }
+            } catch (error) {
+                message.error('Lỗi đọc file Excel');
+            } finally {
+                setSyncingAfterDischarge(false);
+            }
+        };
+        reader.readAsArrayBuffer(file as Blob);
+        return false;
+    };
+
     const rowSelection = {
         selectedRowKeys,
         onChange: (newSelectedRowKeys: React.Key[]) => {
@@ -406,10 +503,18 @@ export default function Mau05CatalogPage() {
             'GHI_CHU', 'MA_THUOC', 'TEN_THUOC', 'SO_DANG_KY', 'DON_VI_TINH',
             'TT_THAU', 'DON_GIA_THUOC', 'DM_NSX_CDD', 'DM_THUCTE_CDD', 'LIEU_BQ_PX',
             'TL_THUCTE_BQ_PX', 'THANH_TIEN_THUOC', 'GIA_THANH_TOAN', 'TU_NGAY',
-            'DEN_NGAY', 'MA_CSKCB'
+            'DEN_NGAY', 'MA_CSKCB', 'BAT_BUOC_MA_MAY', 'TRA_KQ_SAU_NGAY_RV'
         ];
 
-        const exportData = data.map(item => headers.map(key => item[key] !== undefined && item[key] !== null ? item[key] : ''));
+        const exportSource = selectedRowKeys.length > 0
+            ? data.filter(item => selectedRowKeys.includes(item.id))
+            : filteredData;
+
+        const exportData = exportSource.map(item => headers.map(key => {
+            if (key === 'BAT_BUOC_MA_MAY') return item.bat_buoc_co_ma_may ? 'Có' : 'Không';
+            if (key === 'TRA_KQ_SAU_NGAY_RV') return item.tra_ket_qua_sau ? 'Có' : 'Không';
+            return item[key] !== undefined && item[key] !== null ? item[key] : '';
+        }));
 
         const wb = XLSX.utils.book_new();
         const ws = XLSX.utils.aoa_to_sheet([headers, ...exportData]);
@@ -477,6 +582,22 @@ export default function Mau05CatalogPage() {
                 />
             )
         },
+        {
+            title: 'Trả KQ sau (Ngày RV)',
+            dataIndex: 'tra_ket_qua_sau',
+            width: 155,
+            align: 'center' as const,
+            render: (val: boolean, record: any) => (
+                <Switch
+                    checked={Boolean(val)}
+                    checkedChildren="Được trả sau"
+                    unCheckedChildren="Không"
+                    onChange={(checked) => handleToggleAfterDischarge(record.id, checked)}
+                    loading={togglingAfterId === record.id}
+                    className={val ? 'bg-indigo-600' : ''}
+                />
+            )
+        },
         { 
             title: 'Nguồn', 
             dataIndex: 'nguon_du_lieu', 
@@ -524,6 +645,7 @@ export default function Mau05CatalogPage() {
     const activeCount = data.filter(d => d.isActive).length;
     const historyCount = data.filter(d => !d.isActive).length;
     const machineReqCount = data.filter(d => d.isActive && d.bat_buoc_co_ma_may).length;
+    const afterDischargeCount = data.filter(d => d.isActive && d.tra_ket_qua_sau).length;
     const bhytPortalCount = data.filter(d => d.isActive && d.nguon_du_lieu === 'BHYT_PORTAL').length;
 
     const filteredData = data.filter(item => {
@@ -544,6 +666,9 @@ export default function Mau05CatalogPage() {
             if (!discrepantIdSet.has(item.id)) return false;
         }
 
+        if (afterDischargeFilter === 'ALLOWED' && !item.tra_ket_qua_sau) return false;
+        if (afterDischargeFilter === 'NOT_ALLOWED' && item.tra_ket_qua_sau) return false;
+
         if (sourceFilter === 'BENH_VIEN' && item.nguon_du_lieu === 'BHYT_PORTAL') return false;
         if (sourceFilter === 'BHYT_PORTAL' && item.nguon_du_lieu !== 'BHYT_PORTAL') return false;
 
@@ -553,55 +678,62 @@ export default function Mau05CatalogPage() {
     return (
         <div className="p-6 h-full flex flex-col bg-slate-50 space-y-4">
             {/* KPI Summary Cards */}
-            <Row gutter={[16, 16]}>
-                <Col xs={12} sm={6}>
-                    <Card size="small" className="bg-white border-slate-200 shadow-sm">
-                        <div className="text-xs text-slate-500 font-medium">Tổng dịch vụ</div>
-                        <div className="text-2xl font-bold text-slate-800">{data.length.toLocaleString()}</div>
-                        <div className="text-xs text-slate-400 mt-1">Gồm cả bản ghi lịch sử</div>
-                    </Card>
-                </Col>
-                <Col xs={12} sm={6}>
-                    <Card size="small" className="bg-white border-green-200 shadow-sm">
-                        <div className="text-xs text-green-600 font-medium">Đang sử dụng</div>
-                        <div className="text-2xl font-bold text-green-700">{activeCount.toLocaleString()}</div>
-                        <div className="text-xs text-slate-400 mt-1">Lịch sử (ngưng): {historyCount.toLocaleString()}</div>
-                    </Card>
-                </Col>
-                <Col xs={12} sm={6}>
-                    <Card 
-                        size="small" 
-                        className={`bg-white shadow-sm transition-all ${auditData?.discrepantOffCount > 0 ? 'border-amber-400 hover:border-amber-500 cursor-pointer shadow-amber-50' : 'border-red-200'}`}
-                        onClick={() => {
-                            if (auditData?.discrepantOffCount > 0) setIsAuditModalOpen(true);
-                        }}
-                    >
-                        <div className="flex justify-between items-center">
-                            <div className="text-xs text-red-600 font-medium">Bắt buộc có mã máy</div>
-                            {auditData?.discrepantOffCount > 0 && (
-                                <Tag color="warning" className="cursor-pointer m-0 font-semibold animate-pulse">
-                                    ⚠️ {auditData.discrepantOffCount} DV đang TẮT
-                                </Tag>
-                            )}
-                        </div>
-                        <div className="text-2xl font-bold text-red-700">{machineReqCount.toLocaleString()}</div>
-                        <div className="text-xs text-slate-400 mt-1">
-                            {auditData?.discrepantOffCount > 0 ? (
-                                <span className="text-amber-600 font-medium hover:underline">Nhấn đối soát với Cổng BHYT ↗</span>
-                            ) : (
-                                'Kiểm soát chặt chẽ XML3'
-                            )}
-                        </div>
-                    </Card>
-                </Col>
-                <Col xs={12} sm={6}>
-                    <Card size="small" className="bg-white border-amber-200 shadow-sm">
-                        <div className="text-xs text-amber-600 font-medium">Bổ sung từ Cổng BHYT</div>
-                        <div className="text-2xl font-bold text-amber-700">{bhytPortalCount.toLocaleString()}</div>
-                        <div className="text-xs text-slate-400 mt-1">Dịch vụ chuẩn BHYT</div>
-                    </Card>
-                </Col>
-            </Row>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                <Card size="small" className="bg-white border-slate-200 shadow-sm">
+                    <div className="text-xs text-slate-500 font-medium">Tổng dịch vụ</div>
+                    <div className="text-2xl font-bold text-slate-800">{data.length.toLocaleString()}</div>
+                    <div className="text-xs text-slate-400 mt-1">Gồm cả bản ghi lịch sử</div>
+                </Card>
+                <Card size="small" className="bg-white border-green-200 shadow-sm">
+                    <div className="text-xs text-green-600 font-medium">Đang sử dụng</div>
+                    <div className="text-2xl font-bold text-green-700">{activeCount.toLocaleString()}</div>
+                    <div className="text-xs text-slate-400 mt-1">Lịch sử (ngưng): {historyCount.toLocaleString()}</div>
+                </Card>
+                <Card 
+                    size="small" 
+                    className={`bg-white shadow-sm transition-all ${auditData?.discrepantOffCount > 0 ? 'border-amber-400 hover:border-amber-500 cursor-pointer shadow-amber-50' : 'border-red-200'}`}
+                    onClick={() => {
+                        if (auditData?.discrepantOffCount > 0) setIsAuditModalOpen(true);
+                    }}
+                >
+                    <div className="flex justify-between items-center">
+                        <div className="text-xs text-red-600 font-medium">Bắt buộc có mã máy</div>
+                        {auditData?.discrepantOffCount > 0 && (
+                            <Tag color="warning" className="cursor-pointer m-0 font-semibold animate-pulse">
+                                ⚠️ {auditData.discrepantOffCount} DV đang TẮT
+                            </Tag>
+                        )}
+                    </div>
+                    <div className="text-2xl font-bold text-red-700">{machineReqCount.toLocaleString()}</div>
+                    <div className="text-xs text-slate-400 mt-1">
+                        {auditData?.discrepantOffCount > 0 ? (
+                            <span className="text-amber-600 font-medium hover:underline">Nhấn đối soát với Cổng BHYT ↗</span>
+                        ) : (
+                            'Kiểm soát chặt chẽ XML3'
+                        )}
+                    </div>
+                </Card>
+                <Card
+                    size="small"
+                    className={`bg-white shadow-sm cursor-pointer transition-all ${afterDischargeFilter === 'ALLOWED' ? 'border-indigo-500 ring-1 ring-indigo-300' : 'border-indigo-200 hover:border-indigo-400'}`}
+                    onClick={() => {
+                        setAfterDischargeFilter(prev => prev === 'ALLOWED' ? 'ALL' : 'ALLOWED');
+                        setCurrentPage(1);
+                    }}
+                >
+                    <div className="flex justify-between items-center">
+                        <div className="text-xs text-indigo-600 font-medium">Được trả KQ sau RV</div>
+                        {afterDischargeFilter === 'ALLOWED' && <Tag color="blue" className="m-0 text-[10px]">Đang lọc</Tag>}
+                    </div>
+                    <div className="text-2xl font-bold text-indigo-700">{afterDischargeCount.toLocaleString()}</div>
+                    <div className="text-xs text-slate-400 mt-1">Loại trừ lỗi NGAY_KQ &gt; NGAY_RA</div>
+                </Card>
+                <Card size="small" className="bg-white border-amber-200 shadow-sm">
+                    <div className="text-xs text-amber-600 font-medium">Bổ sung từ Cổng BHYT</div>
+                    <div className="text-2xl font-bold text-amber-700">{bhytPortalCount.toLocaleString()}</div>
+                    <div className="text-xs text-slate-400 mt-1">Dịch vụ chuẩn BHYT</div>
+                </Card>
+            </div>
 
             <Card title={<span className="text-xl font-bold text-slate-700">Danh mục Dịch vụ Khám bệnh, Chữa bệnh (Mẫu 05/DM)</span>} className="flex-1 drop-shadow-sm flex flex-col">
                 <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
@@ -639,6 +771,16 @@ export default function Mau05CatalogPage() {
                             ]}
                         />
                         <Select 
+                            value={afterDischargeFilter} 
+                            onChange={val => { setAfterDischargeFilter(val); setCurrentPage(1); }}
+                            style={{ width: 195 }}
+                            options={[
+                                { label: 'Trả KQ sau: Tất cả', value: 'ALL' },
+                                { label: '✅ Được trả KQ sau (Có)', value: 'ALLOWED' },
+                                { label: '❌ Không được trả sau', value: 'NOT_ALLOWED' },
+                            ]}
+                        />
+                        <Select 
                             value={sourceFilter} 
                             onChange={val => { setSourceFilter(val); setCurrentPage(1); }}
                             style={{ width: 160 }}
@@ -650,6 +792,23 @@ export default function Mau05CatalogPage() {
                         />
                     </Space>
                     <Space wrap>
+                        <Upload
+                            beforeUpload={(file) => handleUploadSyncAfterDischarge(file)}
+                            showUploadList={false}
+                            accept=".xlsx, .xls"
+                        >
+                            <Tooltip title="Chỉ cập nhật duy nhất cột 'Trả kết quả sau' (Có/Không) từ file Excel theo Mã dịch vụ, không thay đổi đơn giá hay dữ liệu khác.">
+                                <Button
+                                    type="default"
+                                    icon={<ClockCircleOutlined />}
+                                    loading={syncingAfterDischarge}
+                                    className="border-indigo-500 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 font-medium"
+                                >
+                                    Cập nhật Trả KQ sau
+                                </Button>
+                            </Tooltip>
+                        </Upload>
+
                         <Badge count={auditData?.discrepantOffCount || 0} offset={[-2, 2]}>
                             <Button 
                                 type="default" 
@@ -739,6 +898,18 @@ export default function Mau05CatalogPage() {
                                 >
                                     Bỏ mã máy ({selectedRowKeys.length})
                                 </Button>
+                                <Button 
+                                    className="bg-indigo-600 text-white border-none hover:bg-indigo-500" 
+                                    onClick={() => handleBulkUpdateAfterDischarge(true)}
+                                >
+                                    Cho trả KQ sau ({selectedRowKeys.length})
+                                </Button>
+                                <Button 
+                                    className="bg-slate-400 text-white border-none hover:bg-slate-500" 
+                                    onClick={() => handleBulkUpdateAfterDischarge(false)}
+                                >
+                                    Bỏ trả KQ sau ({selectedRowKeys.length})
+                                </Button>
                             </>
                         )}
                     </Space>
@@ -789,9 +960,14 @@ export default function Mau05CatalogPage() {
                                     <Col span={6}><Form.Item name="QUY_TRINH" label="Ngày/Số quyết định QT"><Input size="large" /></Form.Item></Col>
                                     <Col span={12}><Form.Item name="GHI_CHU" label="Ghi chú"><Input size="large" /></Form.Item></Col>
 
-                                    <Col span={6}>
+                                    <Col span={4}>
                                         <Form.Item name="bat_buoc_co_ma_may" label="Yêu cầu mã máy" valuePropName="checked">
-                                            <Switch checkedChildren="Bắt buộc có mã máy" unCheckedChildren="Không yêu cầu" />
+                                            <Switch checkedChildren="Bắt buộc" unCheckedChildren="Không" />
+                                        </Form.Item>
+                                    </Col>
+                                    <Col span={4}>
+                                        <Form.Item name="tra_ket_qua_sau" label="Trả KQ sau ngày RV" valuePropName="checked">
+                                            <Switch checkedChildren="Có" unCheckedChildren="Không" />
                                         </Form.Item>
                                     </Col>
                                     <Col span={6}>
@@ -805,12 +981,12 @@ export default function Mau05CatalogPage() {
                                             />
                                         </Form.Item>
                                     </Col>
-                                    <Col span={6}>
+                                    <Col span={5}>
                                         <Form.Item name="isActive" label="Trạng thái sử dụng" valuePropName="checked">
-                                            <Switch checkedChildren="Đang dùng" unCheckedChildren="Lịch sử (ngưng)" />
+                                            <Switch checkedChildren="Đang dùng" unCheckedChildren="Lịch sử" />
                                         </Form.Item>
                                     </Col>
-                                    <Col span={6}>
+                                    <Col span={5}>
                                         <Form.Item name="ngay_hieu_luc_bhyt" label="Ngày hiệu lực BHYT">
                                             <Input size="large" placeholder="10/02/2026" />
                                         </Form.Item>
@@ -1091,6 +1267,91 @@ export default function Mau05CatalogPage() {
                             </div>
                         )}
                     </div>
+                </Modal>
+
+                {/* Modal Báo cáo kết quả cập nhật riêng field Trả kết quả sau */}
+                <Modal
+                    title={
+                        <div className="flex items-center gap-2 text-indigo-800">
+                            <ClockCircleOutlined className="text-xl" />
+                            <span className="font-bold text-lg">Kết quả cập nhật trường &quot;Trả kết quả sau&quot;</span>
+                        </div>
+                    }
+                    open={afterSyncModalOpen}
+                    onCancel={() => setAfterSyncModalOpen(false)}
+                    width={820}
+                    footer={[
+                        <Button key="filter" type="primary" onClick={() => {
+                            setAfterDischargeFilter('ALLOWED');
+                            setCurrentPage(1);
+                            setAfterSyncModalOpen(false);
+                        }}>
+                            Lọc xem các DV được trả sau
+                        </Button>,
+                        <Button key="close" onClick={() => setAfterSyncModalOpen(false)}>
+                            Đóng
+                        </Button>
+                    ]}
+                >
+                    {afterSyncResult && (
+                        <div className="space-y-4 py-2">
+                            <Alert
+                                type="success"
+                                showIcon
+                                message={`Đã xử lý file: ${afterSyncResult.fileName || ''}`}
+                                description={afterSyncResult.message}
+                            />
+                            <Row gutter={[12, 12]}>
+                                <Col span={6}>
+                                    <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 text-center">
+                                        <div className="text-xs text-indigo-600">Cập nhật &quot;Có&quot;</div>
+                                        <div className="text-xl font-bold text-indigo-700">{afterSyncResult.updatedToTrueCount ?? 0}</div>
+                                        <div className="text-[11px] text-indigo-500">Được trả KQ sau</div>
+                                    </div>
+                                </Col>
+                                <Col span={6}>
+                                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-center">
+                                        <div className="text-xs text-slate-600">Cập nhật &quot;Không&quot;</div>
+                                        <div className="text-xl font-bold text-slate-700">{afterSyncResult.updatedToFalseCount ?? 0}</div>
+                                        <div className="text-[11px] text-slate-400">Không trả sau</div>
+                                    </div>
+                                </Col>
+                                <Col span={6}>
+                                    <div className="bg-green-50 border border-green-200 rounded-lg p-3 text-center">
+                                        <div className="text-xs text-green-600">Giữ nguyên</div>
+                                        <div className="text-xl font-bold text-green-700">{afterSyncResult.unchangedCount ?? 0}</div>
+                                        <div className="text-[11px] text-green-500">Đã khớp từ trước</div>
+                                    </div>
+                                </Col>
+                                <Col span={6}>
+                                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-center">
+                                        <div className="text-xs text-amber-700">Chưa có trong DM</div>
+                                        <div className="text-xl font-bold text-amber-700">{afterSyncResult.missingInDbCount ?? 0}</div>
+                                        <div className="text-[11px] text-amber-600">Không tự thêm mới</div>
+                                    </div>
+                                </Col>
+                            </Row>
+
+                            {afterSyncResult.missingInDbCount > 0 && Array.isArray(afterSyncResult.missingCodes) && (
+                                <div className="border rounded-lg overflow-hidden">
+                                    <div className="bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 border-b">
+                                        Một số mã trong file Excel chưa có trong Danh mục Mẫu 05 của viện (Hiển thị tối đa 100 mã):
+                                    </div>
+                                    <Table
+                                        size="small"
+                                        rowKey="maDichVu"
+                                        pagination={{ pageSize: 6, showSizeChanger: false }}
+                                        dataSource={afterSyncResult.missingCodes}
+                                        columns={[
+                                            { title: 'Mã dịch vụ', dataIndex: 'maDichVu', width: 140, render: (v: string) => <span className="font-mono font-semibold text-slate-700">{v}</span> },
+                                            { title: 'Tên DVKT trong file', dataIndex: 'tenDichVu' },
+                                            { title: 'Trả KQ sau', dataIndex: 'traKetQuaSau', width: 110, align: 'center' as const, render: (v: boolean) => v ? <Tag color="blue">Có</Tag> : <Tag>Không</Tag> }
+                                        ]}
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </Modal>
             </Card>
         </div>

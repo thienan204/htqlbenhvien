@@ -44,10 +44,19 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         if (body.nguon_du_lieu !== undefined) updateData.nguon_du_lieu = String(body.nguon_du_lieu);
         if (body.ngay_hieu_luc_bhyt !== undefined) updateData.ngay_hieu_luc_bhyt = body.ngay_hieu_luc_bhyt ? String(body.ngay_hieu_luc_bhyt) : null;
 
-        const updated = await prisma.mau05Catalog.update({
-            where: { id },
-            data: updateData
-        });
+        let updated: any;
+        if (Object.keys(updateData).length > 0) {
+            updated = await prisma.mau05Catalog.update({
+                where: { id },
+                data: updateData
+            });
+        } else {
+            updated = await prisma.mau05Catalog.findUnique({ where: { id } });
+        }
+
+        if (!updated) {
+            return NextResponse.json({ error: 'Not Found' }, { status: 404 });
+        }
 
         // Nếu có cập nhật trạng thái bắt buộc mã máy, đồng bộ cho tất cả bản ghi có cùng MA_DICH_VU
         if (body.bat_buoc_co_ma_may !== undefined && updated.MA_DICH_VU) {
@@ -55,6 +64,25 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
                 where: { MA_DICH_VU: updated.MA_DICH_VU },
                 data: { bat_buoc_co_ma_may: Boolean(body.bat_buoc_co_ma_may) }
             });
+        }
+
+        // Cập nhật riêng trường tra_ket_qua_sau qua SQL chuẩn (tương thích ngay cả khi Prisma Client cache chưa reload)
+        if (body.tra_ket_qua_sau !== undefined) {
+            const flagVal = Boolean(body.tra_ket_qua_sau);
+            if (updated.MA_DICH_VU) {
+                await prisma.$executeRaw`
+                    UPDATE "Mau05Catalog"
+                    SET "tra_ket_qua_sau" = ${flagVal}, "updatedAt" = NOW()
+                    WHERE "MA_DICH_VU" = ${updated.MA_DICH_VU}
+                `;
+            } else {
+                await prisma.$executeRaw`
+                    UPDATE "Mau05Catalog"
+                    SET "tra_ket_qua_sau" = ${flagVal}, "updatedAt" = NOW()
+                    WHERE id = ${id}
+                `;
+            }
+            updated = { ...updated, tra_ket_qua_sau: flagVal };
         }
 
         return NextResponse.json(updated);

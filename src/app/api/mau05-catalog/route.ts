@@ -261,6 +261,16 @@ export async function POST(request: Request) {
             }
         });
 
+        if (body.tra_ket_qua_sau !== undefined) {
+            const flagVal = Boolean(body.tra_ket_qua_sau);
+            await prisma.$executeRaw`
+                UPDATE "Mau05Catalog"
+                SET "tra_ket_qua_sau" = ${flagVal}
+                WHERE id = ${newRecord.id}
+            `;
+            return NextResponse.json({ ...newRecord, tra_ket_qua_sau: flagVal });
+        }
+
         return NextResponse.json(newRecord);
     } catch (error) {
         console.error('Error creating mau05 catalog record:', error);

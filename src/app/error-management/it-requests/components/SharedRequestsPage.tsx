@@ -499,7 +499,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
 
     return (
         <div className="w-full max-w-full sm:max-w-[98%] mx-auto px-3 sm:px-[30px] py-3 sm:py-6 space-y-3 sm:space-y-6 overflow-x-hidden">
-            <TicketHeader 
+            <TicketHeader
                 user={user}
                 isAdmin={isAdmin}
                 isAvailable={isAvailable}
@@ -540,7 +540,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 {/* 1. Tabs phân loại Segmented */}
                 {isAdmin && (
                     <div className="w-full sm:w-auto flex items-center bg-white p-1 rounded-xl border border-slate-100 shadow-sm overflow-hidden">
-                        <Segmented 
+                        <Segmented
                             block
                             className="w-full sm:w-auto [&_.ant-segmented-item-label]:!flex [&_.ant-segmented-item-label]:!items-center [&_.ant-segmented-item-label]:!justify-center [&_.ant-segmented-item-label]:!min-h-[28px] [&_.ant-segmented-item-label]:!py-0"
                             options={[
@@ -684,20 +684,18 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                     <Button
                         type={onlyUnread ? 'primary' : 'default'}
                         onClick={() => setOnlyUnread(!onlyUnread)}
-                        className={`rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition-all shadow-sm shrink-0 px-2.5 sm:px-3 h-[38px] ${
-                            onlyUnread 
-                                ? 'bg-amber-600 hover:bg-amber-500 border-amber-600 text-white' 
-                                : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
-                        }`}
+                        className={`rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition-all shadow-sm shrink-0 px-2.5 sm:px-3 h-[38px] ${onlyUnread
+                            ? 'bg-amber-600 hover:bg-amber-500 border-amber-600 text-white'
+                            : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                            }`}
                         title="Bấm để chỉ lọc các yêu cầu có tin nhắn thảo luận chưa đọc"
                     >
                         <MessageOutlined className={onlyUnread ? 'text-white' : 'text-amber-500'} />
                         <span className="whitespace-nowrap">Tin chưa đọc</span>
-                        <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-bold ${
-                            unreadTicketsCount > 0 
-                                ? onlyUnread ? 'bg-white text-amber-700' : 'bg-amber-100 text-amber-700' 
-                                : 'bg-slate-100 text-slate-500'
-                        }`}>
+                        <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-bold ${unreadTicketsCount > 0
+                            ? onlyUnread ? 'bg-white text-amber-700' : 'bg-amber-100 text-amber-700'
+                            : 'bg-slate-100 text-slate-500'
+                            }`}>
                             {unreadTicketsCount}
                         </span>
                     </Button>
@@ -710,7 +708,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                         {/* Hàng 1 (Mobile) / Khối RangePicker: Co giãn full width trên mobile, 330px trên desktop */}
                         <div className="flex items-center gap-1 w-full sm:w-auto">
                             <Tooltip title="Chọn khoảng ngày giờ để lọc yêu cầu (Bấm 'x' hoặc nút 'Tất cả' để xem toàn bộ lịch sử)">
-                                <DatePicker.RangePicker 
+                                <DatePicker.RangePicker
                                     value={dateRange}
                                     onChange={(dates) => {
                                         hasUserCustomizedDateRef.current = true;
@@ -766,7 +764,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                     placement="bottomRight"
                                 >
                                     <Tooltip title={`Chế độ hiển thị: ${viewMode === 'CARD' ? 'Dạng Thẻ' : viewMode === 'TABLE' ? 'Dạng Bảng' : 'Tự động theo thiết bị'}`}>
-                                        <Button 
+                                        <Button
                                             size="middle"
                                             className="bg-white hover:bg-slate-50 border-slate-200 rounded-xl px-2 text-xs text-slate-600 hover:text-blue-600 shadow-sm flex items-center justify-center gap-1 shrink-0 h-[32px]"
                                         >
@@ -781,7 +779,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                         {/* Hàng 2 (Mobile) / Liền kề (Desktop): Các nút chọn nhanh */}
                         <div className="flex items-center gap-1 sm:gap-1.5 w-full sm:w-auto">
                             <Tooltip title="Lọc theo giờ hành chính ngày hôm nay (07:00 - 17:00)">
-                                <Button 
+                                <Button
                                     size="small"
                                     type={isOfficeHoursSelected ? 'primary' : 'default'}
                                     onClick={() => {
@@ -794,7 +792,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 </Button>
                             </Tooltip>
                             <Tooltip title="Lọc theo ca trực 24h bệnh viện (0h-7h: từ 7h hôm qua đến 7h hôm nay; từ 7h trở đi: từ 7h hôm nay đến 7h sáng mai)">
-                                <Button 
+                                <Button
                                     size="small"
                                     type={isDutyShiftSelected ? 'primary' : 'default'}
                                     onClick={() => {
@@ -807,7 +805,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 </Button>
                             </Tooltip>
                             <Tooltip title="Xem toàn bộ danh sách yêu cầu (không lọc thời gian)">
-                                <Button 
+                                <Button
                                     size="small"
                                     type={!dateRange || (!dateRange[0] && !dateRange[1]) ? 'primary' : 'default'}
                                     onClick={() => {
@@ -865,7 +863,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             placement="bottomRight"
                         >
                             <Tooltip title={`Chế độ hiển thị: ${viewMode === 'CARD' ? 'Dạng Thẻ' : viewMode === 'TABLE' ? 'Dạng Bảng' : 'Tự động theo thiết bị'}`}>
-                                <Button 
+                                <Button
                                     size="middle"
                                     className="bg-white hover:bg-slate-50 border-slate-200 rounded-xl px-2 text-xs text-slate-600 hover:text-blue-600 shadow-sm flex items-center justify-center gap-1 shrink-0 h-[32px]"
                                 >
@@ -879,7 +877,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
             </div>
 
             <Card className="shadow-sm rounded-2xl overflow-hidden border-slate-100" styles={{ body: { padding: 0 } }}>
-                <TicketTable 
+                <TicketTable
                     tickets={filteredTickets}
                     loading={loading}
                     departments={departments}
@@ -912,7 +910,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
             </Card>
 
             {isActionModalVisible && (
-                <TicketActionModal 
+                <TicketActionModal
                     visible={isActionModalVisible}
                     ticket={selectedTicket}
                     itUsers={itUsers}
@@ -947,7 +945,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 onMessageSent={() => fetchTickets(true)}
             />
 
-            <NotificationSettingsModal 
+            <NotificationSettingsModal
                 visible={isSettingsVisible}
                 onCancel={() => setIsSettingsVisible(false)}
                 targetDepartment={targetDepartment}

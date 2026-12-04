@@ -2020,8 +2020,8 @@ export const DEFAULT_RULES: ValidationRule[] = [
         xmlType: 'XML3',
         field: 'NGAY_KQ',
         name: 'Ngày kết quả sau ngày ra viện',
-        code: 'NGAY_KQ > XML1.NGAY_RA',
-        errorMessage: 'Ngày kết quả lớn hơn ngày ra viện'
+        code: "NGAY_KQ > XML1.NGAY_RA && !EXISTS_IN('Mau05_TRA_KQ_SAU', MA_DICH_VU)",
+        errorMessage: 'Ngày kết quả lớn hơn ngày ra viện (không thuộc danh mục DVKT được phép trả kết quả sau)'
     },
     {
         id: '5',
