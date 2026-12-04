@@ -188,6 +188,30 @@ export async function GET() {
             }
         }
 
+        // Tự động bổ sung rule_loai_kcb_tt25_audit vào DB nếu chưa có
+        const existingLoaiKcbTt25Rule = rules.find(r => r.id === 'rule_loai_kcb_tt25_audit');
+        if (!existingLoaiKcbTt25Rule && rules.length > 0) {
+            try {
+                const created = await prisma.validationRule.create({
+                    data: {
+                        id: 'rule_loai_kcb_tt25_audit',
+                        active: true,
+                        type: 'Xuất toán',
+                        xmlType: 'XML1',
+                        field: 'MA_LOAI_KCB',
+                        name: 'Rà soát hợp lệ Mã loại KCB (02, 03, 04, 05, 08, 09) theo Thông tư 25/2025/TT-BYT',
+                        description: 'Kiểm tra theo TT25/2025/TT-BYT: (1) Mã 02 không dùng cho bệnh dài ngày thuộc Phụ lục I TT25 & chiều ngược lại 05/08; (2) Mã 03/04 điều trị dưới 4h phải dùng mã 09; (3) Mã 04 ban ngày không lưu qua đêm (17h-07h); (4) Mã 05 có phát sinh DVKT phải chuyển sang mã 08.',
+                        code: 'CHECK_LOAI_KCB_TT25(MA_LOAI_KCB, MA_BENH_CHINH, NGAY_VAO, NGAY_RA)',
+                        errorMessage: 'Mã loại KCB (MA_LOAI_KCB) chưa đúng quy định Thông tư 25/2025/TT-BYT',
+                        checkNotNull: false
+                    }
+                });
+                rules = [created, ...rules];
+            } catch (seedErr) {
+                console.warn('Could not auto-seed rule_loai_kcb_tt25_audit:', seedErr);
+            }
+        }
+
         // Đảm bảo rule kiểm tra MA_MAY (1768445961548) luôn có code chuẩn nếu chưa có, tuyệt đối không can thiệp trạng thái active
         const machineRule = rules.find(r => r.id === '1768445961548');
         if (machineRule && (!machineRule.code || !machineRule.code.includes('Mau05_REQUIRE_MACHINE'))) {

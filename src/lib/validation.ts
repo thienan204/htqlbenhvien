@@ -1,6 +1,7 @@
 import { HosoRecord, XMLGroup, getXmlDataList } from './xml';
 import { calculateBedDaysForRecord, parseAllowedMaNhom, parseExcludedMaBenh } from '@/app/(modules)/xml-checker/_components/bedDaysCalculator';
 import { auditBhytRatesForRecord, auditNhanThuocTheoHenForRecord, auditDoiTuong113RateForRecord } from '@/app/(modules)/xml-checker/_components/bhytRateCalculator';
+import { auditKcbTypeForRecord, loadKcbAuditOptionsFromStorage } from '@/app/(modules)/xml-checker/_components/kcbTypeCalculator';
 
 export type RuleType = 'Xuất toán' | 'Cảnh báo';
 
@@ -159,8 +160,9 @@ export class ValidationEngine {
                     const isBhytRateRule = rule.code?.includes('CHECK_TYLE_TT_BHYT') || rule.id === 'rule_bhyt_rate_audit';
                     const isNhanThuocTheoHenRule = rule.code?.includes('CHECK_NHAN_THUOC_THEO_HEN') || rule.id === 'rule_nhan_thuoc_theo_hen_audit';
                     const isDoiTuong113Rule = rule.code?.includes('CHECK_DOITUONG_113_RATE') || rule.id === 'rule_doituong_113_rate_audit';
+                    const isLoaiKcbTt25Rule = rule.code?.includes('CHECK_LOAI_KCB_TT25') || rule.id === 'rule_loai_kcb_tt25_audit';
 
-                    if (!isBedDaysRule && !isBhytRateRule && !isNhanThuocTheoHenRule && !isDoiTuong113Rule && rule.conditionField && rule.conditionValue) {
+                    if (!isBedDaysRule && !isBhytRateRule && !isNhanThuocTheoHenRule && !isDoiTuong113Rule && !isLoaiKcbTt25Rule && rule.conditionField && rule.conditionValue) {
                         const parts = rule.conditionField.split('.');
                         let conditionVal: any = context;
                         for(const part of parts) {
@@ -1207,6 +1209,17 @@ export class ValidationEngine {
                         return true;
                     }
                     return false;
+                },
+                CHECK_LOAI_KCB_TT25: () => {
+                    if (!this.currentRecord) return false;
+                    const pl1Set = this.masterData?.['ICD10_PL1_TT25'];
+                    const opts = loadKcbAuditOptionsFromStorage();
+                    const audit = auditKcbTypeForRecord(this.currentRecord, pl1Set, opts);
+                    if (audit.isError) {
+                        this.dynamicMessage = audit.summaryReason;
+                        return true;
+                    }
+                    return false;
                 }
             };
 
@@ -1571,6 +1584,19 @@ export class ValidationEngine {
                 return "false";
             });
 
+            // 0.6.6.13. Handle CHECK_LOAI_KCB_TT25
+            cleanCode = cleanCode.replace(/CHECK_LOAI_KCB_TT25\([^)]*\)/g, () => {
+                if (!this.currentRecord) return "false";
+                const pl1Set = this.masterData?.['ICD10_PL1_TT25'];
+                const opts = loadKcbAuditOptionsFromStorage();
+                const audit = auditKcbTypeForRecord(this.currentRecord, pl1Set, opts);
+                if (audit.isError) {
+                    this.dynamicMessage = audit.summaryReason;
+                    return "true";
+                }
+                return "false";
+            });
+
             // 0.6.7. Handle CHECK_OVERLAP_BHYT(MA_THE, NGAY_VAO, NGAY_RA, MA_LK)
             cleanCode = cleanCode.replace(/CHECK_OVERLAP_BHYT\(\s*([^,]+)\s*,\s*([^,]+)\s*,\s*([^,]+)\s*,\s*([^)]+)\s*\)/g, (match, maTheRef, ngayVaoRef, ngayRaRef, maLkRef) => {
                 const maThe = getVal(maTheRef.trim());
@@ -1907,6 +1933,18 @@ export const DEFAULT_RULES: ValidationRule[] = [
         code: 'CHECK_DOITUONG_113_RATE(MA_DOITUONG_KCB, TYLE_TT_BH)',
         description: 'Kiểm tra mức hưởng BHYT đối tượng 1.13: Quỹ BHYT thanh toán chuẩn 50%. Bắt lỗi xuất toán nếu có dòng thuốc (XML2) hoặc DVKT (XML3) kê khai TYLE_TT_BH >= 80% (hoặc khác 50%).',
         errorMessage: 'Đối tượng KCB 1.13 chỉ được thanh toán BHYT 50%, nhưng có dòng kê khai tỷ lệ >= 80%'
+    },
+    {
+        id: 'rule_loai_kcb_tt25_audit',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML1',
+        field: 'MA_LOAI_KCB',
+        name: 'Rà soát hợp lệ Mã loại KCB (02, 03, 04, 05, 08, 09) theo Thông tư 25/2025/TT-BYT',
+        code: 'CHECK_LOAI_KCB_TT25(MA_LOAI_KCB, MA_BENH_CHINH, NGAY_VAO, NGAY_RA)',
+        description: 'Kiểm tra theo TT25/2025/TT-BYT: (1) Mã 02 không dùng cho bệnh dài ngày thuộc Phụ lục I TT25 & chiều ngược lại 05/08; (2) Mã 03/04 điều trị dưới 4h phải dùng mã 09; (3) Mã 04 ban ngày không lưu qua đêm (17h-07h); (4) Mã 05 có phát sinh DVKT phải chuyển sang mã 08.',
+        errorMessage: 'Mã loại KCB (MA_LOAI_KCB) chưa đúng quy định Thông tư 25/2025/TT-BYT'
     },
     {
         id: 'overlap_bhyt_1',

@@ -25,6 +25,27 @@ export async function initDB() {
     });
 }
 
+export function ensureRecordUuid(record: ExtendedHosoRecord, index = 0): ExtendedHosoRecord {
+    const existingUuid = record.uuid !== undefined && record.uuid !== null ? String(record.uuid).trim() : '';
+    if (existingUuid) {
+        return record;
+    }
+    const fallbackId = record.id !== undefined && record.id !== null ? String(record.id).trim() : '';
+    const fallbackMaLk = record.summary?.MA_LK ? String(record.summary.MA_LK).trim() : '';
+    const generatedUuid =
+        fallbackId ||
+        fallbackMaLk ||
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `rec_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 8)}`);
+
+    return {
+        ...record,
+        sourceFile: record.sourceFile || 'CSDL',
+        uuid: generatedUuid,
+    };
+}
+
 export async function saveRecordsToDB(records: ExtendedHosoRecord[]) {
     const db = await initDB();
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -43,8 +64,8 @@ export async function saveRecordsToDB(records: ExtendedHosoRecord[]) {
     // Let's try to clear and put all for simplicity/correctness first, optimization later if needed.
 
     await store.clear();
-    for (const record of records) {
-        await store.put(record);
+    for (let i = 0; i < records.length; i++) {
+        await store.put(ensureRecordUuid(records[i], i));
     }
     await tx.done;
 }
@@ -55,7 +76,7 @@ export async function addRecordsToDB(records: ExtendedHosoRecord[]) {
     const store = tx.objectStore(STORE_NAME);
 
     // Efficiently add multiple records in one transaction
-    await Promise.all(records.map(record => store.put(record)));
+    await Promise.all(records.map((record, idx) => store.put(ensureRecordUuid(record, idx))));
 
     await tx.done;
 }

@@ -24,12 +24,20 @@ import {
     CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, DeleteOutlined,
     CloudUploadOutlined, CloudDownloadOutlined, ContainerOutlined, SettingOutlined, ToolOutlined, ExperimentOutlined,
     MedicineBoxOutlined, CheckOutlined, EditOutlined, ClockCircleOutlined,
-    DesktopOutlined
+    DesktopOutlined, AuditOutlined, DownOutlined
 } from '@ant-design/icons';
+import type { UploadProps, MenuProps } from 'antd';
 import BedDaysAuditModal from '@/app/(modules)/xml-checker/_components/BedDaysAuditModal';
 import MachineAuditModal from '@/app/(modules)/xml-checker/_components/MachineAuditModal';
+import KcbTypeAuditModal from '@/app/(modules)/xml-checker/_components/KcbTypeAuditModal';
 import { calculateBedDaysForRecord, parseAllowedMaNhom, parseExcludedMaBenh } from '@/app/(modules)/xml-checker/_components/bedDaysCalculator';
-import type { UploadProps } from 'antd';
+import {
+    auditKcbTypeForRecord,
+    DEFAULT_KCB_TYPE_AUDIT_OPTIONS,
+    KcbTypeAuditOptions,
+    loadKcbAuditOptionsFromStorage,
+    saveKcbAuditOptionsToStorage,
+} from '@/app/(modules)/xml-checker/_components/kcbTypeCalculator';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 
@@ -218,6 +226,9 @@ const fetchMasterDataForRules = async (rulesToProcess: ValidationRule[]): Promis
             if (rule.code.includes('CHECK_MAU05_PRICE_MISMATCH')) {
                 refs.add('Mau05_PRICE_MAP');
             }
+            if (rule.code.includes('CHECK_LOAI_KCB_TT25')) {
+                refs.add('ICD10_PL1_TT25');
+            }
         }
         if (rule.mathExpression) {
             const mathMatches = rule.mathExpression.matchAll(/EXISTS_IN\(\s*['"]([^'"]+)['"]/g);
@@ -237,6 +248,9 @@ const fetchMasterDataForRules = async (rulesToProcess: ValidationRule[]): Promis
 
             if (rule.mathExpression.includes('CHECK_MAU05_PRICE_MISMATCH')) {
                 refs.add('Mau05_PRICE_MAP');
+            }
+            if (rule.mathExpression.includes('CHECK_LOAI_KCB_TT25')) {
+                refs.add('ICD10_PL1_TT25');
             }
         }
     });
@@ -450,6 +464,81 @@ export default function XmlReader() {
         }).length;
     }, [records, isBedDaysRuleActive, allowedMaNhomForBed, excludedMaBenhForBed, departments]);
 
+    // Modal Rà soát Mã loại KCB (Thông tư 25/2025/TT-BYT)
+    const [isKcbTypeAuditModalOpen, setIsKcbTypeAuditModalOpen] = useState(false);
+    const [pl1IcdMap, setPl1IcdMap] = useState<Record<string, string>>({});
+    const [pl1Loading, setPl1Loading] = useState<boolean>(false);
+    const [kcbAuditOptions, setKcbAuditOptions] = useState<KcbTypeAuditOptions>(DEFAULT_KCB_TYPE_AUDIT_OPTIONS);
+
+    useEffect(() => {
+        setKcbAuditOptions(loadKcbAuditOptionsFromStorage());
+    }, []);
+
+    const handleKcbAuditOptionsChange = (nextOptions: KcbTypeAuditOptions) => {
+        setKcbAuditOptions(nextOptions);
+        saveKcbAuditOptionsToStorage(nextOptions);
+    };
+
+    const kcbTt25Rule = rules.find(
+        r => r.id === 'rule_loai_kcb_tt25_audit' || r.code?.includes('CHECK_LOAI_KCB_TT25')
+    );
+    const isKcbTt25RuleActive = kcbTt25Rule ? Boolean(kcbTt25Rule.active) : true;
+
+    const kcbTypeErrorCount = React.useMemo(() => {
+        if (!isKcbTt25RuleActive || records.length === 0) return 0;
+        return records.filter(r => auditKcbTypeForRecord(r, pl1IcdMap, kcbAuditOptions, departments).isError).length;
+    }, [records, isKcbTt25RuleActive, pl1IcdMap, kcbAuditOptions, departments]);
+
+    const totalAuditErrorCount = machineErrorCount + bedErrorCount + kcbTypeErrorCount;
+
+    const auditMenuItems: MenuProps['items'] = [
+        {
+            key: 'machine',
+            icon: <DesktopOutlined style={{ color: '#4f46e5', fontSize: 15 }} />,
+            label: (
+                <div className="flex items-center justify-between gap-4 min-w-[250px] py-0.5">
+                    <div>
+                        <div className="font-semibold text-slate-800">Đối soát mã máy XML</div>
+                        <div className="text-[11px] text-slate-500">Kiểm tra & đề xuất mã máy XML3 theo Mẫu 06</div>
+                    </div>
+                    <Badge count={machineErrorCount} overflowCount={999} showZero color={machineErrorCount > 0 ? '#4f46e5' : '#94a3b8'} />
+                </div>
+            ),
+        },
+        {
+            key: 'bed',
+            icon: <MedicineBoxOutlined style={{ color: '#0284c7', fontSize: 15 }} />,
+            label: (
+                <div className="flex items-center justify-between gap-4 min-w-[250px] py-0.5">
+                    <div>
+                        <div className="font-semibold text-slate-800">Kiểm soát Ngày giường</div>
+                        <div className="text-[11px] text-slate-500">Đối chiếu XML1 vs XML3 theo Thông tư 39</div>
+                    </div>
+                    <Badge count={bedErrorCount} overflowCount={999} showZero color={bedErrorCount > 0 ? '#0284c7' : '#94a3b8'} />
+                </div>
+            ),
+        },
+        {
+            key: 'kcb_tt25',
+            icon: <AuditOutlined style={{ color: '#be123c', fontSize: 15 }} />,
+            label: (
+                <div className="flex items-center justify-between gap-4 min-w-[250px] py-0.5">
+                    <div>
+                        <div className="font-semibold text-slate-800">Rà soát Loại KCB (TT25)</div>
+                        <div className="text-[11px] text-slate-500">Kiểm tra mã 02, 03, 04, 05, 08, 09 (TT25/2025)</div>
+                    </div>
+                    <Badge count={kcbTypeErrorCount} overflowCount={999} showZero color={kcbTypeErrorCount > 0 ? '#be123c' : '#94a3b8'} />
+                </div>
+            ),
+        },
+    ];
+
+    const handleAuditMenuClick: MenuProps['onClick'] = ({ key }) => {
+        if (key === 'machine') setIsMachineAuditModalOpen(true);
+        else if (key === 'bed') setIsBedAuditModalOpen(true);
+        else if (key === 'kcb_tt25') setIsKcbTypeAuditModalOpen(true);
+    };
+
     const [mainFilter, setMainFilter] = useState<string>('ERROR');
     const [searchText, setSearchText] = useState('');
     const [showDetailErrorsOnly, setShowDetailErrorsOnly] = useState(false);
@@ -648,16 +737,25 @@ export default function XmlReader() {
             const res = await fetch(`${getBasePath()}/api/xml1/fetch-full?fromDate=${fromDateStr}&toDate=${toDateStr}`);
             
             if (res.ok) {
-                const data = await res.json();
+                const rawData = await res.json();
+                const normalizedData: ExtendedHosoRecord[] = (Array.isArray(rawData) ? rawData : []).map((r: any, idx: number) => ({
+                    ...r,
+                    sourceFile: r.sourceFile || 'CSDL',
+                    uuid:
+                        (r.uuid && String(r.uuid).trim()) ||
+                        (r.id && String(r.id).trim()) ||
+                        (r.summary?.MA_LK ? `${String(r.summary.MA_LK).trim()}_${idx}` : `csdl_${Date.now()}_${idx}`),
+                }));
                 
                 // Kiểm tra trạng thái hồ sơ đã gửi cổng GĐ
-                checkSentRecordsStatus(data);
+                checkSentRecordsStatus(normalizedData);
 
                 // Chạy kiểm tra lỗi toàn diện với bộ quy tắc mới nhất
-                const validatedData = await validateAllRecords(data);
+                const validatedData = await validateAllRecords(normalizedData);
                 setRecords(validatedData);
+                await clearDB().catch(e => console.error(e));
                 await addRecordsToDB(validatedData).catch(e => console.error(e));
-                message.success(`Đã tải và kiểm tra xong ${data.length} hồ sơ từ CSDL.`);
+                message.success(`Đã tải và kiểm tra xong ${normalizedData.length} hồ sơ từ CSDL.`);
             } else {
                 const isJson = res.headers.get('content-type')?.includes('application/json');
                 if (isJson) {
@@ -726,6 +824,24 @@ export default function XmlReader() {
             }
         };
         fetchUser();
+
+        const fetchPl1Icd = async () => {
+            try {
+                setPl1Loading(true);
+                const res = await fetch(`${getBasePath()}/api/xml-checker/tt25-icd10`, { cache: 'no-store' });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (!ignore && json?.map) {
+                        setPl1IcdMap(json.map);
+                    }
+                }
+            } catch (e) {
+                console.error('Error fetching TT25 Phu luc I ICD-10 map:', e);
+            } finally {
+                if (!ignore) setPl1Loading(false);
+            }
+        };
+        fetchPl1Icd();
 
 
 
@@ -2613,31 +2729,25 @@ export default function XmlReader() {
                                                     Lưu DB (XML Viewer)
                                                 </Button>
                                             )}
-                                            <Badge count={machineErrorCount} overflowCount={999} offset={[-4, 4]}>
-                                                <Button
-                                                    icon={<DesktopOutlined />}
-                                                    onClick={() => setIsMachineAuditModalOpen(true)}
-                                                    style={{ backgroundColor: '#4f46e5', color: 'white', border: 'none' }}
-                                                    className="font-semibold hover:opacity-90 shadow-sm"
-                                                    title="Đối soát và đề xuất mã máy XML3 dựa trên số Serial/Ký hiệu Mẫu 06"
+                                            <Badge count={totalAuditErrorCount} overflowCount={999} offset={[-4, 4]}>
+                                                <Dropdown
+                                                    trigger={['click']}
+                                                    menu={{ items: auditMenuItems, onClick: handleAuditMenuClick }}
+                                                    placement="bottomRight"
                                                 >
-                                                    Đối soát mã máy XML
-                                                </Button>
+                                                    <Button
+                                                        icon={<AuditOutlined />}
+                                                        style={{ backgroundColor: '#4338ca', color: 'white', border: 'none' }}
+                                                        className="font-semibold hover:opacity-90 shadow-sm"
+                                                        title="Chọn công cụ đối soát chuyên sâu (Mã máy XML, Ngày giường, Loại KCB TT25)"
+                                                    >
+                                                        Đối soát chuyên sâu <DownOutlined className="text-[11px] ml-1" />
+                                                    </Button>
+                                                </Dropdown>
                                             </Badge>
                                             <Button icon={<ToolOutlined />} onClick={() => setIsSpecialCharModalVisible(true)} style={{ backgroundColor: '#f59e0b', color: 'white', border: 'none' }}>
                                                 Quét ký tự đặc biệt
                                             </Button>
-                                            <Badge count={bedErrorCount} overflowCount={999} offset={[-4, 4]}>
-                                                <Button
-                                                    icon={<MedicineBoxOutlined />}
-                                                    onClick={() => setIsBedAuditModalOpen(true)}
-                                                    style={{ backgroundColor: '#0284c7', color: 'white', border: 'none' }}
-                                                    className="font-semibold hover:opacity-90 shadow-sm"
-                                                    title="Bảng đối chiếu kiểm soát Tiền ngày giường theo Khoa/Phòng (XML1 vs XML3)"
-                                                >
-                                                    Kiểm soát Ngày giường
-                                                </Button>
-                                            </Badge>
                                             <Button
                                                 icon={<FileExcelOutlined />}
                                                 onClick={() => router.push(`/report?filter=${mainFilter}`)}
@@ -2991,6 +3101,23 @@ export default function XmlReader() {
                 onSelectRecord={(rec) => {
                     setSelectedRecord(rec as ExtendedHosoRecord);
                     setActiveTab('XML3');
+                }}
+            />
+
+            {/* Modal Rà soát Mã loại KCB (Thông tư 25/2025/TT-BYT) */}
+            <KcbTypeAuditModal
+                isOpen={isKcbTypeAuditModalOpen}
+                onClose={() => setIsKcbTypeAuditModalOpen(false)}
+                records={records}
+                pl1IcdMap={pl1IcdMap}
+                pl1Loading={pl1Loading}
+                departments={departments}
+                options={kcbAuditOptions}
+                onOptionsChange={handleKcbAuditOptionsChange}
+                isRuleActive={isKcbTt25RuleActive}
+                onSelectRecord={(rec) => {
+                    setSelectedRecord(rec as ExtendedHosoRecord);
+                    setActiveTab('XML1');
                 }}
             />
         </div>

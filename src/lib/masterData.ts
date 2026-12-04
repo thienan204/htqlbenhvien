@@ -24,6 +24,9 @@ export async function fetchMasterDataForRules(rules: ValidationRule[]): Promise<
             if (text.includes('CHECK_MAU05_PRICE_MISMATCH')) {
                 refs.add('Mau05_PRICE_MAP');
             }
+            if (text.includes('CHECK_LOAI_KCB_TT25')) {
+                refs.add('ICD10_PL1_TT25');
+            }
         };
 
         scanText(rule.code);
@@ -143,6 +146,20 @@ export async function fetchMasterDataForRules(rules: ValidationRule[]): Promise<
                     .filter((d: any) => d.staff && d.staff.trinh_do_ref && codes.includes(d.staff.trinh_do_ref.code))
                     .map((d: any) => d.so_cchn);
                 result[ref] = new Set(validCCHNs);
+            } catch (e) {}
+            continue;
+        }
+
+        if (ref === 'ICD10_PL1_TT25') {
+            try {
+                const data = await prisma.icd10Catalog.findMany({
+                    where: { is_phu_luc_1_tt25: true, isActive: true },
+                    select: { ma_chi_tiet: true, ten_benh: true }
+                });
+                const codes = data
+                    .map((d) => String(d.ma_chi_tiet || d.ten_benh || '').trim().toUpperCase())
+                    .filter(Boolean);
+                result[ref] = new Set(codes);
             } catch (e) {}
             continue;
         }
