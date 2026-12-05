@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance } from '../AttendanceContext';
+import { useScrollToTargetDay } from '../_components/useScrollToTargetDay';
 
 interface HazardStaffItem {
     stt: number;
@@ -74,6 +75,12 @@ export default function HazardSheetPage() {
     const [syncing, setSyncing] = useState(false);
     const [syncLevel, setSyncLevel] = useState<number>(2);
     const [syncOverwrite, setSyncOverwrite] = useState<boolean>(false);
+
+    const { containerRef: tableContainerRef } = useScrollToTargetDay({
+        targetDateStr: selectedDate.format('YYYY-MM-DD'),
+        ready: !loading && (hazardData?.daysInfo?.length ?? 0) > 0,
+        monthKey: `${selectedDept}_${selectedDate.format('YYYY-MM')}`,
+    });
 
     const getBasePath = () => {
         if (typeof window !== 'undefined') {
@@ -241,6 +248,8 @@ export default function HazardSheetPage() {
             cols.push({
                 title: (
                     <div
+                        data-attendance-day={d.dateStr}
+                        onClick={() => setSelectedDate(dayjs(d.dateStr))}
                         className={`text-center py-0.5 px-0.5 -mx-1 -my-2 select-none cursor-pointer transition-colors ${
                             isSelected
                                 ? 'bg-blue-600 text-white font-bold'
@@ -540,7 +549,7 @@ export default function HazardSheetPage() {
 
             {/* Bảng chấm độc hại ma trận */}
             <Spin spinning={loading}>
-                <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-xs">
+                <div ref={tableContainerRef} className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-xs">
                     <Table
                         columns={columns}
                         dataSource={filteredStaffList}

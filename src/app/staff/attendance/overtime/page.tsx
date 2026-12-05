@@ -5,6 +5,7 @@ import { Table, Tag, Tooltip, Modal, InputNumber, Space, Button, Input } from 'a
 import { ClockCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance, StaffMatrixData } from '../AttendanceContext';
+import { useScrollToTargetDay } from '../_components/useScrollToTargetDay';
 
 export default function OvertimeSheetPage() {
     const {
@@ -19,6 +20,11 @@ export default function OvertimeSheetPage() {
     } = useAttendance();
 
     const daysInfo = matrixData?.daysInfo || [];
+    const { containerRef: tableContainerRef } = useScrollToTargetDay({
+        targetDateStr: selectedDate.format('YYYY-MM-DD'),
+        ready: !loading && daysInfo.length > 0,
+        monthKey: `${matrixData?.ma_khoa || ''}_${matrixData?.monthYear || ''}`,
+    });
 
     // State cho Modal nhập giờ làm thêm
     const [overtimeModalVisible, setOvertimeModalVisible] = useState(false);
@@ -106,6 +112,7 @@ export default function OvertimeSheetPage() {
             return {
                 title: (
                     <div
+                        data-attendance-day={d.dateStr}
                         onClick={(e) => {
                             e.stopPropagation();
                             setSelectedDate(dayjs(d.dateStr));
@@ -239,17 +246,19 @@ export default function OvertimeSheetPage() {
                 </div>
             </div>
 
-            <Table
-                columns={columns}
-                dataSource={filteredStaffData}
-                rowKey="staffId"
-                loading={loading}
-                pagination={false}
-                bordered
-                size="small"
-                className="attendance-matrix-table"
-                scroll={{ x: 1800 }}
-            />
+            <div ref={tableContainerRef}>
+                <Table
+                    columns={columns}
+                    dataSource={filteredStaffData}
+                    rowKey="staffId"
+                    loading={loading}
+                    pagination={false}
+                    bordered
+                    size="small"
+                    className="attendance-matrix-table"
+                    scroll={{ x: 1800 }}
+                />
+            </div>
 
             {/* Modal Nhập Giờ Làm Thêm */}
             <Modal

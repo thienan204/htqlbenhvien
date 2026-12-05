@@ -34,6 +34,7 @@ import {
     DownloadOutlined,
     EditOutlined,
     FileExcelOutlined,
+    FilterOutlined,
     IdcardOutlined,
     InboxOutlined,
     LinkOutlined,
@@ -48,7 +49,10 @@ import {
     UserOutlined,
 } from '@ant-design/icons';
 import type {
+    BatchSplitColumnDef,
+    BatchSplitMode,
     ClinicalCountSource,
+    ColumnConditionRule,
     DepartmentGroupConfig,
     ExamineeMatchField,
     ExamineeMatchStatus,
@@ -71,22 +75,34 @@ import type {
     UnitHisRowFlag,
 } from '../_types';
 import {
+    buildHisPreFilterSnapshot,
     inspectWorkbookForMapping,
     parseContractPackageWithMapping,
     parseExamineeListWithMapping,
     parseRawHisWorkbooksWithMapping,
+    type HisPreFilterSnapshot,
 } from '../_utils/excelParser';
 import {
+    buildPackageFromHisDataset,
     DEFAULT_DEPT_GROUP_CONFIG,
     getPackageMappingKey,
     runKskReconciliation,
 } from '../_utils/reconcileEngine';
-import { exportReconcileToExcel } from '../_utils/excelExporter';
+import {
+    exportBatchReconcileToZip,
+    exportReconcileToExcel,
+} from '../_utils/excelExporter';
+import {
+    applyColumnConditionRules,
+    splitDatasetsIntoBatchGroups,
+} from '../_utils/columnFilter';
 import { numberToVietnameseCurrencyText } from '../_utils/numberToVietnameseText';
 import ColumnMappingModal, { type AppliedMappingConfig } from './ColumnMappingModal';
 import ColumnSelectorModal from './ColumnSelectorModal';
+import ColumnFilterExportCard from './ColumnFilterExportCard';
 import CodeMappingModal from './CodeMappingModal';
 import GroupRuleConfigModal from './GroupRuleConfigModal';
+import HisPreFilterModal from './HisPreFilterModal';
 import PatientDetailModal from './PatientDetailModal';
 import PatientQuickFixModal, { type QuickFixTarget } from './PatientQuickFixModal';
 
@@ -158,6 +174,15 @@ interface StoredSourceFile {
     dataStartRowNumber: number;
     mapping: SourceColumnMapping;
     needsManualMap: boolean;
+    preFilterRules?: ColumnConditionRule[];
+}
+
+interface ActiveHisPreFilterDialog {
+    uid: string;
+    fileName: string;
+    snapshot: HisPreFilterSnapshot;
+    initialRules: ColumnConditionRule[];
+    isPendingNewUpload: boolean;
 }
 
 interface ActiveMappingDialog {
@@ -237,6 +262,21 @@ export default function DoiChieuKskWorkspace() {
     const [manualMergeExamineeIds, setManualMergeExamineeIds] = useState<string[]>([]);
     const [manualPatientEdits, setManualPatientEdits] = useState<Record<string, ManualPatientOverride>>({});
     const [quickFixTarget, setQuickFixTarget] = useState<QuickFixTarget | null>(null);
+
+    // Multi-column condition filter & batch split-by-column export
+    const [columnFilterEnabled, setColumnFilterEnabled] = useState<boolean>(false);
+    const [columnConditionRules, setColumnConditionRules] = useState<ColumnConditionRule[]>([]);
+    const [batchSplitEnabled, setBatchSplitEnabled] = useState<boolean>(false);
+    const [batchSplitColumns, setBatchSplitColumns] = useState<BatchSplitColumnDef[]>([]);
+    const [batchSplitMode, setBatchSplitMode] = useState<BatchSplitMode>('EXACT_VALUES');
+    const [batchSplitKeywordText, setBatchSplitKeywordText] = useState<string>('');
+    const [includeUnmatchedGroup, setIncludeUnmatchedGroup] = useState<boolean>(false);
+    const [useAutoPackageFromHis, setUseAutoPackageFromHis] = useState<boolean>(false);
+    const [exportingBatch, setExportingBatch] = useState<boolean>(false);
+
+    // Optional pre-filter right on HIS file upload
+    const [promptPreFilterOnHisUpload, setPromptPreFilterOnHisUpload] = useState<boolean>(false);
+    const [preFilterDialog, setPreFilterDialog] = useState<ActiveHisPreFilterDialog | null>(null);
 
     useEffect(() => {
         try {
@@ -586,6 +626,13 @@ export default function DoiChieuKskWorkspace() {
         }
     };
 
+    const handleClearPackage = () => {
+        setPackageFile(null);
+        setParsedPackage(null);
+        setSelectedSavedOrgId(undefined);
+        message.info('Đã gỡ File Gói khám — hệ thống tự tổng hợp dịch vụ HIS vào Nhóm II, III.');
+    };
+
     const handleClearExaminees = () => {
         setExamineeFile(null);
         setParsedExaminees(null);
@@ -607,6 +654,7 @@ export default function DoiChieuKskWorkspace() {
                 headerRowNumber: f.headerRowNumber,
                 dataStartRowNumber: f.dataStartRowNumber,
                 mapping: f.mapping,
+                preFilterRules: f.preFilterRules,
             }))
         );
         setParsedDataset(parsed);
@@ -617,6 +665,82 @@ export default function DoiChieuKskWorkspace() {
                 parsedExaminees?.availableColumns || []
             )
         );
+    };
+
+    const openPreFilterDialogForFile = (
+        file: StoredSourceFile,
+        isPendingNewUpload: boolean
+    ) => {
+        const snapshot = buildHisPreFilterSnapshot(
+            file.buffer,
+            file.sheetName,
+            file.headerRowNumber,
+            file.dataStartRowNumber
+        );
+        setPreFilterDialog({
+            uid: file.uid,
+            fileName: file.name,
+            snapshot,
+            initialRules: file.preFilterRules || [],
+            isPendingNewUpload,
+        });
+    };
+
+    const handleApplyHisPreFilter = (rules: ColumnConditionRule[]) => {
+        if (!preFilterDialog) return;
+        const { uid, fileName } = preFilterDialog;
+        const updatedFiles = rawFiles.map((f) =>
+            f.uid === uid ? { ...f, preFilterRules: rules } : f
+        );
+        setRawFiles(updatedFiles);
+        try {
+            parseAllHisFiles(updatedFiles);
+            message.success(
+                rules.length > 0
+                    ? `Đã lọc và nạp "${fileName}" theo ${rules.length} điều kiện.`
+                    : `Đã nạp toàn bộ dữ liệu từ "${fileName}".`
+            );
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : 'Lỗi đọc file HIS sau khi lọc.');
+        } finally {
+            setPreFilterDialog(null);
+        }
+    };
+
+    const handleLoadAllFromPreFilter = () => {
+        if (!preFilterDialog) return;
+        const { uid, fileName } = preFilterDialog;
+        const updatedFiles = rawFiles.map((f) =>
+            f.uid === uid ? { ...f, preFilterRules: undefined } : f
+        );
+        setRawFiles(updatedFiles);
+        try {
+            parseAllHisFiles(updatedFiles);
+            message.success(`Đã nạp toàn bộ dữ liệu từ "${fileName}".`);
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : 'Lỗi đọc file HIS.');
+        } finally {
+            setPreFilterDialog(null);
+        }
+    };
+
+    const handleCancelHisPreFilter = () => {
+        if (!preFilterDialog) return;
+        const { uid, isPendingNewUpload } = preFilterDialog;
+        if (isPendingNewUpload) {
+            const remaining = rawFiles.filter((f) => f.uid !== uid);
+            setRawFiles(remaining);
+            if (remaining.length === 0) {
+                setParsedDataset(null);
+            } else {
+                try {
+                    parseAllHisFiles(remaining);
+                } catch {
+                    // Ignore
+                }
+            }
+        }
+        setPreFilterDialog(null);
     };
 
     // Upload 3: Raw HIS Files
@@ -646,6 +770,11 @@ export default function DoiChieuKskWorkspace() {
             if (newEntry.needsManualMap) {
                 openMappingDialogForFile('HIS', newEntry);
                 message.warning(`File "${file.name}" cần chọn/map cột để đối chiếu.`);
+                return false;
+            }
+
+            if (promptPreFilterOnHisUpload) {
+                openPreFilterDialogForFile(newEntry, true);
                 return false;
             }
 
@@ -747,8 +876,19 @@ export default function DoiChieuKskWorkspace() {
                         : f
                 );
                 setRawFiles(updatedFiles);
-                parseAllHisFiles(updatedFiles);
                 saveLabelMapForKind('HIS', applied.labelMapping);
+                const mappedFile = updatedFiles.find((f) => f.uid === uid);
+                if (
+                    promptPreFilterOnHisUpload &&
+                    mappedFile &&
+                    !mappedFile.preFilterRules?.length
+                ) {
+                    setMappingDialog(null);
+                    openPreFilterDialogForFile(mappedFile, false);
+                    message.success(`Đã áp dụng map cột cho "${mappingDialog.name}". Chọn điều kiện lọc để nạp.`);
+                    return;
+                }
+                parseAllHisFiles(updatedFiles);
                 message.success(`Đã áp dụng map cột cho "${mappingDialog.name}".`);
             }
 
@@ -778,6 +918,16 @@ export default function DoiChieuKskWorkspace() {
         setManualExamineeLinks({});
         setManualMergeExamineeIds([]);
         setManualPatientEdits({});
+        setColumnFilterEnabled(false);
+        setColumnConditionRules([]);
+        setBatchSplitEnabled(false);
+        setBatchSplitColumns([]);
+        setBatchSplitMode('EXACT_VALUES');
+        setBatchSplitKeywordText('');
+        setIncludeUnmatchedGroup(false);
+        setUseAutoPackageFromHis(false);
+        setPromptPreFilterOnHisUpload(false);
+        setPreFilterDialog(null);
         message.info('Đã làm mới toàn bộ dữ liệu làm việc.');
     };
 
@@ -822,9 +972,54 @@ export default function DoiChieuKskWorkspace() {
         message.success('Đã lưu chỉnh sửa trực tiếp trên form (sẵn sàng xuất Excel).');
     };
 
-    const reconcileResult = useMemo(() => {
-        if (!parsedPackage || !parsedDataset) return null;
-        const opts: ReconcileOptions = {
+    const effectiveDatasets = useMemo(() => {
+        if (!parsedDataset) {
+            return { hisDataset: null, examineeDataset: parsedExaminees };
+        }
+        if (!columnFilterEnabled || columnConditionRules.length === 0) {
+            return { hisDataset: parsedDataset, examineeDataset: parsedExaminees };
+        }
+        return applyColumnConditionRules(
+            parsedDataset,
+            parsedExaminees,
+            columnConditionRules,
+            groupPatientBy
+        );
+    }, [
+        parsedDataset,
+        parsedExaminees,
+        columnFilterEnabled,
+        columnConditionRules,
+        groupPatientBy,
+    ]);
+
+    const batchGroups = useMemo(() => {
+        if (!columnFilterEnabled || !batchSplitEnabled || !effectiveDatasets.hisDataset) {
+            return [];
+        }
+        return splitDatasetsIntoBatchGroups(
+            effectiveDatasets.hisDataset,
+            effectiveDatasets.examineeDataset,
+            batchSplitColumns,
+            batchSplitMode,
+            batchSplitKeywordText,
+            includeUnmatchedGroup,
+            groupPatientBy
+        );
+    }, [
+        columnFilterEnabled,
+        batchSplitEnabled,
+        effectiveDatasets.hisDataset,
+        effectiveDatasets.examineeDataset,
+        batchSplitColumns,
+        batchSplitMode,
+        batchSplitKeywordText,
+        includeUnmatchedGroup,
+        groupPatientBy,
+    ]);
+
+    const baseReconcileOptions: ReconcileOptions = useMemo(
+        () => ({
             organizationName,
             onlyCountDone,
             excludePaidOutOfPackage: true,
@@ -836,22 +1031,48 @@ export default function DoiChieuKskWorkspace() {
             manualExamineeLinks,
             manualMergeExamineeIds,
             manualPatientEdits,
-        };
-        return runKskReconciliation(parsedPackage, parsedDataset, opts, parsedExaminees);
+        }),
+        [
+            organizationName,
+            onlyCountDone,
+            groupPatientBy,
+            examineeMatchFields,
+            clinicalCountSource,
+            codeMappings,
+            deptGroupConfig,
+            manualExamineeLinks,
+            manualMergeExamineeIds,
+            manualPatientEdits,
+        ]
+    );
+
+    const shouldAutoBuildPackageFromHis = useMemo(() => {
+        if (!effectiveDatasets.hisDataset) return false;
+        if (!parsedPackage) return true;
+        return columnFilterEnabled && useAutoPackageFromHis;
+    }, [effectiveDatasets.hisDataset, parsedPackage, columnFilterEnabled, useAutoPackageFromHis]);
+
+    const effectivePackage = useMemo(() => {
+        if (!effectiveDatasets.hisDataset) return parsedPackage;
+        if (shouldAutoBuildPackageFromHis) {
+            return buildPackageFromHisDataset(effectiveDatasets.hisDataset, deptGroupConfig);
+        }
+        return parsedPackage;
+    }, [effectiveDatasets.hisDataset, shouldAutoBuildPackageFromHis, parsedPackage, deptGroupConfig]);
+
+    const reconcileResult = useMemo(() => {
+        if (!effectivePackage || !effectiveDatasets.hisDataset) return null;
+        return runKskReconciliation(
+            effectivePackage,
+            effectiveDatasets.hisDataset,
+            baseReconcileOptions,
+            effectiveDatasets.examineeDataset
+        );
     }, [
-        parsedPackage,
-        parsedDataset,
-        parsedExaminees,
-        organizationName,
-        onlyCountDone,
-        groupPatientBy,
-        examineeMatchFields,
-        clinicalCountSource,
-        codeMappings,
-        deptGroupConfig,
-        manualExamineeLinks,
-        manualMergeExamineeIds,
-        manualPatientEdits,
+        effectivePackage,
+        effectiveDatasets.hisDataset,
+        effectiveDatasets.examineeDataset,
+        baseReconcileOptions,
     ]);
 
     const filteredPatients = useMemo(() => {
@@ -995,20 +1216,129 @@ export default function DoiChieuKskWorkspace() {
         }
     };
 
+    const handleToggleColumnFilter = (nextEnabled: boolean) => {
+        setColumnFilterEnabled(nextEnabled);
+        if (nextEnabled && columnConditionRules.length === 0) {
+            const hisCols = parsedDataset?.availableColumns || [];
+            const exCols = parsedExaminees?.availableColumns || [];
+            const addrHis = hisCols.find((c) => c.toLowerCase().includes('địa chỉ'));
+            const workEx = exCols.find(
+                (c) =>
+                    c.toLowerCase().includes('nơi làm việc') ||
+                    c.toLowerCase().includes('địa chỉ')
+            );
+            const defaultCol = addrHis
+                ? { source: 'HIS' as const, columnName: addrHis }
+                : workEx
+                  ? { source: 'EXAMINEE' as const, columnName: workEx }
+                  : hisCols[0]
+                    ? { source: 'HIS' as const, columnName: hisCols[0] }
+                    : exCols[0]
+                      ? { source: 'EXAMINEE' as const, columnName: exCols[0] }
+                      : null;
+            if (defaultCol) {
+                setColumnConditionRules([
+                    {
+                        id: `rule-${Date.now()}`,
+                        source: defaultCol.source,
+                        columnName: defaultCol.columnName,
+                        operator: 'IN_LIST',
+                        selectedValues: [],
+                        keywordText: '',
+                    },
+                ]);
+            }
+        }
+    };
+
+    const handleToggleBatchSplit = (nextEnabled: boolean) => {
+        setBatchSplitEnabled(nextEnabled);
+        if (nextEnabled && batchSplitColumns.length === 0) {
+            const hisCols = parsedDataset?.availableColumns || [];
+            const exCols = parsedExaminees?.availableColumns || [];
+            const addrHis = hisCols.find((c) => c.toLowerCase().includes('địa chỉ'));
+            const workEx = exCols.find(
+                (c) =>
+                    c.toLowerCase().includes('nơi làm việc') ||
+                    c.toLowerCase().includes('địa chỉ')
+            );
+            if (addrHis) {
+                setBatchSplitColumns([{ source: 'HIS', columnName: addrHis }]);
+            } else if (workEx) {
+                setBatchSplitColumns([{ source: 'EXAMINEE', columnName: workEx }]);
+            } else if (hisCols[0]) {
+                setBatchSplitColumns([{ source: 'HIS', columnName: hisCols[0] }]);
+            }
+        }
+    };
+
+    const handleExportBatchZip = async () => {
+        if (!effectiveDatasets.hisDataset || batchGroups.length === 0) return;
+        if (!shouldAutoBuildPackageFromHis && !parsedPackage) return;
+        if (
+            !includeServiceSheet &&
+            !includePatientSheet &&
+            !includeAlertSheet &&
+            !includeMatrixSheet &&
+            !includeUnitHisSheet &&
+            !includeOutsideUnitSheet
+        ) {
+            message.warning('Vui lòng chọn ít nhất 1 Sheet để xuất Excel.');
+            return;
+        }
+        setExportingBatch(true);
+        try {
+            const items = batchGroups.map((g) => {
+                const orgTitle = organizationName.trim()
+                    ? `${organizationName.trim()} - ${g.groupLabel}`
+                    : g.groupLabel;
+                const pkgForGroup =
+                    shouldAutoBuildPackageFromHis || !parsedPackage
+                        ? buildPackageFromHisDataset(g.dataset, deptGroupConfig)
+                        : parsedPackage;
+                const result = runKskReconciliation(
+                    pkgForGroup,
+                    g.dataset,
+                    {
+                        ...baseReconcileOptions,
+                        organizationName: orgTitle,
+                    },
+                    g.examineeDataset
+                );
+                return { groupLabel: g.groupLabel, result };
+            });
+
+            const count = await exportBatchReconcileToZip(items, exportColumns, {
+                includeServiceSheet,
+                includePatientSheet,
+                includeAlertSheet,
+                includeMatrixSheet,
+                includeUnitHisSheet,
+                includeOutsideUnitSheet,
+                multiRowMode,
+            });
+            message.success(`Đã xuất gói ZIP gồm ${count} file Excel theo từng nhóm.`);
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : 'Lỗi khi xuất tách file ZIP.');
+        } finally {
+            setExportingBatch(false);
+        }
+    };
+
     const uniqueOutOfPackageCodeCount = useMemo(() => {
         if (!reconcileResult) return 0;
         return new Set(reconcileResult.outOfPackageRows.map((r) => r.maDichVu).filter(Boolean)).size;
     }, [reconcileResult]);
 
     const unmappedCodelessCount = useMemo(() => {
-        if (!parsedPackage) return 0;
-        return parsedPackage.rows.filter(
+        if (!effectivePackage) return 0;
+        return effectivePackage.rows.filter(
             (r) =>
                 r.kind === 'SERVICE' &&
                 !r.maDichVu &&
                 !(codeMappings[getPackageMappingKey(r)]?.length)
         ).length;
-    }, [parsedPackage, codeMappings]);
+    }, [effectivePackage, codeMappings]);
 
     const totalUploadedBytes = useMemo(() => {
         return (
@@ -1547,6 +1877,14 @@ export default function DoiChieuKskWorkspace() {
                                         >
                                             Map cột
                                         </Button>
+                                        <Button
+                                            size="small"
+                                            type="text"
+                                            danger
+                                            icon={<DeleteOutlined />}
+                                            onClick={handleClearPackage}
+                                            title="Gỡ File Gói khám"
+                                        />
                                     </Space>
                                 </div>
                                 <div className="text-[11px] text-slate-500">
@@ -1560,9 +1898,19 @@ export default function DoiChieuKskWorkspace() {
                                     <span className="font-semibold text-sky-900 truncate">
                                         Đang dùng gói đã lưu: {parsedPackage.fileName}
                                     </span>
-                                    <Tag color="blue">
-                                        {parsedPackage.rows.filter((r) => r.kind !== 'GROUP').length} DV
-                                    </Tag>
+                                    <Space size={4}>
+                                        <Tag color="blue">
+                                            {parsedPackage.rows.filter((r) => r.kind !== 'GROUP').length} DV
+                                        </Tag>
+                                        <Button
+                                            size="small"
+                                            type="text"
+                                            danger
+                                            icon={<DeleteOutlined />}
+                                            onClick={handleClearPackage}
+                                            title="Gỡ gói đã lưu"
+                                        />
+                                    </Space>
                                 </div>
                             </div>
                         ) : null}
@@ -1671,6 +2019,24 @@ export default function DoiChieuKskWorkspace() {
                         size="small"
                         className="h-full shadow-sm"
                     >
+                        <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                            <Checkbox
+                                checked={promptPreFilterOnHisUpload}
+                                onChange={(e) => setPromptPreFilterOnHisUpload(e.target.checked)}
+                            >
+                                <span className="text-slate-700">
+                                    Lọc điều kiện ngay khi upload file HIS (giảm nặng RAM)
+                                </span>
+                            </Checkbox>
+                            {parsedDataset?.totalRawRowCount &&
+                            parsedDataset.totalRawRowCount > parsedDataset.rows.length ? (
+                                <Tag color="blue" className="m-0">
+                                    {parsedDataset.rows.length.toLocaleString('vi-VN')}/
+                                    {parsedDataset.totalRawRowCount.toLocaleString('vi-VN')} dòng
+                                </Tag>
+                            ) : null}
+                        </div>
+
                         <Dragger
                             accept=".xls,.xlsx"
                             multiple
@@ -1702,6 +2068,21 @@ export default function DoiChieuKskWorkspace() {
                                             {f.needsManualMap ? (
                                                 <Tag color="warning">Cần map</Tag>
                                             ) : null}
+                                            {f.preFilterRules && f.preFilterRules.length > 0 ? (
+                                                <Tag color="blue">
+                                                    Lọc {f.preFilterRules.length} ĐK
+                                                </Tag>
+                                            ) : null}
+                                            <Tooltip title="Lọc bớt dòng từ file HIS theo điều kiện cột">
+                                                <Button
+                                                    size="small"
+                                                    icon={<FilterOutlined />}
+                                                    disabled={f.needsManualMap}
+                                                    onClick={() => openPreFilterDialogForFile(f, false)}
+                                                >
+                                                    Lọc nạp
+                                                </Button>
+                                            </Tooltip>
                                             <Button
                                                 size="small"
                                                 icon={<SlidersOutlined />}
@@ -1750,7 +2131,7 @@ export default function DoiChieuKskWorkspace() {
                                         <Button
                                             size="small"
                                             icon={<SwapOutlined />}
-                                            disabled={!parsedPackage}
+                                            disabled={!effectivePackage}
                                             onClick={() => setIsMappingModalOpen(true)}
                                         >
                                             Ánh xạ mã
@@ -1787,6 +2168,35 @@ export default function DoiChieuKskWorkspace() {
                     </Card>
                 </Col>
             </Row>
+
+            {/* Column Filter & Batch Split Export */}
+            <ColumnFilterExportCard
+                enabled={columnFilterEnabled}
+                onToggleEnabled={handleToggleColumnFilter}
+                hisDataset={parsedDataset}
+                examineeDataset={parsedExaminees}
+                rules={columnConditionRules}
+                onChangeRules={setColumnConditionRules}
+                splitEnabled={batchSplitEnabled}
+                onToggleSplitEnabled={handleToggleBatchSplit}
+                hasUploadedPackage={Boolean(parsedPackage)}
+                useAutoPackageFromHis={useAutoPackageFromHis}
+                onToggleUseAutoPackageFromHis={setUseAutoPackageFromHis}
+                splitColumns={batchSplitColumns}
+                onChangeSplitColumns={setBatchSplitColumns}
+                splitMode={batchSplitMode}
+                onChangeSplitMode={setBatchSplitMode}
+                splitKeywordText={batchSplitKeywordText}
+                onChangeSplitKeywordText={setBatchSplitKeywordText}
+                includeUnmatchedGroup={includeUnmatchedGroup}
+                onChangeIncludeUnmatchedGroup={setIncludeUnmatchedGroup}
+                batchGroups={batchGroups}
+                filteredHisRowCount={effectiveDatasets.hisDataset?.rows.length || 0}
+                filteredExamineeCount={effectiveDatasets.examineeDataset?.rows.length || 0}
+                canExportBatch={Boolean(effectiveDatasets.hisDataset)}
+                exportingBatch={exportingBatch}
+                onExportBatchZip={handleExportBatchZip}
+            />
 
             {/* Size & LocalStorage Warnings */}
             {totalUploadedBytes >= TOTAL_UPLOAD_WARN_BYTES ||
@@ -2138,6 +2548,15 @@ export default function DoiChieuKskWorkspace() {
                                 >
                                     Xuất Excel Kết quả (.xlsx)
                                 </Button>
+                                {columnFilterEnabled && batchSplitEnabled && batchGroups.length > 0 ? (
+                                    <Button
+                                        icon={<DownloadOutlined />}
+                                        loading={exportingBatch}
+                                        onClick={handleExportBatchZip}
+                                    >
+                                        Xuất tách {batchGroups.length} file (.zip)
+                                    </Button>
+                                ) : null}
                             </Space>
                         </div>
                     </Card>
@@ -2489,13 +2908,13 @@ export default function DoiChieuKskWorkspace() {
                     showIcon
                     icon={<CheckCircleOutlined />}
                     title="Sẵn sàng đối chiếu Khám Sức Khỏe"
-                    description="Hãy tải lên File Gói Hợp đồng (1) và File Dữ liệu thô HIS (3). Có thể tải thêm File Danh sách Khám sức khỏe (2) để đối chiếu chéo toàn diện từng người."
+                    description="Hãy tải lên File Dữ liệu thô HIS (3) để tự tổng hợp Nhóm I/II/III và xuất Excel ngay, hoặc tải thêm File Gói Hợp đồng (1) và File Danh sách Khám sức khỏe (2) để đối chiếu chéo theo gói."
                 />
             )}
 
             {!reconcileResult && (packageFile || parsedPackage || rawFiles.length > 0 || examineeFile) ? (
                 <Card size="small" className="shadow-sm">
-                    <Empty description="Cần đủ cả Gói Hợp đồng (1) và File Dữ liệu thô HIS (3) đã map cột để chạy đối chiếu" />
+                    <Empty description="Cần nạp File Dữ liệu thô HIS (3) đã map cột để chạy đối chiếu (File Gói khám là tùy chọn)" />
                 </Card>
             ) : null}
 
@@ -2513,6 +2932,19 @@ export default function DoiChieuKskWorkspace() {
                     initialMapping={mappingDialog.mapping}
                     onApply={handleApplyColumnMapping}
                     onCancel={() => setMappingDialog(null)}
+                />
+            ) : null}
+
+            {preFilterDialog ? (
+                <HisPreFilterModal
+                    key={preFilterDialog.uid}
+                    open={true}
+                    fileName={preFilterDialog.fileName}
+                    snapshot={preFilterDialog.snapshot}
+                    initialRules={preFilterDialog.initialRules}
+                    onApply={handleApplyHisPreFilter}
+                    onLoadAll={handleLoadAllFromPreFilter}
+                    onCancel={handleCancelHisPreFilter}
                 />
             ) : null}
 
@@ -2535,7 +2967,7 @@ export default function DoiChieuKskWorkspace() {
 
             <CodeMappingModal
                 open={isMappingModalOpen}
-                packageRows={parsedPackage?.rows || []}
+                packageRows={effectivePackage?.rows || []}
                 outOfPackageRows={reconcileResult?.outOfPackageRows || []}
                 allHisRows={parsedDataset?.rows || []}
                 codeMappings={codeMappings}

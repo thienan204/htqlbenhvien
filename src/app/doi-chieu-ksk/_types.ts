@@ -110,6 +110,7 @@ export interface RawHisRow {
 export interface ParsedHisDataset {
     fileNames: string[];
     rows: RawHisRow[];
+    totalRawRowCount?: number;
     availableColumns: string[];
     availablePerformingDepts: string[];
 }
@@ -343,4 +344,34 @@ export interface ExportColumnOption {
     label: string;
     source: 'SYSTEM' | 'HIS' | 'EXAMINEE';
     enabled: boolean;
+}
+
+export type ColumnFilterSource = 'HIS' | 'EXAMINEE';
+
+export type ColumnFilterOperator = 'IN_LIST' | 'CONTAINS_ANY' | 'NOT_CONTAINS_ANY';
+
+export interface ColumnConditionRule {
+    id: string;
+    source: ColumnFilterSource;
+    columnName: string;
+    operator: ColumnFilterOperator;
+    selectedValues: string[];
+    keywordText: string;
+}
+
+export type BatchSplitMode = 'EXACT_VALUES' | 'KEYWORD_GROUPS';
+
+export interface BatchSplitColumnDef {
+    source: ColumnFilterSource;
+    columnName: string;
+}
+
+export interface BatchSplitGroupPreview {
+    groupKey: string;
+    groupLabel: string;
+    hisRowCount: number;
+    hisPatientCount: number;
+    examineeCount: number;
+    dataset: ParsedHisDataset;
+    examineeDataset: ParsedExamineeDataset | null;
 }

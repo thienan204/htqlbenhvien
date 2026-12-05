@@ -7,6 +7,7 @@ import { ClockCircleOutlined, CalendarOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance, StaffMatrixData } from '../AttendanceContext';
 import { DutyPlanModal } from '../_components/DutyPlanModal';
+import { useScrollToTargetDay } from '../_components/useScrollToTargetDay';
 
 export default function DutySheetPage() {
     const {
@@ -23,6 +24,11 @@ export default function DutySheetPage() {
     const [dutyPlanModalOpen, setDutyPlanModalOpen] = useState(false);
 
     const daysInfo = matrixData?.daysInfo || [];
+    const { containerRef: tableContainerRef } = useScrollToTargetDay({
+        targetDateStr: selectedDate.format('YYYY-MM-DD'),
+        ready: !loading && daysInfo.length > 0,
+        monthKey: `${matrixData?.ma_khoa || ''}_${matrixData?.monthYear || ''}`,
+    });
 
     const renderDutyTag = (duty: any) => {
         if (!duty || !duty.dutyCode) {
@@ -145,6 +151,7 @@ export default function DutySheetPage() {
             return {
                 title: (
                     <div
+                        data-attendance-day={d.dateStr}
                         onClick={(e) => {
                             e.stopPropagation();
                             setSelectedDate(dayjs(d.dateStr));
@@ -335,17 +342,19 @@ export default function DutySheetPage() {
                     )}
                 </div>
             </div>
-            <Table
-                columns={columns}
-                dataSource={filteredStaffData}
-                rowKey="staffId"
-                loading={loading}
-                pagination={false}
-                bordered
-                size="small"
-                className="attendance-matrix-table"
-                scroll={{ x: 1880 }}
-            />
+            <div ref={tableContainerRef}>
+                <Table
+                    columns={columns}
+                    dataSource={filteredStaffData}
+                    rowKey="staffId"
+                    loading={loading}
+                    pagination={false}
+                    bordered
+                    size="small"
+                    className="attendance-matrix-table"
+                    scroll={{ x: 1880 }}
+                />
+            </div>
 
             {/* Modal Lập Kế Hoạch Phân Trực Hàng Loạt */}
             <DutyPlanModal

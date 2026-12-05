@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type {
+    ColumnConditionRule,
     ContractPackageRow,
     ExamineeRecord,
     GenderType,
@@ -15,6 +16,38 @@ import type {
     RawHisRow,
     SourceColumnMapping,
 } from '../_types';
+
+export const EMPTY_CELL_SENTINEL = '__EMPTY__';
+
+export function parseKeywordList(keywordText: string): string[] {
+    return keywordText
+        .split(/[,;\r\n]+/)
+        .map((k) => normalizeUnicodeText(k))
+        .filter(Boolean);
+}
+
+export function matchesConditionRule(
+    rawValue: string,
+    rule: ColumnConditionRule
+): boolean {
+    const normVal = normalizeCompareKey(rawValue);
+
+    if (rule.operator === 'IN_LIST') {
+        if (rule.selectedValues.length === 0) return true;
+        return rule.selectedValues.some((sel) => {
+            if (sel === EMPTY_CELL_SENTINEL) return normVal === '';
+            return normVal === normalizeCompareKey(sel);
+        });
+    }
+
+    const keywords = parseKeywordList(rule.keywordText);
+    if (keywords.length === 0) return true;
+
+    const hasAnyMatch = keywords.some((kw) => normVal.includes(normalizeCompareKey(kw)));
+    if (rule.operator === 'CONTAINS_ANY') return hasAnyMatch;
+    if (rule.operator === 'NOT_CONTAINS_ANY') return !hasAnyMatch;
+    return true;
+}
 
 export const PACKAGE_MAPPING_FIELDS: MappingFieldDef[] = [
     { key: 'danhMuc', label: 'Tên dịch vụ (DANH MỤC)', required: true, hint: 'Tên kỹ thuật / dịch vụ trong gói' },
@@ -879,10 +912,52 @@ export interface RawHisFileWithConfig {
     headerRowNumber: number;
     dataStartRowNumber: number;
     mapping: SourceColumnMapping;
+    preFilterRules?: ColumnConditionRule[];
+}
+
+export interface HisPreFilterSnapshot {
+    headers: string[];
+    totalDataRows: number;
+    rowsTextMatrix: string[][];
 }
 
 /**
- * Pha 2C: Parse 1 hoặc nhiều file dữ liệu thô HIS theo mapping cột từng file.
+ * Đọc nhanh tiêu đề và ma trận chuỗi gọn nhẹ của 1 sheet HIS để xem trước và lọc trước khi nạp đầy đủ.
+ */
+export function buildHisPreFilterSnapshot(
+    buffer: ArrayBuffer,
+    sheetName: string,
+    headerRowNumber: number,
+    dataStartRowNumber: number
+): HisPreFilterSnapshot {
+    const workbook = XLSX.read(buffer, { type: 'array' });
+    const worksheet = workbook.Sheets[sheetName] || workbook.Sheets[workbook.SheetNames[0]];
+    if (!worksheet) {
+        return { headers: [], totalDataRows: 0, rowsTextMatrix: [] };
+    }
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: null });
+    const hIdx = Math.max(0, headerRowNumber - 1);
+    const dataStartIdx = Math.max(hIdx + 1, dataStartRowNumber - 1);
+    const headers = (matrix[hIdx] || []).map((c, idx) => cleanColumnHeader(c, idx));
+
+    const rowsTextMatrix: string[][] = [];
+    for (let r = dataStartIdx; r < matrix.length; r++) {
+        const rawRow = matrix[r] || [];
+        if (!rawRow.some((c) => c !== null && normalizeUnicodeText(c) !== '')) continue;
+        rowsTextMatrix.push(
+            headers.map((_, cIdx) => normalizeUnicodeText(rawRow[cIdx]))
+        );
+    }
+
+    return {
+        headers,
+        totalDataRows: rowsTextMatrix.length,
+        rowsTextMatrix,
+    };
+}
+
+/**
+ * Pha 2C: Parse 1 hoặc nhiều file dữ liệu thô HIS theo mapping cột từng file (hỗ trợ lọc sớm preFilterRules).
  */
 export function parseRawHisWorkbooksWithMapping(
     files: RawHisFileWithConfig[]
@@ -891,6 +966,8 @@ export function parseRawHisWorkbooksWithMapping(
     const availableColumnSet = new Set<string>();
     const availableDeptSet = new Set<string>();
     const fileNames: string[] = [];
+    let totalRawRowCount = 0;
+    let hasAnyPreFilter = false;
 
     for (const file of files) {
         fileNames.push(file.name);
@@ -904,6 +981,21 @@ export function parseRawHisWorkbooksWithMapping(
 
         const headers = (matrix[hIdx] || []).map((c, idx) => cleanColumnHeader(c, idx));
         headers.forEach((h) => availableColumnSet.add(h));
+
+        const resolvedPreFilters = (file.preFilterRules || [])
+            .filter((rule) => Boolean(rule.columnName))
+            .map((rule) => {
+                const targetNorm = normalizeCompareKey(rule.columnName);
+                const colIdx = headers.findIndex(
+                    (h) => normalizeCompareKey(h) === targetNorm
+                );
+                return { rule, colIdx };
+            })
+            .filter((item) => item.colIdx !== -1);
+
+        if (resolvedPreFilters.length > 0) {
+            hasAnyPreFilter = true;
+        }
 
         const m = file.mapping;
         const maBnCol = m.maBenhNhan ?? -1;
@@ -931,6 +1023,15 @@ export function parseRawHisWorkbooksWithMapping(
         for (let r = dataStartIdx; r < matrix.length; r++) {
             const rawRow = matrix[r] || [];
             if (!rawRow.some((c) => c !== null && normalizeUnicodeText(c) !== '')) continue;
+
+            totalRawRowCount += 1;
+
+            if (resolvedPreFilters.length > 0) {
+                const passAll = resolvedPreFilters.every(({ rule, colIdx }) =>
+                    matchesConditionRule(normalizeUnicodeText(rawRow[colIdx]), rule)
+                );
+                if (!passAll) continue;
+            }
 
             const maBenhNhan = normalizeUnicodeText(maBnCol !== -1 ? rawRow[maBnCol] : '');
             const maBenhAn = normalizeUnicodeText(maBaCol !== -1 ? rawRow[maBaCol] : '');
@@ -996,13 +1097,14 @@ export function parseRawHisWorkbooksWithMapping(
         }
     }
 
-    if (allRows.length === 0) {
+    if (allRows.length === 0 && !hasAnyPreFilter) {
         throw new Error('Không đọc được dòng dữ liệu thực hiện nào từ file HIS với mapping hiện tại.');
     }
 
     return {
         fileNames,
         rows: allRows,
+        totalRawRowCount,
         availableColumns: Array.from(availableColumnSet),
         availablePerformingDepts: Array.from(availableDeptSet).sort(),
     };

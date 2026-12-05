@@ -8,6 +8,18 @@ import type {
     ServiceSummaryRow,
 } from '../_types';
 import { numberToVietnameseCurrencyText } from './numberToVietnameseText';
+import { createZipBlob, type ZipEntryInput } from './zipBuilder';
+
+export interface ExcelSheetExportOptions {
+    includeServiceSheet: boolean;
+    includePatientSheet: boolean;
+    includeAlertSheet: boolean;
+    includeMatrixSheet: boolean;
+    includeUnitHisSheet?: boolean;
+    includeOutsideUnitSheet?: boolean;
+    multiRowMode?: ExportMultiRowMode;
+    fileName?: string;
+}
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
     top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -160,20 +172,21 @@ function colNumberToLetter(colNum: number): string {
  * - Sheet 4: Bảng rà soát tổng hợp (Ma trận BN × Dịch vụ, có cột Phát sinh ngoài gói)
  * - Sheet 5 (ngay cạnh Rà soát tổng hợp): Dữ liệu HIS gốc đã lọc theo DS đơn vị
  */
-export async function exportReconcileToExcel(
+export function sanitizeExcelFileSlug(text: string): string {
+    return text
+        .trim()
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/\s+/g, '_');
+}
+
+/**
+ * Tạo nội dung binary (.xlsx) cho 1 kết quả đối chiếu KSK.
+ */
+export async function buildReconcileWorkbookBuffer(
     result: ReconcileResult,
     exportColumns: ExportColumnOption[],
-    options: {
-        includeServiceSheet: boolean;
-        includePatientSheet: boolean;
-        includeAlertSheet: boolean;
-        includeMatrixSheet: boolean;
-        includeUnitHisSheet?: boolean;
-        includeOutsideUnitSheet?: boolean;
-        multiRowMode?: ExportMultiRowMode;
-        fileName?: string;
-    }
-): Promise<void> {
+    options: ExcelSheetExportOptions
+): Promise<Uint8Array> {
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'Hệ thống Đối chiếu KSK';
     workbook.created = new Date();
@@ -201,7 +214,9 @@ export async function exportReconcileToExcel(
         // Row 1: Tên đơn vị (trái) & Phụ lục 1 (phải)
         ws.mergeCells('B1:D1');
         const orgCell = ws.getCell('B1');
-        orgCell.value = `Tên đơn vị: ${unitLabel}`;
+        const cleanUnitLabel =
+            unitLabel.replace(/^\s*tên\s*đơn\s*vị\s*:\s*/i, '').trim() || unitLabel;
+        orgCell.value = `Tên đơn vị: ${cleanUnitLabel}`;
         orgCell.font = { name: 'Times New Roman', size: 11, bold: true };
         orgCell.alignment = { horizontal: 'left', vertical: 'middle' };
 
@@ -995,15 +1010,66 @@ export async function exportReconcileToExcel(
         ws.views = [{ state: 'frozen', ySplit: 1 }];
     }
 
-    const buffer = await workbook.xlsx.writeBuffer();
-    const blob = new Blob([buffer], {
+    const rawBuffer = await workbook.xlsx.writeBuffer();
+    return new Uint8Array(rawBuffer);
+}
+
+/**
+ * Xuất file Excel kết quả đối chiếu gồm:
+ * - Sheet 1: Phụ lục 1 — Danh mục dịch vụ quyết toán (đúng 9 cột A..I theo mẫu ảnh, merge dọc mục I)
+ * - Sheet 2: Chi tiết từng Bệnh nhân (chia nhiều hàng)
+ * - Sheet 3: Cảnh báo & phát sinh ngoài gói
+ * - Sheet 4: Bảng rà soát tổng hợp (Ma trận BN × Dịch vụ, có cột Phát sinh ngoài gói)
+ * - Sheet 5 (ngay cạnh Rà soát tổng hợp): Dữ liệu HIS gốc đã lọc theo DS đơn vị
+ */
+export async function exportReconcileToExcel(
+    result: ReconcileResult,
+    exportColumns: ExportColumnOption[],
+    options: ExcelSheetExportOptions
+): Promise<void> {
+    const bytes = await buildReconcileWorkbookBuffer(result, exportColumns, options);
+    const copy = new Uint8Array(bytes.length);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     const safeOrgSlug = result.organizationName
-        ? `_${result.organizationName.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_')}`
+        ? `_${sanitizeExcelFileSlug(result.organizationName)}`
         : '';
     const outName =
         options.fileName ||
         `Doi_chieu_KSK${safeOrgSlug}_${new Date().toISOString().slice(0, 10)}.xlsx`;
     saveAs(blob, outName);
+}
+
+/**
+ * Xuất hàng loạt nhiều file Excel độc lập (mỗi nhóm = 1 file .xlsx) đóng gói thành 1 file .zip.
+ */
+export async function exportBatchReconcileToZip(
+    items: { groupLabel: string; result: ReconcileResult }[],
+    exportColumns: ExportColumnOption[],
+    options: ExcelSheetExportOptions,
+    zipFileName?: string
+): Promise<number> {
+    const usedNames = new Set<string>();
+    const entries: ZipEntryInput[] = [];
+    const dateSlug = new Date().toISOString().slice(0, 10);
+
+    for (const item of items) {
+        const bytes = await buildReconcileWorkbookBuffer(item.result, exportColumns, options);
+        const rawSlug = sanitizeExcelFileSlug(item.groupLabel) || 'Nhom';
+        let fileName = `Doi_chieu_KSK_${rawSlug}_${dateSlug}.xlsx`;
+        let suffix = 2;
+        while (usedNames.has(fileName.toLowerCase())) {
+            fileName = `Doi_chieu_KSK_${rawSlug}_${suffix}_${dateSlug}.xlsx`;
+            suffix += 1;
+        }
+        usedNames.add(fileName.toLowerCase());
+        entries.push({ name: fileName, data: bytes });
+    }
+
+    const zipBlob = createZipBlob(entries);
+    const outZipName = zipFileName || `Doi_chieu_KSK_Theo_Nhom_${dateSlug}.zip`;
+    saveAs(zipBlob, outZipName);
+    return entries.length;
 }

@@ -286,7 +286,7 @@ export function AttendanceDriveSyncModal({
             onCancel={onClose}
             width={680}
             footer={null}
-            destroyOnClose
+            destroyOnHidden
         >
             <div className="space-y-4 pt-2">
                 {/* 1. KHU VỰC THƯ MỤC MÁY TÍNH ĐÃ NHỚ */}

@@ -1288,3 +1288,163 @@ export function runKskReconciliation(
         unitHisRowStatuses,
     };
 }
+
+const MALE_ONLY_SERVICE_KEYWORDS = ['tiền liệt tuyến', 'tuyến tiền liệt', 'psa'];
+const FEMALE_ONLY_SERVICE_KEYWORDS = [
+    'tử cung',
+    'phần phụ',
+    'âm đạo',
+    'cổ tử cung',
+    'papanicolaou',
+    'pap smear',
+    'ca 125',
+    'ca 15-3',
+    'hpv',
+    'phụ khoa',
+];
+
+function detectGenderApplicabilityFromHis(
+    serviceName: string
+): { appliesNam: boolean; appliesNu: boolean } {
+    const norm = normalizeCompareKey(serviceName);
+    if (FEMALE_ONLY_SERVICE_KEYWORDS.some((kw) => norm.includes(kw))) {
+        return { appliesNam: false, appliesNu: true };
+    }
+    if (MALE_ONLY_SERVICE_KEYWORDS.some((kw) => norm.includes(kw))) {
+        return { appliesNam: true, appliesNu: false };
+    }
+    return { appliesNam: true, appliesNu: true };
+}
+
+/**
+ * Tự động tạo Gói KSK ảo từ dữ liệu HIS (giữ nguyên Phần I Khám lâm sàng 160.000đ + gom toàn bộ dịch vụ HIS vào Phần II và III).
+ */
+export function buildPackageFromHisDataset(
+    dataset: ParsedHisDataset,
+    deptConfig: DepartmentGroupConfig,
+    clinicalFee = 160000
+): ParsedContractPackage {
+    const clinicalRows: ContractPackageRow[] = DEFAULT_CLINICAL_ITEMS.map((item, idx) => ({
+        id: `auto-clin-${idx + 1}`,
+        rowIndex: idx + 1,
+        kind: idx === 0 ? 'CLINICAL_BASE' : 'CLINICAL_SUB',
+        stt: String(idx + 1),
+        danhMuc: item.danhMuc,
+        yNghia: item.yNghia,
+        appliesNam: true,
+        appliesNu: true,
+        donGiaNam: idx === 0 ? clinicalFee : null,
+        donGiaNu: idx === 0 ? clinicalFee : null,
+        donGiaChung: idx === 0 ? clinicalFee : null,
+        soLuongDuKien: null,
+        maDichVu: '',
+        originalCategory: 'CLINICAL',
+    }));
+
+    const svcMap = new Map<
+        string,
+        {
+            maDichVu: string;
+            tenDichVu: string;
+            deptFreq: Map<string, number>;
+            priceFreq: Map<number, number>;
+            firstOrder: number;
+        }
+    >();
+
+    dataset.rows.forEach((r, idx) => {
+        const codeKey = normalizeCompareKey(r.maDichVu);
+        const nameKey = normalizeCompareKey(r.tenDichVu);
+        const groupKey = codeKey || (nameKey ? `NAME:${nameKey}` : '');
+        if (!groupKey) return;
+
+        let entry = svcMap.get(groupKey);
+        if (!entry) {
+            entry = {
+                maDichVu: r.maDichVu,
+                tenDichVu: r.tenDichVu || r.maDichVu,
+                deptFreq: new Map<string, number>(),
+                priceFreq: new Map<number, number>(),
+                firstOrder: idx,
+            };
+            svcMap.set(groupKey, entry);
+        } else if (!entry.tenDichVu && r.tenDichVu) {
+            entry.tenDichVu = r.tenDichVu;
+        }
+
+        if (r.khoaPhongThucHien) {
+            entry.deptFreq.set(
+                r.khoaPhongThucHien,
+                (entry.deptFreq.get(r.khoaPhongThucHien) || 0) + 1
+            );
+        }
+        if (r.giaVienPhi > 0) {
+            entry.priceFreq.set(r.giaVienPhi, (entry.priceFreq.get(r.giaVienPhi) || 0) + 1);
+        }
+    });
+
+    const cdhaServices: ContractPackageRow[] = [];
+    const xnServices: ContractPackageRow[] = [];
+
+    for (const entry of svcMap.values()) {
+        let primaryDept = '';
+        let maxDeptCnt = 0;
+        for (const [dept, cnt] of entry.deptFreq.entries()) {
+            if (cnt > maxDeptCnt) {
+                maxDeptCnt = cnt;
+                primaryDept = dept;
+            }
+        }
+
+        let bestPrice = 0;
+        let maxPriceCnt = 0;
+        for (const [price, cnt] of entry.priceFreq.entries()) {
+            if (cnt > maxPriceCnt || (cnt === maxPriceCnt && price > bestPrice)) {
+                maxPriceCnt = cnt;
+                bestPrice = price;
+            }
+        }
+
+        const cat = classifyDepartmentCategory(
+            primaryDept,
+            entry.tenDichVu,
+            undefined,
+            deptConfig
+        );
+        const { appliesNam, appliesNu } = detectGenderApplicabilityFromHis(entry.tenDichVu);
+
+        const row: ContractPackageRow = {
+            id: `auto-svc-${entry.firstOrder}-${entry.maDichVu || entry.tenDichVu}`,
+            rowIndex: 100 + entry.firstOrder,
+            kind: 'SERVICE',
+            stt: '',
+            danhMuc: entry.tenDichVu,
+            yNghia: '',
+            appliesNam,
+            appliesNu,
+            donGiaNam: null,
+            donGiaNu: null,
+            donGiaChung: bestPrice,
+            soLuongDuKien: null,
+            maDichVu: entry.maDichVu,
+            originalCategory: cat,
+        };
+
+        if (cat === 'CDHA_TDCN') cdhaServices.push(row);
+        else xnServices.push(row);
+    }
+
+    const numberedServices = [...cdhaServices, ...xnServices].map((row, idx) => ({
+        ...row,
+        stt: String(DEFAULT_CLINICAL_ITEMS.length + idx + 1),
+    }));
+
+    return {
+        fileName: dataset.fileNames[0] || 'Tong_hop_tu_HIS',
+        sheetNames: ['HIS'],
+        selectedSheet: 'HIS',
+        packageTitle: 'Tổng hợp dịch vụ thực tế từ HIS',
+        formatDetected: 'SIX_COL_QUOTE',
+        rows: [...clinicalRows, ...numberedServices],
+    };
+}

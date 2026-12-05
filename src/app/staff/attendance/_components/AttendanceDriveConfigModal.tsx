@@ -241,7 +241,7 @@ export function AttendanceDriveConfigModal({
                     <Alert
                         type="info"
                         showIcon
-                        message="Phương thức đơn giản, độc lập và an toàn nhất cho từng khoa/phòng"
+                        title="Phương thức đơn giản, độc lập và an toàn nhất cho từng khoa/phòng"
                         description="Không cần tài khoản Google Cloud phức tạp. Bạn chỉ cần tạo 1 Apps Script ngắn trên Google Drive của mình, dán mã mẫu và lấy Webhook URL dán vào đây."
                     />
 
@@ -339,7 +339,7 @@ export function AttendanceDriveConfigModal({
                     <Alert
                         type="info"
                         showIcon
-                        message="Liên kết trực tiếp tài khoản Google Drive cá nhân"
+                        title="Liên kết trực tiếp tài khoản Google Drive cá nhân"
                         description="Dành cho tài khoản muốn ủy quyền lưu trữ trực tiếp vào Google Drive mà không cần tự tạo Apps Script."
                     />
 
@@ -373,7 +373,7 @@ export function AttendanceDriveConfigModal({
                     <Alert
                         type="info"
                         showIcon
-                        message="Lưu trữ tự động về kho dữ liệu Google Drive chung của Bệnh viện"
+                        title="Lưu trữ tự động về kho dữ liệu Google Drive chung của Bệnh viện"
                         description="Hệ thống sẽ tự động lưu 5 file Excel vào thư mục của khoa này trên Google Drive bệnh viện và tự động gửi thông báo/chia sẻ quyền xem cho email của Trưởng khoa."
                     />
 

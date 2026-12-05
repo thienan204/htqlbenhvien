@@ -24,11 +24,14 @@ Module độc lập dùng để đối chiếu tự động dữ liệu Khám s�
    - **Sheet 3 (`Canh_Bao_Phat_Sinh`)**: Liệt kê các dịch vụ ngoài gói, dòng chưa thực hiện, sai giới tính, chênh lệch DS Khám.
    - **Sheet 4 (`Ra_Soat_Tong_Hop`)**: Bảng ma trận `Bệnh nhân × Dịch vụ` (hiển thị tiền dịch vụ đã làm, **`x` tô vàng** nếu thiếu/chưa thực hiện, **`x` nền trắng** nếu không áp dụng cho giới tính đó), cột `TỔNG CỘNG` (`=SUM(...)`), cột `PHÁT SINH NGOÀI GÓI` & `TIỀN NGOÀI GÓI`, AutoFilter và đóng băng tiêu đề.
    - **Sheet 5 (`HIS_Trong_Don_Vi`)**: Nằm ngay bên cạnh `Ra_Soat_Tong_Hop`, giữ nguyên toàn bộ các cột và dữ liệu thô từ file HIS gốc nhưng chỉ lọc lấy các dòng thuộc danh sách bệnh nhân trong đơn vị, kèm cột **`ĐỐI CHIẾU VỚI RÀ SOÁT / QUYẾT TOÁN`** và tô màu nổi bật các dòng **Chưa thực hiện** (vàng), **Ngoài gói** (hồng nhạt), **Sai giới tính / Lệch giá** (cam nhạt) giúp lọc và đối chiếu nhanh (kèm Tab xem trước `4. Dữ liệu HIS đơn vị` trên giao diện).
+   - **Lọc dữ liệu ngay khi upload File HIS (`HisPreFilterModal`)**: Có tùy chọn checkbox **`Lọc điều kiện ngay khi upload file HIS (giảm nặng RAM)`** ngay tại Khối 3; khi bật, hộp thoại lọc theo 1 hoặc nhiều cột (VD `Địa chỉ` chứa `Đồng Đăng`) sẽ mở ngay lúc tải file để chỉ nạp đúng các dòng thỏa điều kiện (hoặc bấm nút **`Lọc nạp`** trên file bất kỳ lúc nào), giúp giảm bộ nhớ và tránh cảnh báo quá tải với file > 30.000 dòng.
+   - **Lọc đa điều kiện & Tách xuất nhiều file Excel theo cột (`ColumnFilterExportCard`)**: Cho phép thêm 1 hoặc nhiều điều kiện lọc theo bất kỳ cột nào của File HIS hoặc DS Khám (chọn giá trị từ danh sách, chứa từ khóa, không chứa từ khóa — kết hợp `VÀ`), và tùy chọn tự động tách mỗi giá trị giống nhau (hoặc gom theo danh sách từ khóa như `Xã Đồng Đăng, Xã Gia Cát`) thành từng file `.xlsx` độc lập đóng gói chung thành 1 file `.zip`.
+   - **Tự tổng hợp dịch vụ từ HIS không cần File Gói khám (`buildPackageFromHisDataset`)**: Khi không tải lên File Gói khám (hoặc bật tùy chọn *Không dựa vào File Gói*), hệ thống giữ nguyên **Phần I (`Khám lâm sàng tổng quát`, 160.000đ × số người)** theo mẫu Phụ lục 1 và tự động lấy toàn bộ dịch vụ phát sinh trong dữ liệu HIS tương ứng phân vào **Phần II (`CĐHA - TDCN`)** và **Phần III (`Xét nghiệm`)** (kể cả khi xuất tách nhiều file `.zip`), giữ nguyên toàn bộ cấu trúc 5 Sheet Excel đầu ra.
 
 ---
 
 ## 3. Kiến trúc Code (Cô lập hoàn toàn)
 Toàn bộ mã nguồn nằm riêng trong `src/app/doi-chieu-ksk/`:
 - `page.tsx`, `_types.ts`
-- `_utils/`: `excelParser.ts`, `reconcileEngine.ts`, `excelExporter.ts`, `numberToVietnameseText.ts`
-- `_components/`: `DoiChieuKskWorkspace.tsx`, `ColumnMappingModal.tsx`, `GroupRuleConfigModal.tsx`, `ColumnSelectorModal.tsx`, `CodeMappingModal.tsx`, `PatientDetailModal.tsx`, `PatientQuickFixModal.tsx`
+- `_utils/`: `excelParser.ts`, `reconcileEngine.ts`, `excelExporter.ts`, `columnFilter.ts`, `zipBuilder.ts`, `numberToVietnameseText.ts`
+- `_components/`: `DoiChieuKskWorkspace.tsx`, `ColumnMappingModal.tsx`, `HisPreFilterModal.tsx`, `GroupRuleConfigModal.tsx`, `ColumnSelectorModal.tsx`, `ColumnFilterExportCard.tsx`, `CodeMappingModal.tsx`, `PatientDetailModal.tsx`, `PatientQuickFixModal.tsx`

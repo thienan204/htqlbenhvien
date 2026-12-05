@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import dayjs from 'dayjs';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Card, Tabs, Select, DatePicker, Input, Button, Tag, Dropdown, Tooltip, Alert, Popconfirm, message, Modal, Radio, type MenuProps } from 'antd';
@@ -28,6 +29,7 @@ import { NoteEditModal } from './_components/NoteEditModal';
 import { HospitalAttendanceConfigModal } from './_components/HospitalAttendanceConfigModal';
 import { AttendanceDriveConfigModal } from './_components/AttendanceDriveConfigModal';
 import { AttendanceDriveSyncModal } from './_components/AttendanceDriveSyncModal';
+import { ATTENDANCE_SCROLL_TO_DAY_EVENT } from './_components/useScrollToTargetDay';
 import { useAuth } from '@/contexts/AuthContext';
 
 const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -387,6 +389,24 @@ const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ childr
                             className="w-36 font-semibold border-blue-400 text-blue-700 shadow-sm"
                             placeholder="Chọn ngày chấm công"
                         />
+
+                        <Button
+                            onClick={() => {
+                                const today = dayjs();
+                                setSelectedDate(today);
+                                if (typeof window !== 'undefined') {
+                                    window.dispatchEvent(
+                                        new CustomEvent(ATTENDANCE_SCROLL_TO_DAY_EVENT, {
+                                            detail: { dateStr: today.format('YYYY-MM-DD') },
+                                        })
+                                    );
+                                }
+                            }}
+                            className="font-semibold text-blue-600 border-blue-200 hover:bg-blue-50"
+                            title="Nhảy về và cuộn tới cột ngày hôm nay"
+                        >
+                            Hôm nay
+                        </Button>
 
                         {/* Bộ lọc Tìm kiếm theo Tên viết tắt (VD: "Nguyễn Thiện An" -> "nta") */}
                         <Input
