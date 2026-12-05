@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Card, Segmented, message, Modal, DatePicker, Button, Tooltip, Select, Dropdown } from 'antd';
+import { Card, Segmented, message, Modal, DatePicker, Button, Tooltip, Select, Dropdown, Checkbox } from 'antd';
 import { CalendarOutlined, AppstoreOutlined, TableOutlined, LayoutOutlined, DesktopOutlined, DownOutlined, MessageOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import { useRouter } from 'next/navigation';
@@ -70,6 +70,13 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
     const router = useRouter();
     const { user, hasPermission } = useAuth();
     const isAdmin = user?.role === 'ADMIN' || user?.role === targetDepartment;
+    const isManager = Boolean(
+        user?.isManager ||
+        user?.role === 'ADMIN' ||
+        (user as any)?.isLeader ||
+        (user as any)?.isDeptLeader ||
+        (user as any)?.isITLeader
+    );
 
     const [isActionModalVisible, setIsActionModalVisible] = useState(false);
     const [isEditModalVisible, setIsEditModalVisible] = useState(false);
@@ -84,6 +91,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
     const [togglingAvailability, setTogglingAvailability] = useState(false);
     const [viewMode, setViewMode] = useState<'AUTO' | 'CARD' | 'TABLE'>('AUTO');
     const [onlyUnread, setOnlyUnread] = useState(false);
+    const [onlyUnfinished, setOnlyUnfinished] = useState(false);
     const [selectedStaffFilter, setSelectedStaffFilter] = useState<string | null>(null);
     const [staffStripRefreshKey, setStaffStripRefreshKey] = useState(0);
 
@@ -193,14 +201,21 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
     const baseTickets = useMemo(() => {
         let result = tickets;
         if (isAdmin) {
-            if (filterMode === 'MINE') result = result.filter(t => t.assigneeId === user?.id || t.transferToId === user?.id);
-            if (filterMode === 'UNASSIGNED') result = result.filter(t => !t.assigneeId);
+            if (onlyUnfinished && !isManager) {
+                result = result.filter(t => t.assigneeId === user?.id || t.transferToId === user?.id);
+            } else {
+                if (filterMode === 'MINE') result = result.filter(t => t.assigneeId === user?.id || t.transferToId === user?.id);
+                if (filterMode === 'UNASSIGNED') result = result.filter(t => !t.assigneeId);
+            }
         } else if (user?.ma_khoa) {
             result = result.filter(t => t.ma_khoa === user.ma_khoa);
         }
 
-        // Lọc theo khoảng ngày giờ (mặc định hôm nay theo giờ hành chính, hoặc khoảng được chọn)
-        if (dateRange && (dateRange[0] || dateRange[1])) {
+        if (onlyUnfinished) {
+            // Khi bật "Chưa hoàn thành": Bỏ qua bộ lọc ngày hiện tại để hiển thị toàn bộ việc chưa xong từ trước đến nay
+            result = result.filter(t => !['RESOLVED', 'CLOSED'].includes(t.status));
+        } else if (dateRange && (dateRange[0] || dateRange[1])) {
+            // Lọc theo khoảng ngày giờ (mặc định hôm nay theo giờ hành chính, hoặc khoảng được chọn)
             const start = dateRange[0] ? dateRange[0].startOf('minute') : null;
             const end = dateRange[1] ? dateRange[1].endOf('minute') : null;
             result = result.filter(t => {
@@ -215,12 +230,12 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
             });
         }
 
-        if (selectedStaffFilter) {
+        if (selectedStaffFilter && (!onlyUnfinished || isManager)) {
             result = result.filter(t => t.assigneeId === selectedStaffFilter || t.transferToId === selectedStaffFilter);
         }
 
         return result;
-    }, [tickets, filterMode, isAdmin, user, dateRange, selectedStaffFilter]);
+    }, [tickets, filterMode, isAdmin, isManager, user, dateRange, selectedStaffFilter, onlyUnfinished]);
 
     const statusCounts = useMemo(() => {
         return {
@@ -241,8 +256,10 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
             allTickets = allTickets.filter(t => t.ma_khoa === user.ma_khoa);
         }
 
-        // Lọc theo khoảng ngày giờ
-        if (dateRange && (dateRange[0] || dateRange[1])) {
+        if (onlyUnfinished) {
+            allTickets = allTickets.filter(t => !['RESOLVED', 'CLOSED'].includes(t.status));
+        } else if (dateRange && (dateRange[0] || dateRange[1])) {
+            // Lọc theo khoảng ngày giờ
             const start = dateRange[0] ? dateRange[0].startOf('minute') : null;
             const end = dateRange[1] ? dateRange[1].endOf('minute') : null;
             allTickets = allTickets.filter(t => {
@@ -264,7 +281,27 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
             MINE: mineCount,
             UNASSIGNED: unassignedCount
         };
-    }, [tickets, isAdmin, user, dateRange]);
+    }, [tickets, isAdmin, user, dateRange, onlyUnfinished]);
+
+    const unfinishedTooltipText = useMemo(() => {
+        let list = tickets.filter(t => !['RESOLVED', 'CLOSED'].includes(t.status));
+        if (isAdmin) {
+            if (!isManager) {
+                list = list.filter(t => t.assigneeId === user?.id || t.transferToId === user?.id);
+                return `Chưa hoàn thành: Hiển thị tất cả việc chưa xong của bạn (${list.length} việc, bỏ qua lọc ngày)`;
+            }
+            if (selectedStaffFilter) {
+                const staffTickets = list.filter(t => t.assigneeId === selectedStaffFilter || t.transferToId === selectedStaffFilter);
+                const staffObj = itUsers.find((u: any) => u.id === selectedStaffFilter);
+                return `Chưa hoàn thành: Đang xem của ${staffObj?.name || 'nhân viên'} (${staffTickets.length} việc). Bấm lại thẻ NV bên trên để xem hết`;
+            }
+            return `Chưa hoàn thành: Hiển thị tất cả việc chưa xong của cả phòng (${list.length} việc, bỏ qua lọc ngày). Chọn thẻ nhân viên bên trên để xem từng người`;
+        }
+        if (user?.ma_khoa) {
+            list = list.filter(t => t.ma_khoa === user.ma_khoa);
+        }
+        return `Chưa hoàn thành: Hiển thị tất cả yêu cầu chưa xong của khoa (${list.length} việc, bỏ qua lọc ngày)`;
+    }, [tickets, isAdmin, isManager, user, selectedStaffFilter, itUsers]);
 
     const unreadTicketsCount = useMemo(() => {
         return baseTickets.filter(t => (t.unreadMessageCount || 0) > 0).length;
@@ -523,7 +560,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 onSelectStaff={(staffId) => setSelectedStaffFilter(staffId)}
                 user={user}
                 allowedRoles={['ADMIN', targetDepartment]}
-                dateRange={dateRange}
+                dateRange={onlyUnfinished ? null : dateRange}
                 shiftHours={shiftHours}
                 warningConfig={warningConfig}
                 onToggleMyAvailability={!isAvailable ? () => handleToggleAvailability(true) : undefined}
@@ -572,6 +609,9 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             onChange={(val: any) => {
                                 setFilterMode(val);
                                 setStatusFilter('ALL');
+                                if (val === 'ALL' && !isManager && onlyUnfinished) {
+                                    setOnlyUnfinished(false);
+                                }
                             }}
                         />
                     </div>
@@ -699,12 +739,38 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             {unreadTicketsCount}
                         </span>
                     </Button>
+
+                    {/* Ô check gọn: Chưa hoàn thành (giải thích trong Tooltip để giữ gọn 1 dòng không bể layout) */}
+                    <Tooltip title={unfinishedTooltipText} placement="top">
+                        <label
+                            className={`h-[38px] w-[38px] rounded-xl border flex items-center justify-center transition-all shadow-sm shrink-0 cursor-pointer select-none ${
+                                onlyUnfinished
+                                    ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-200'
+                                    : 'bg-white hover:bg-slate-50 border-slate-200'
+                            }`}
+                        >
+                            <Checkbox
+                                checked={onlyUnfinished}
+                                onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setOnlyUnfinished(checked);
+                                    if (checked) {
+                                        if (statusFilter === 'RESOLVED') setStatusFilter('ALL');
+                                        if (isAdmin && !isManager) {
+                                            setFilterMode('MINE');
+                                            setSelectedStaffFilter(null);
+                                        }
+                                    }
+                                }}
+                            />
+                        </label>
+                    </Tooltip>
                 </div>
 
                 {/* 3. Bộ lọc khoảng ngày + Nút bấm chọn chế độ hiển thị: Tối ưu 2 tầng trên Mobile, 1 hàng trên Desktop */}
                 <div className="w-full sm:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2">
                     {/* Hộp chứa RangePicker + Các nút preset */}
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1 sm:gap-1.5 bg-white p-1 sm:p-1.5 rounded-xl border border-slate-100 shadow-sm w-full sm:w-auto">
+                    <div className={`flex flex-col sm:flex-row items-stretch sm:items-center gap-1 sm:gap-1.5 bg-white p-1 sm:p-1.5 rounded-xl border border-slate-100 shadow-sm w-full sm:w-auto transition-opacity ${onlyUnfinished ? 'opacity-65' : ''}`}>
                         {/* Hàng 1 (Mobile) / Khối RangePicker: Co giãn full width trên mobile, 330px trên desktop */}
                         <div className="flex items-center gap-1 w-full sm:w-auto">
                             <Tooltip title="Chọn khoảng ngày giờ để lọc yêu cầu (Bấm 'x' hoặc nút 'Tất cả' để xem toàn bộ lịch sử)">
@@ -713,6 +779,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                     onChange={(dates) => {
                                         hasUserCustomizedDateRef.current = true;
                                         setDateRange(dates as [Dayjs | null, Dayjs | null] | null);
+                                        if (onlyUnfinished) setOnlyUnfinished(false);
                                     }}
                                     showTime={{ format: 'HH:mm' }}
                                     format="DD/MM/YYYY HH:mm"
@@ -781,12 +848,13 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             <Tooltip title="Lọc theo giờ hành chính ngày hôm nay (07:00 - 17:00)">
                                 <Button
                                     size="small"
-                                    type={isOfficeHoursSelected ? 'primary' : 'default'}
+                                    type={!onlyUnfinished && isOfficeHoursSelected ? 'primary' : 'default'}
                                     onClick={() => {
                                         hasUserCustomizedDateRef.current = false;
                                         setDateRange(getOfficeHoursRange(shiftHours));
+                                        if (onlyUnfinished) setOnlyUnfinished(false);
                                     }}
-                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${isOfficeHoursSelected ? 'bg-blue-600 font-semibold text-white' : 'text-slate-600 hover:text-blue-600'}`}
+                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${!onlyUnfinished && isOfficeHoursSelected ? 'bg-blue-600 font-semibold text-white' : 'text-slate-600 hover:text-blue-600'}`}
                                 >
                                     Ngày hiện tại
                                 </Button>
@@ -794,12 +862,13 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             <Tooltip title="Lọc theo ca trực 24h bệnh viện (0h-7h: từ 7h hôm qua đến 7h hôm nay; từ 7h trở đi: từ 7h hôm nay đến 7h sáng mai)">
                                 <Button
                                     size="small"
-                                    type={isDutyShiftSelected ? 'primary' : 'default'}
+                                    type={!onlyUnfinished && isDutyShiftSelected ? 'primary' : 'default'}
                                     onClick={() => {
                                         hasUserCustomizedDateRef.current = true;
                                         setDateRange(getHospitalDutyRange(shiftHours));
+                                        if (onlyUnfinished) setOnlyUnfinished(false);
                                     }}
-                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${isDutyShiftSelected ? 'bg-indigo-600 font-semibold text-white' : 'text-slate-600 hover:text-indigo-600'}`}
+                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${!onlyUnfinished && isDutyShiftSelected ? 'bg-indigo-600 font-semibold text-white' : 'text-slate-600 hover:text-indigo-600'}`}
                                 >
                                     Ca trực 24h
                                 </Button>
@@ -807,12 +876,13 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             <Tooltip title="Xem toàn bộ danh sách yêu cầu (không lọc thời gian)">
                                 <Button
                                     size="small"
-                                    type={!dateRange || (!dateRange[0] && !dateRange[1]) ? 'primary' : 'default'}
+                                    type={!onlyUnfinished && (!dateRange || (!dateRange[0] && !dateRange[1])) ? 'primary' : 'default'}
                                     onClick={() => {
                                         hasUserCustomizedDateRef.current = true;
                                         setDateRange(null);
+                                        if (onlyUnfinished) setOnlyUnfinished(false);
                                     }}
-                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${!dateRange || (!dateRange[0] && !dateRange[1]) ? 'bg-blue-600 font-semibold text-white' : 'text-slate-600 hover:text-blue-600'}`}
+                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${!onlyUnfinished && (!dateRange || (!dateRange[0] && !dateRange[1])) ? 'bg-blue-600 font-semibold text-white' : 'text-slate-600 hover:text-blue-600'}`}
                                 >
                                     Tất cả
                                 </Button>
