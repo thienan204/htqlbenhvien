@@ -2,10 +2,9 @@
 
 import React, { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import { Card, Tag, Button, Spin, message, Image as AntImage, Alert } from 'antd';
+import { Card, Tag, Button, Spin, message, Image as AntImage, Badge, Tooltip } from 'antd';
 import { 
     ShopOutlined, 
-    CalendarOutlined, 
     PhoneOutlined, 
     UserOutlined, 
     FileTextOutlined, 
@@ -13,9 +12,9 @@ import {
     CheckCircleOutlined, 
     ClockCircleOutlined, 
     ToolOutlined, 
-    DownloadOutlined, 
     ShareAltOutlined,
-    ReloadOutlined
+    ReloadOutlined,
+    MessageOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
@@ -30,6 +29,8 @@ export default function TicketSharePage() {
     const [ticket, setTicket] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [isChatOpen, setIsChatOpen] = useState(false);
+    const [chatCount, setChatCount] = useState(0);
 
     const fetchTicket = async () => {
         if (!id) return;
@@ -151,7 +152,17 @@ export default function TicketSharePage() {
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+                        <Badge count={chatCount} size="small" offset={[-4, 2]}>
+                            <Button
+                                type="default"
+                                icon={<MessageOutlined />}
+                                onClick={() => setIsChatOpen(true)}
+                                className="rounded-xl text-xs font-semibold border-amber-400 text-amber-800 bg-amber-50 hover:!bg-amber-100 hover:!border-amber-500"
+                            >
+                                Trao đổi
+                            </Button>
+                        </Badge>
                         <Button 
                             icon={<CopyOutlined />} 
                             onClick={handleCopyLink}
@@ -328,11 +339,29 @@ export default function TicketSharePage() {
                     </Card>
                 )}
 
-                {/* Khung Chat Trao đổi trực tiếp CNTT <-> Đối tác */}
+                {/* Drawer Chat Trao đổi trượt từ bên phải khi bấm nút Trao đổi */}
                 <VendorShareChatSection
-                    ticketId={ticket.id}
-                    vendorName={ticket.vendorName}
+                    open={isChatOpen}
+                    onClose={() => setIsChatOpen(false)}
+                    ticket={ticket}
+                    onCountChange={setChatCount}
                 />
+
+                {/* Nút Chat nổi ở góc phải dưới để luôn mở nhanh Drawer trao đổi */}
+                <div className="fixed bottom-5 right-5 z-40">
+                    <Tooltip title="Mở khung chat trao đổi với CNTT / Đối tác" placement="left">
+                        <Badge count={chatCount} overflowCount={99} offset={[-4, 4]}>
+                            <Button
+                                type="primary"
+                                shape="circle"
+                                size="large"
+                                icon={<MessageOutlined className="text-lg" />}
+                                onClick={() => setIsChatOpen(true)}
+                                className="!w-12 !h-12 shadow-lg bg-amber-600 hover:!bg-amber-500 border-amber-600 flex items-center justify-center"
+                            />
+                        </Badge>
+                    </Tooltip>
+                </div>
 
                 {/* Footer chân trang */}
                 <div className="text-center text-xs text-slate-400 py-4 space-y-1">
