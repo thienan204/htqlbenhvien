@@ -212,19 +212,28 @@ export async function GET() {
             }
         }
 
-        // Đảm bảo rule kiểm tra MA_MAY (1768445961548) luôn có code chuẩn nếu chưa có, tuyệt đối không can thiệp trạng thái active
+        // Đảm bảo rule kiểm tra MA_MAY (1768445961548) luôn có code chuẩn (miễn trừ DV Trả KQ sau Mẫu 05), tuyệt đối không can thiệp trạng thái active
+        const legacyMachineRuleCodes = new Set([
+            "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null",
+            "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null && (!EXISTS_IN('Mau05_TRA_KQ_SAU', MA_DICH_VU) || NGAY_KQ == null || NGAY_KQ <= XML1.NGAY_RA)"
+        ]);
+        const nextMachineRuleCode = "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null && !EXISTS_IN('Mau05_TRA_KQ_SAU', MA_DICH_VU)";
         const machineRule = rules.find(r => r.id === '1768445961548');
-        if (machineRule && (!machineRule.code || !machineRule.code.includes('Mau05_REQUIRE_MACHINE'))) {
+        if (machineRule && (!machineRule.code || !machineRule.code.includes('Mau05_REQUIRE_MACHINE') || legacyMachineRuleCodes.has(machineRule.code.trim()))) {
+            const nextDesc = 'Đối chiếu danh mục DVKT bắt buộc có mã máy từ Mẫu 05 với trường MA_MAY trong XML3 (miễn trừ các dịch vụ có bật tùy chọn Trả kết quả sau trên Mẫu 05).';
+            const nextErrorMsg = 'Dịch vụ kỹ thuật [TEN_DICH_VU] (Mã: [MA_DICH_VU]) bắt buộc phải có Mã máy thực hiện (MA_MAY) theo quy định BHXH nhưng trong XML3 đang để trống';
             try {
                 await prisma.validationRule.update({
                     where: { id: '1768445961548' },
                     data: {
-                        code: "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null",
-                        errorMessage: 'Dịch vụ kỹ thuật [TEN_DICH_VU] (Mã: [MA_DICH_VU]) bắt buộc phải có Mã máy thực hiện (MA_MAY) theo quy định BHXH nhưng trong XML3 đang để trống'
+                        code: nextMachineRuleCode,
+                        description: nextDesc,
+                        errorMessage: nextErrorMsg
                     }
                 });
-                machineRule.code = "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null";
-                machineRule.errorMessage = 'Dịch vụ kỹ thuật [TEN_DICH_VU] (Mã: [MA_DICH_VU]) bắt buộc phải có Mã máy thực hiện (MA_MAY) theo quy định BHXH nhưng trong XML3 đang để trống';
+                machineRule.code = nextMachineRuleCode;
+                machineRule.description = nextDesc;
+                machineRule.errorMessage = nextErrorMsg;
             } catch (err) {
                 console.warn('Could not auto-update rule 1768445961548:', err);
             }

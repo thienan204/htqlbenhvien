@@ -18,6 +18,7 @@ import dayjs from 'dayjs';
 import {
     MachineAuditItem,
     MachineAuditSummary,
+    TraKqSauExemptionMode,
     auditMachineRecords
 } from './machineAuditCalculator';
 import { MachineCatalogItem, RequiredServiceItem } from '@/app/api/xml-checker/machine-audit-data/route';
@@ -46,6 +47,7 @@ export default function MachineAuditModal({
     const [mau06List, setMau06List] = useState<MachineCatalogItem[]>([]);
     const [requiredServiceCodes, setRequiredServiceCodes] = useState<Set<string>>(new Set());
     const [requiredServices, setRequiredServices] = useState<RequiredServiceItem[]>([]);
+    const [traKqSauServiceCodes, setTraKqSauServiceCodes] = useState<Set<string>>(new Set());
 
     // Filters
     const [filterErrorType, setFilterErrorType] = useState<string>('ALL');
@@ -59,6 +61,8 @@ export default function MachineAuditModal({
 
     // Tùy chọn đồng bộ điều kiện lọc & trạng thái từ Cấu hình Quy tắc (/rules)
     const [applyRules, setApplyRules] = useState<boolean>(true);
+    // Chế độ miễn trừ lỗi trống MA_MAY cho DV Mẫu 05 có Trả KQ sau (mặc định miễn trừ tất cả DV Trả KQ sau)
+    const [traKqSauMode, setTraKqSauMode] = useState<TraKqSauExemptionMode>('ALL_TRA_KQ_SAU');
 
     // Lấy cấu hình 2 quy tắc mã máy từ trang /rules
     const mau06Rule = useMemo(() => {
@@ -87,6 +91,7 @@ export default function MachineAuditModal({
                 setMau06List(data.mau06List || []);
                 setRequiredServiceCodes(new Set(data.requiredServiceCodes || []));
                 setRequiredServices(data.requiredServices || []);
+                setTraKqSauServiceCodes(new Set(data.traKqSauServiceCodes || []));
             } else {
                 message.error('Không thể tải danh mục Mẫu 06 & Mẫu 05.');
             }
@@ -114,6 +119,7 @@ export default function MachineAuditModal({
                     totalErrors: 0,
                     totalNotInMau06: 0,
                     totalMissingRequired: 0,
+                    totalSkippedTraKqSau: 0,
                     totalWithSuggestions: 0,
                     totalHosoAffected: 0
                 } as MachineAuditSummary
@@ -125,9 +131,11 @@ export default function MachineAuditModal({
             applyRules,
             mau06Rule,
             mau05Rule,
-            requiredServices
+            requiredServices,
+            traKqSauServiceCodes,
+            traKqSauMode
         });
-    }, [records, mau06List, requiredServiceCodes, requiredServices, departments, isOpen, trimEnds, removeMiddle, applyRules, mau06Rule, mau05Rule]);
+    }, [records, mau06List, requiredServiceCodes, requiredServices, traKqSauServiceCodes, departments, isOpen, trimEnds, removeMiddle, applyRules, traKqSauMode, mau06Rule, mau05Rule]);
 
     const { items: allAuditItems, summary } = auditResult;
 
@@ -182,7 +190,8 @@ export default function MachineAuditModal({
                 const matchDv = item.maDichVu.toLowerCase().includes(s) || item.tenDichVu.toLowerCase().includes(s) || item.maNhom.toLowerCase().includes(s) || item.maLoaiRv.toLowerCase().includes(s) || item.tenLoaiRv.toLowerCase().includes(s) || item.maKhoaXml3.toLowerCase().includes(s) || item.maKhoa.toLowerCase().includes(s) || item.tenKhoa.toLowerCase().includes(s);
                 const matchMayXml = item.maMayXml.toLowerCase().includes(s);
                 const matchMayDeXuat = item.suggestedMaMay.toLowerCase().includes(s) || item.suggestedTenTb.toLowerCase().includes(s) || item.suggestedTenBv.toLowerCase().includes(s) || item.suggestedKyHieu.toLowerCase().includes(s);
-                if (!matchLk && !matchBn && !matchHoTen && !matchDv && !matchMayXml && !matchMayDeXuat) {
+                const matchDates = item.ngayThYlFormatted.toLowerCase().includes(s) || item.ngayKqFormatted.toLowerCase().includes(s);
+                if (!matchLk && !matchBn && !matchHoTen && !matchDv && !matchMayXml && !matchMayDeXuat && !matchDates) {
                     return false;
                 }
             }
@@ -259,6 +268,8 @@ export default function MachineAuditModal({
                 { header: 'Ngày ra (XML1)', key: 'ngayRa', width: 18 },
                 { header: 'Mã loại RV (XML1)', key: 'maLoaiRv', width: 15 },
                 { header: 'Ngày Y lệnh', key: 'ngayYl', width: 18 },
+                { header: 'Ngày TH YL (XML3)', key: 'ngayThYl', width: 18 },
+                { header: 'Ngày KQ (XML3)', key: 'ngayKq', width: 18 },
                 { header: 'Mã nhóm (XML3)', key: 'maNhom', width: 14 },
                 { header: 'Mã dịch vụ', key: 'maDichVu', width: 14 },
                 { header: 'Tên dịch vụ kỹ thuật', key: 'tenDichVu', width: 36 },
@@ -298,6 +309,8 @@ export default function MachineAuditModal({
                     ngayRa: item.ngayRaFormatted || item.ngayRa,
                     maLoaiRv: item.maLoaiRv || '',
                     ngayYl: item.ngayYlFormatted || item.ngayYl,
+                    ngayThYl: item.ngayThYlFormatted || item.ngayThYl || '',
+                    ngayKq: item.ngayKqFormatted || item.ngayKq || '',
                     maNhom: item.maNhom || '',
                     maDichVu: item.maDichVu,
                     tenDichVu: item.tenDichVu,
@@ -323,6 +336,8 @@ export default function MachineAuditModal({
                 row.getCell('ngayRa').alignment = { horizontal: 'center' };
                 row.getCell('maLoaiRv').alignment = { horizontal: 'center' };
                 row.getCell('ngayYl').alignment = { horizontal: 'center' };
+                row.getCell('ngayThYl').alignment = { horizontal: 'center' };
+                row.getCell('ngayKq').alignment = { horizontal: 'center' };
                 row.getCell('maNhom').alignment = { horizontal: 'center' };
                 row.getCell('maDichVu').alignment = { horizontal: 'center' };
                 row.getCell('maKhoa').alignment = { horizontal: 'center' };
@@ -550,6 +565,54 @@ export default function MachineAuditModal({
                     {val || r.ngayYl}
                 </span>
             )
+        },
+        {
+            title: 'Ngày TH YL (XML3)',
+            dataIndex: 'ngayThYlFormatted',
+            key: 'ngayThYlFormatted',
+            width: 140,
+            align: 'center',
+            render: (val: string, r: MachineAuditItem) => {
+                const display = val || r.ngayThYl;
+                return display ? (
+                    <span className="text-slate-700 text-xs font-mono">{display}</span>
+                ) : (
+                    <span className="text-slate-400 text-xs">--</span>
+                );
+            }
+        },
+        {
+            title: 'Ngày KQ (XML3)',
+            dataIndex: 'ngayKqFormatted',
+            key: 'ngayKqFormatted',
+            width: 145,
+            align: 'center',
+            render: (val: string, r: MachineAuditItem) => {
+                const display = val || r.ngayKq;
+                if (!display) {
+                    return <span className="text-slate-400 text-xs">--</span>;
+                }
+                return (
+                    <Tooltip
+                        title={
+                            r.isTraKqSauService
+                                ? 'Dịch vụ có bật tùy chọn Trả kết quả sau ngày RV (Mẫu 05)'
+                                : r.isKqAfterRa
+                                  ? 'NGAY_KQ sau NGAY_RA nhưng dịch vụ KHÔNG bật Trả KQ sau trong Mẫu 05'
+                                  : undefined
+                        }
+                    >
+                        <div className="flex flex-col items-center gap-0.5">
+                            <span className="text-slate-700 text-xs font-mono">{display}</span>
+                            {r.isKqAfterRa && (
+                                <Tag color={r.isTraKqSauService ? 'cyan' : 'volcano'} className="text-[10px] m-0 px-1 py-0 leading-tight">
+                                    Sau ngày RV
+                                </Tag>
+                            )}
+                        </div>
+                    </Tooltip>
+                );
+            }
         },
         {
             title: 'Dịch vụ kỹ thuật (XML3)',
@@ -801,6 +864,11 @@ export default function MachineAuditModal({
                             />
                             <div className="text-[11px] text-red-600 mt-1">
                                 Ảnh hưởng {summary.totalHosoAffected} hồ sơ ({summary.totalNotInMau06} ngoài Mẫu 06, {summary.totalMissingRequired} thiếu)
+                                {summary.totalSkippedTraKqSau > 0 && (
+                                    <span className="block text-emerald-700 font-medium">
+                                        Đã miễn trừ {summary.totalSkippedTraKqSau} dòng DV trả KQ sau
+                                    </span>
+                                )}
                             </div>
                         </Card>
                     </Col>
@@ -826,7 +894,7 @@ export default function MachineAuditModal({
                                 prefix={<DesktopOutlined className="text-blue-500 mr-1" />}
                             />
                             <div className="text-[11px] text-blue-600 mt-1">
-                                {requiredServiceCodes.size} dịch vụ Mẫu 05 yêu cầu mã máy
+                                {requiredServiceCodes.size} DV yêu cầu mã máy • {traKqSauServiceCodes.size} DV trả KQ sau
                             </div>
                         </Card>
                     </Col>
@@ -919,6 +987,35 @@ export default function MachineAuditModal({
                                 </Checkbox>
                             </div>
                         </Tooltip>
+
+                        <Tooltip
+                            title={
+                                <div className="text-xs space-y-1">
+                                    <div>Chế độ miễn trừ lỗi thiếu mã máy (MA_MAY trống) theo danh mục Trả KQ sau của Mẫu 05 ({traKqSauServiceCodes.size} DV):</div>
+                                    <div>• Miễn trừ tất cả DV Trả KQ sau: phù hợp XML xuất lúc ra viện có NGAY_KQ &le; NGAY_RA</div>
+                                    <div>• Chỉ miễn trừ khi NGAY_KQ &gt; NGAY_RA: chỉ bỏ qua ca có ngày kết quả sau ngày ra viện</div>
+                                    <div>• Không miễn trừ: kiểm tra toàn bộ DV yêu cầu mã máy</div>
+                                    <div>* Nếu đã nhập MA_MAY sai Mẫu 06 vẫn báo lỗi bình thường.</div>
+                                </div>
+                            }
+                        >
+                            <div className="flex items-center gap-2 bg-emerald-50 px-3 py-1 rounded border border-emerald-200">
+                                <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                                    Trả KQ sau (Mẫu 05):
+                                </span>
+                                <Select
+                                    size="small"
+                                    value={traKqSauMode}
+                                    onChange={(val: TraKqSauExemptionMode) => setTraKqSauMode(val)}
+                                    style={{ width: 245 }}
+                                    options={[
+                                        { value: 'ALL_TRA_KQ_SAU', label: 'Miễn trừ tất cả DV Trả KQ sau' },
+                                        { value: 'ONLY_AFTER_DISCHARGE', label: 'Chỉ miễn trừ khi NGAY_KQ > NGAY_RA' },
+                                        { value: 'NONE', label: 'Không miễn trừ (Check toàn bộ)' }
+                                    ]}
+                                />
+                            </div>
+                        </Tooltip>
                     </Space>
 
                     <div className="text-xs text-slate-500 font-medium">
@@ -940,7 +1037,7 @@ export default function MachineAuditModal({
                         pageSizeOptions: ['15', '30', '50', '100'],
                         showTotal: (total, range) => `${range[0]}-${range[1]} / ${total} dòng vi phạm`
                     }}
-                    scroll={{ x: 2160, y: 460 }}
+                    scroll={{ x: 2445, y: 460 }}
                     locale={{
                         emptyText: allAuditItems.length === 0 ? (
                             <div className="py-8 text-center text-slate-400">

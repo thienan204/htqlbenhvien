@@ -1964,8 +1964,8 @@ export const DEFAULT_RULES: ValidationRule[] = [
         xmlType: 'XML3',
         field: 'MA_MAY',
         name: 'DVKT bắt buộc có mã máy nhưng MA_MAY để trống',
-        description: 'Đối chiếu danh mục DVKT bắt buộc có mã máy từ Cổng BHYT (3,471 dịch vụ) với trường MA_MAY trong XML3.',
-        code: "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null",
+        description: 'Đối chiếu danh mục DVKT bắt buộc có mã máy từ Mẫu 05 với trường MA_MAY trong XML3 (miễn trừ các dịch vụ có bật tùy chọn Trả kết quả sau trên Mẫu 05).',
+        code: "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null && !EXISTS_IN('Mau05_TRA_KQ_SAU', MA_DICH_VU)",
         errorMessage: 'Dịch vụ kỹ thuật [TEN_DICH_VU] (Mã: [MA_DICH_VU]) bắt buộc phải có Mã máy thực hiện (MA_MAY) theo quy định BHXH nhưng trong XML3 đang để trống'
     },
     {

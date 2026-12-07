@@ -129,11 +129,23 @@ export async function GET() {
             });
         }
 
+        // 4. Lấy danh sách dịch vụ Mẫu 05 có bật tùy chọn "Trả kết quả sau ngày ra viện"
+        const traKqSauRaw: Array<{ MA_DICH_VU: string | null }> = await prisma.$queryRaw`
+            SELECT DISTINCT ON ("MA_DICH_VU") "MA_DICH_VU"
+            FROM "Mau05Catalog"
+            WHERE "isActive" = true AND "tra_ket_qua_sau" = true AND "MA_DICH_VU" IS NOT NULL
+            ORDER BY "MA_DICH_VU" ASC, "createdAt" DESC
+        `;
+        const traKqSauServiceCodes: string[] = traKqSauRaw
+            .map(s => (s.MA_DICH_VU ? String(s.MA_DICH_VU).trim() : ''))
+            .filter(Boolean);
+
         return NextResponse.json({
             success: true,
             mau06List,
             requiredServiceCodes,
-            requiredServices
+            requiredServices,
+            traKqSauServiceCodes
         });
     } catch (error: any) {
         console.error('Error fetching machine audit data:', error);

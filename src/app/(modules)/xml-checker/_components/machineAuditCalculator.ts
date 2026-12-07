@@ -5,6 +5,8 @@ import { MA_LOAI_RV_MAP } from './bedDaysCalculator';
 
 export type MachineAuditErrorType = 'NOT_IN_MAU06' | 'MISSING_REQUIRED';
 
+export type TraKqSauExemptionMode = 'ALL_TRA_KQ_SAU' | 'ONLY_AFTER_DISCHARGE' | 'NONE';
+
 export interface SuggestedMachineCandidate {
     maMay: string;
     tenTb: string;
@@ -26,6 +28,12 @@ export interface MachineAuditItem {
     tenLoaiRv: string;
     ngayYl: string;
     ngayYlFormatted: string;
+    ngayThYl: string;
+    ngayThYlFormatted: string;
+    ngayKq: string;
+    ngayKqFormatted: string;
+    isTraKqSauService?: boolean;
+    isKqAfterRa?: boolean;
     maNhom: string;
     maDichVu: string;
     tenDichVu: string;
@@ -51,6 +59,7 @@ export interface MachineAuditSummary {
     totalErrors: number;
     totalNotInMau06: number;
     totalMissingRequired: number;
+    totalSkippedTraKqSau: number;
     totalWithSuggestions: number;
     totalHosoAffected: number;
 }
@@ -93,6 +102,70 @@ export function formatXmlDateOnly(rawDate?: string | null): string {
         return `${d}-${m}-${y}`;
     }
     return clean;
+}
+
+/**
+ * Chuyển đổi chuỗi ngày giờ XML (YYYYMMDDHHmm[ss], YYYYMMDD, DD/MM/YYYY...) sang epoch ms để so sánh chính xác
+ */
+export function parseXmlDateToMs(rawDate?: string | null): number | null {
+    if (!rawDate) return null;
+    const clean = String(rawDate).trim();
+    if (!clean) return null;
+
+    const digitsMatch = clean.match(/^(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2})?)?$/);
+    if (digitsMatch) {
+        const y = Number(digitsMatch[1]);
+        const m = Number(digitsMatch[2]) - 1;
+        const d = Number(digitsMatch[3]);
+        const hh = digitsMatch[4] !== undefined ? Number(digitsMatch[4]) : 0;
+        const mm = digitsMatch[5] !== undefined ? Number(digitsMatch[5]) : 0;
+        const ss = digitsMatch[6] !== undefined ? Number(digitsMatch[6]) : 0;
+        const dt = new Date(y, m, d, hh, mm, ss);
+        return isNaN(dt.getTime()) ? null : dt.getTime();
+    }
+
+    const vnMatch = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+    if (vnMatch) {
+        const d = Number(vnMatch[1]);
+        const m = Number(vnMatch[2]) - 1;
+        const y = Number(vnMatch[3]);
+        const hh = vnMatch[4] !== undefined ? Number(vnMatch[4]) : 0;
+        const mm = vnMatch[5] !== undefined ? Number(vnMatch[5]) : 0;
+        const ss = vnMatch[6] !== undefined ? Number(vnMatch[6]) : 0;
+        const dt = new Date(y, m, d, hh, mm, ss);
+        return isNaN(dt.getTime()) ? null : dt.getTime();
+    }
+
+    const parsed = Date.parse(clean);
+    return isNaN(parsed) ? null : parsed;
+}
+
+/**
+ * Kiểm tra NGAY_KQ của XML3 có nằm sau NGAY_RA của XML1 hay không
+ */
+export function isNgayKqAfterNgayRa(ngayKq?: string | null, ngayRa?: string | null): boolean {
+    const kqMs = parseXmlDateToMs(ngayKq);
+    const raMs = parseXmlDateToMs(ngayRa);
+    if (kqMs === null || raMs === null) return false;
+    return kqMs > raMs;
+}
+
+/**
+ * Trích xuất trường dữ liệu riêng trên 1 item XML3 (hỗ trợ #text / __cdata và không phân biệt hoa thường)
+ */
+function extractItemField(item: any, fieldName: string): string {
+    if (!item || typeof item !== 'object') return '';
+    let rawVal = item[fieldName];
+    if (rawVal === undefined) {
+        const actualKey = Object.keys(item).find(k => k.toLowerCase() === fieldName.toLowerCase());
+        if (actualKey) rawVal = item[actualKey];
+    }
+    if (rawVal === null || rawVal === undefined) return '';
+    if (typeof rawVal === 'object') {
+        if (rawVal.__cdata !== undefined) return String(rawVal.__cdata).trim();
+        if (rawVal['#text'] !== undefined) return String(rawVal['#text']).trim();
+    }
+    return String(rawVal).trim();
 }
 
 /**
@@ -504,6 +577,9 @@ export interface MachineAuditOptions {
     mau06Rule?: ValidationRule;
     mau05Rule?: ValidationRule;
     requiredServices?: RequiredServiceItem[];
+    traKqSauServiceCodes?: Set<string>;
+    traKqSauMode?: TraKqSauExemptionMode;
+    skipMissingIfTraKqSau?: boolean;
 }
 
 /**
@@ -523,6 +599,16 @@ export function auditMachineRecords(
     const trimEnds = Boolean(options.trimEnds);
     const removeMiddle = Boolean(options.removeMiddle);
     const applyRules = options.applyRules !== undefined ? options.applyRules : true;
+    const traKqSauMode: TraKqSauExemptionMode = options.traKqSauMode
+        ? options.traKqSauMode
+        : options.skipMissingIfTraKqSau === false
+          ? 'NONE'
+          : 'ALL_TRA_KQ_SAU';
+    const normalizedTraKqSauCodes = new Set<string>(
+        Array.from(options.traKqSauServiceCodes || [])
+            .map(c => String(c || '').trim().toUpperCase())
+            .filter(Boolean)
+    );
 
     // 1. Tạo tập hợp mã máy hợp lệ trong Mẫu 06 theo cấu hình khoảng trắng & ánh xạ hỗ trợ đề xuất
     const mau06MaMaySet = new Set<string>();
@@ -595,6 +681,7 @@ export function auditMachineRecords(
     let totalXml3Scanned = 0;
     let totalNotInMau06 = 0;
     let totalMissingRequired = 0;
+    let totalSkippedTraKqSau = 0;
     const affectedHosoSet = new Set<string>();
 
     for (const record of records) {
@@ -633,7 +720,11 @@ export function auditMachineRecords(
             const rawTenVt = String(item.TEN_VAT_TU || '').trim();
             const maNhom = String(item.MA_NHOM || '').trim();
             const tenDichVu = rawTenDv || (rawTenVt ? `[VTYT${maNhom ? ` - Nhóm ${maNhom}` : ''}] ${rawTenVt}` : '');
-            const ngayYl = String(item.NGAY_YL || '').trim();
+            const ngayYl = extractItemField(item, 'NGAY_YL');
+            const ngayThYl = extractItemField(item, 'NGAY_TH_YL');
+            const ngayKq = extractItemField(item, 'NGAY_KQ');
+            const isTraKqSauService = Boolean(maDichVu && normalizedTraKqSauCodes.has(maDichVu.toUpperCase()));
+            const isKqAfterRa = isNgayKqAfterNgayRa(ngayKq, ngayRa);
             // Lấy nguyên chuỗi gốc không tự ý trim khoảng trắng (có như thế nào kiểm tra thế)
             const rawMaMay = item.MA_MAY !== undefined && item.MA_MAY !== null ? String(item.MA_MAY) : '';
             // Chuỗi mã máy sau khi áp dụng tuỳ chọn khoảng trắng để so khớp
@@ -662,13 +753,22 @@ export function auditMachineRecords(
                 }
             } else {
                 // Kiểm tra lỗi 2: Không có mã máy nhưng dịch vụ bắt buộc có theo Mẫu 05
+                // Miễn trừ theo chế độ traKqSauMode (tất cả DV Trả KQ sau / chỉ khi NGAY_KQ > NGAY_RA / không miễn trừ)
                 const shouldCheckMau05 = applyRules
                     ? matchesRuleConditions(item, record, options.mau05Rule)
                     : true;
                 if (shouldCheckMau05 && maDichVu && requiredServiceCodes.has(maDichVu)) {
-                    errorType = 'MISSING_REQUIRED';
-                    errorLabel = 'Thiếu mã máy bắt buộc (Mẫu 05)';
-                    totalMissingRequired++;
+                    const shouldExemptTraKqSau =
+                        isTraKqSauService &&
+                        (traKqSauMode === 'ALL_TRA_KQ_SAU' ||
+                            (traKqSauMode === 'ONLY_AFTER_DISCHARGE' && isKqAfterRa));
+                    if (shouldExemptTraKqSau) {
+                        totalSkippedTraKqSau++;
+                    } else {
+                        errorType = 'MISSING_REQUIRED';
+                        errorLabel = 'Thiếu mã máy bắt buộc (Mẫu 05)';
+                        totalMissingRequired++;
+                    }
                 }
             }
 
@@ -699,6 +799,12 @@ export function auditMachineRecords(
                     tenLoaiRv,
                     ngayYl,
                     ngayYlFormatted: formatXmlDate(ngayYl),
+                    ngayThYl,
+                    ngayThYlFormatted: formatXmlDate(ngayThYl),
+                    ngayKq,
+                    ngayKqFormatted: formatXmlDate(ngayKq),
+                    isTraKqSauService,
+                    isKqAfterRa,
                     maNhom,
                     maDichVu,
                     tenDichVu,
@@ -754,6 +860,7 @@ export function auditMachineRecords(
         totalErrors: errorItems.length,
         totalNotInMau06,
         totalMissingRequired,
+        totalSkippedTraKqSau,
         totalWithSuggestions,
         totalHosoAffected: affectedHosoSet.size
     };
