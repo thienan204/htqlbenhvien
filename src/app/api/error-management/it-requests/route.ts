@@ -1332,6 +1332,73 @@ export async function PUT(request: Request) {
             return NextResponse.json(updated);
         }
 
+        if (action === 'LOG_VENDOR_SEND') {
+            const existingDyn = (ticket.dynamicFields as Record<string, any>) || {};
+            let history: any[] = Array.isArray(existingDyn.vendorSendHistory) ? [...existingDyn.vendorSendHistory] : [];
+
+            // Nếu là phiếu cũ đã gửi đối tác trước khi có lịch sử -> tự giữ mốc cũ làm Lần 1
+            if (history.length === 0 && (ticket.status === 'WAITING_VENDOR' || ticket.vendorSentAt || ticket.vendorName || ticket.vendorId)) {
+                history.push({
+                    attempt: 1,
+                    sentAt: (ticket.vendorSentAt || ticket.updatedAt || ticket.createdAt).toISOString(),
+                    sentById: ticket.assigneeId || undefined,
+                    sentByName: 'Kỹ thuật CNTT',
+                    vendorId: ticket.vendorId || null,
+                    vendorName: ticket.vendorName || 'Đối tác ngoài',
+                    channel: 'STATUS_UPDATE',
+                    note: ticket.it_note || null
+                });
+            }
+
+            const nextAttempt = history.length + 1;
+            const targetVendorName = vendorName || ticket.vendorName || 'Đối tác ngoài';
+            const nowIso = new Date().toISOString();
+            const senderDisplay = (user as any).name || user.username || 'Kỹ thuật viên';
+
+            const newEntry = {
+                attempt: nextAttempt,
+                sentAt: nowIso,
+                sentById: user.id,
+                sentByName: senderDisplay,
+                vendorId: vendorId !== undefined ? vendorId : (ticket.vendorId || null),
+                vendorName: targetVendorName,
+                channel: body.channel || 'ZALO_SHARE',
+                note: body.note || it_note || ticket.it_note || null
+            };
+            history.push(newEntry);
+
+            const updated = await prisma.iTRequest.update({
+                where: { id },
+                data: {
+                    vendorSentAt: ticket.vendorSentAt || new Date(),
+                    dynamicFields: {
+                        ...existingDyn,
+                        vendorSendHistory: history
+                    }
+                }
+            });
+
+            try {
+                await prisma.requestMessage.create({
+                    data: {
+                        itRequestId: id,
+                        senderId: user.id,
+                        senderName: senderDisplay,
+                        content: `📢 [GỬI ĐỐI TÁC NGOÀI - LẦN ${nextAttempt}]: ${senderDisplay} đã sao chép tin nhắn Zalo gửi ${targetVendorName}.`,
+                        isSystem: true
+                    }
+                });
+            } catch (logErr) {
+                console.error('Lỗi ghi tin nhắn lịch sử gửi đối tác:', logErr);
+            }
+
+            return NextResponse.json({
+                ...updated,
+                attempt: nextAttempt,
+                vendorSendHistory: history
+            });
+        }
+
         if (action === 'TRANSFER') {
             if (!transferToId) return NextResponse.json({ error: 'Missing transferToId' }, { status: 400 });
             if (!isManager && ticket.assigneeId !== user.id) {
@@ -1421,8 +1488,35 @@ export async function PUT(request: Request) {
         }
 
         let vendorSentAt = ticket.vendorSentAt;
+        const existingDynForVendor = (ticket.dynamicFields as Record<string, any>) || {};
+        let updatedVendorHistory: any[] | undefined = undefined;
+
         if (newStatus === 'WAITING_VENDOR' && ticket.status !== 'WAITING_VENDOR') {
             vendorSentAt = new Date();
+            const currentHistory: any[] = Array.isArray(existingDynForVendor.vendorSendHistory)
+                ? [...existingDynForVendor.vendorSendHistory]
+                : [];
+
+            const targetVName = vendorName || ticket.vendorName || 'Đối tác ngoài';
+            const lastEntry = currentHistory[currentHistory.length - 1];
+            const recentlyLoggedZalo = lastEntry &&
+                lastEntry.channel === 'ZALO_SHARE' &&
+                lastEntry.vendorName === targetVName &&
+                (Date.now() - new Date(lastEntry.sentAt).getTime()) < 10 * 60 * 1000;
+
+            if (!recentlyLoggedZalo) {
+                currentHistory.push({
+                    attempt: currentHistory.length + 1,
+                    sentAt: new Date().toISOString(),
+                    sentById: user.id,
+                    sentByName: (user as any).name || user.username || 'Kỹ thuật viên',
+                    vendorId: vendorId !== undefined ? vendorId : (ticket.vendorId || null),
+                    vendorName: targetVName,
+                    channel: 'STATUS_UPDATE',
+                    note: it_note !== undefined ? it_note : ticket.it_note
+                });
+            }
+            updatedVendorHistory = currentHistory;
         }
 
         const updated = await prisma.iTRequest.update({
@@ -1431,10 +1525,11 @@ export async function PUT(request: Request) {
                 status: newStatus,
                 it_note: it_note !== undefined ? it_note : ticket.it_note,
                 dynamicFields: {
-                    ...(ticket.dynamicFields as any || {}),
+                    ...existingDynForVendor,
                     ...(dynamicFields !== undefined ? dynamicFields : {}),
                     ...(newStatus === 'PAUSED' && pauseReason ? { 'Lý do tạm dừng': pauseReason, pauseReason } : {}),
                     ...(vendorResponse !== undefined ? { vendorResponse, 'Phản hồi của đối tác': vendorResponse } : {}),
+                    ...(updatedVendorHistory !== undefined ? { vendorSendHistory: updatedVendorHistory } : {}),
                 },
                 assigneeId: assigneeId !== undefined ? assigneeId : ticket.assigneeId,
                 isFocusTask: isFocusTask !== undefined ? Boolean(isFocusTask) : ticket.isFocusTask,

@@ -6,7 +6,8 @@ import Link from 'next/link';
 import { Ticket, ITUser, VendorItem } from '../types';
 import { PasteImageTextArea, AttachmentItem } from './PasteImageTextArea';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, copyTicketZaloMessage } from '../utils/shareUtils';
+import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory } from '../utils/shareUtils';
+import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
 
 interface TicketActionModalProps {
     visible: boolean;
@@ -521,8 +522,9 @@ export const TicketActionModal: React.FC<TicketActionModalProps> = ({
 
                         {ticket?.id && (
                             <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white/95 border border-amber-300/80 rounded-xl text-xs shadow-2xs mt-1">
-                                <span className="font-semibold text-amber-950 flex items-center gap-1.5">
-                                    📢 Gửi cho công ty đối tác:
+                                <span className="font-semibold text-amber-950 flex items-center gap-1.5 flex-wrap">
+                                    <span>📢 Gửi cho công ty đối tác:</span>
+                                    <VendorSendHistoryBadge ticket={ticket} />
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                     <Button
@@ -533,26 +535,31 @@ export const TicketActionModal: React.FC<TicketActionModalProps> = ({
                                     >
                                         Sao chép Link
                                     </Button>
-                                    <Button
-                                        size="small"
-                                        type="primary"
-                                        icon={<ShareAltOutlined />}
-                                        onClick={() => {
-                                            const currentValues = actionForm.getFieldsValue();
-                                            const mergedTicket = {
-                                                ...ticket,
-                                                vendorName: selectedVendor ? selectedVendor.name : (ticket.vendorName || ''),
-                                                vendorExpectedReturnAt: currentValues.vendorExpectedReturnAt ? currentValues.vendorExpectedReturnAt.toISOString() : ticket.vendorExpectedReturnAt,
-                                                vendorTicketCode: currentValues.vendorTicketCode || ticket.vendorTicketCode,
-                                                vendorResponse: currentValues.vendorResponse || ticket.vendorResponse,
-                                                it_note: currentValues.it_note || ticket.it_note
-                                            };
-                                            copyTicketZaloMessage(mergedTicket);
-                                        }}
-                                        className="text-xs bg-blue-600 hover:bg-blue-500 rounded-lg font-medium"
-                                    >
-                                        Sao chép tin nhắn Zalo
-                                    </Button>
+                                    {(() => {
+                                        const nextAttempt = getVendorSendHistory(ticket).length + 1;
+                                        return (
+                                            <Button
+                                                size="small"
+                                                type="primary"
+                                                icon={<ShareAltOutlined />}
+                                                onClick={() => {
+                                                    const currentValues = actionForm.getFieldsValue();
+                                                    const mergedTicket = {
+                                                        ...ticket,
+                                                        vendorName: selectedVendor ? selectedVendor.name : (ticket.vendorName || ''),
+                                                        vendorExpectedReturnAt: currentValues.vendorExpectedReturnAt ? currentValues.vendorExpectedReturnAt.toISOString() : ticket.vendorExpectedReturnAt,
+                                                        vendorTicketCode: currentValues.vendorTicketCode || ticket.vendorTicketCode,
+                                                        vendorResponse: currentValues.vendorResponse || ticket.vendorResponse,
+                                                        it_note: currentValues.it_note || ticket.it_note
+                                                    };
+                                                    shareTicketToVendorZalo(mergedTicket);
+                                                }}
+                                                className="text-xs bg-blue-600 hover:bg-blue-500 rounded-lg font-medium"
+                                            >
+                                                Sao chép Zalo (Lần {nextAttempt})
+                                            </Button>
+                                        );
+                                    })()}
                                 </div>
                             </div>
                         )}

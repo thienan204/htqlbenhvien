@@ -29,9 +29,10 @@ dayjs.locale('vi');
 import { Ticket } from '../types';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, copyTicketZaloMessage } from '../utils/shareUtils';
+import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory } from '../utils/shareUtils';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { PhoneCallActions } from '@/components/common/PhoneCallActions';
+import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
 
 interface TicketCardListProps {
     tickets: Ticket[];
@@ -372,6 +373,21 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                                     <span className="text-[11px] text-slate-500">
                                                         - Mã: <strong>{ticket.vendorTicketCode}</strong>
                                                     </span>
+                                                )}
+                                                <VendorSendHistoryBadge ticket={ticket} />
+                                                {ticket.status === 'WAITING_VENDOR' && (
+                                                    <Button
+                                                        size="small"
+                                                        type="text"
+                                                        className="h-5 px-1.5 text-[11px] text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 inline-flex items-center gap-0.5 border border-blue-200 rounded font-medium"
+                                                        icon={<ShareAltOutlined className="text-[10px]" />}
+                                                        onClick={() => shareTicketToVendorZalo(ticket, {
+                                                            deptName: dept?.ten_khoa,
+                                                            onLogged: () => onFetchTickets()
+                                                        })}
+                                                    >
+                                                        Zalo ({getVendorSendHistory(ticket).length + 1})
+                                                    </Button>
                                                 )}
                                             </div>
                                             {vResp && (

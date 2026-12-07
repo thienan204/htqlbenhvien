@@ -37,11 +37,13 @@ import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
 import { 
     copyTicketShareLink, 
-    copyTicketZaloMessage,
+    shareTicketToVendorZalo,
+    getVendorSendHistory,
     copyVendorTasksShareLink,
     copyVendorTasksZaloSummary,
     getVendorTasksShareUrl
 } from '../it-requests/utils/shareUtils';
+import { VendorSendHistoryBadge } from '../it-requests/components/VendorSendHistoryBadge';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 
 function VendorTasksContent() {
@@ -338,22 +340,25 @@ function VendorTasksContent() {
                                         onClick={() => copyTicketShareLink(record.id)} 
                                     />
                                 </Tooltip>
-                                <Tooltip title="Sao chép tin nhắn Zalo kèm Link">
+                                <Tooltip title={`Sao chép tin nhắn Zalo gửi Lần ${getVendorSendHistory(record).length + 1} & lưu lịch sử`}>
                                     <Button 
                                         size="small" 
                                         type="text" 
                                         className="h-6 w-6 p-0 text-blue-600 hover:text-blue-700 hover:bg-blue-50"
                                         icon={<ShareAltOutlined />} 
-                                        onClick={() => copyTicketZaloMessage(record, { deptName: dept?.ten_khoa })} 
+                                        onClick={() => shareTicketToVendorZalo(record, { deptName: dept?.ten_khoa, onLogged: () => fetchTickets() })} 
                                     />
                                 </Tooltip>
                             </div>
                         </div>
-                        {record.vendorTicketCode && (
-                            <div className="text-xs font-mono text-slate-600 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 inline-block">
-                                Mã ticket: <strong>{record.vendorTicketCode}</strong>
-                            </div>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1">
+                            {record.vendorTicketCode && (
+                                <div className="text-xs font-mono text-slate-600 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 inline-block">
+                                    Mã ticket: <strong>{record.vendorTicketCode}</strong>
+                                </div>
+                            )}
+                            <VendorSendHistoryBadge ticket={record} />
+                        </div>
                         {record.vendorSentAt && (
                             <div className="text-[11px] text-slate-400">
                                 Gửi ngày: {dayjs(record.vendorSentAt).format('DD/MM/YYYY HH:mm')}
@@ -537,13 +542,13 @@ function VendorTasksContent() {
                             {record.status === 'RESOLVED' ? 'Xem lại' : 'Cập nhật / Nhận'}
                         </Button>
                         <div className="flex items-center gap-1 w-full justify-center">
-                            <Tooltip title="Sao chép tin nhắn Zalo gửi đối tác">
+                            <Tooltip title={`Sao chép tin nhắn Zalo gửi nhắc Lần ${getVendorSendHistory(record).length + 1} & lưu lịch sử`}>
                                 <Button
                                     size="small"
                                     type="default"
                                     className="text-blue-600 border-blue-200 hover:bg-blue-50"
                                     icon={<ShareAltOutlined />}
-                                    onClick={() => copyTicketZaloMessage(record, { deptName: dept?.ten_khoa })}
+                                    onClick={() => shareTicketToVendorZalo(record, { deptName: dept?.ten_khoa, onLogged: () => fetchTickets() })}
                                 />
                             </Tooltip>
                             <Badge count={record.unreadMessageCount || 0} size="small" offset={[-4, 4]}>

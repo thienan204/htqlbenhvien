@@ -7,9 +7,10 @@ import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { Ticket } from '../types';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, copyTicketZaloMessage } from '../utils/shareUtils';
+import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory } from '../utils/shareUtils';
 import { getDefaultPagination } from '@/utils/pagination';
 import { TicketCardList } from './TicketCardList';
+import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { PhoneCallActions } from '@/components/common/PhoneCallActions';
 
@@ -210,7 +211,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                         const excludeKeys = [
                                             'Hình ảnh đính kèm', 'Tệp đính kèm', 'File đính kèm', 'Tài liệu đính kèm', 'tệp đính kèm', 'hình ảnh đính kèm',
                                             'Mã LK', 'Lý do phân việc', 'assignReason', 'Lý do tạm dừng', 'pauseReason',
-                                            'scheduledAt', 'Thời gian thực hiện',
+                                            'scheduledAt', 'Thời gian thực hiện', 'vendorSendHistory', 'vendorResponse', 'Phản hồi của đối tác',
                                             'createdById', 'creatorUsername', 'creatorStaffId', 'creatorName', 'senderId', 'nguoi_bao_id', 'ma_nv'
                                         ];
                                         return Object.entries(record.dynamicFields)
@@ -397,6 +398,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                     </Tooltip>
                                 );
                             })()}
+                            <VendorSendHistoryBadge ticket={record} />
                             <div className="flex items-center gap-1 mt-0.5">
                                 <Tooltip title="Sao chép Link xem phiếu gửi đối tác">
                                     <Button
@@ -409,17 +411,25 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                         Link
                                     </Button>
                                 </Tooltip>
-                                <Tooltip title="Sao chép tin nhắn Zalo kèm Link">
-                                    <Button
-                                        size="small"
-                                        type="text"
-                                        className="h-5 px-1.5 text-[11px] text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 flex items-center gap-0.5 border border-blue-200 rounded font-medium"
-                                        icon={<ShareAltOutlined className="text-[10px]" />}
-                                        onClick={() => copyTicketZaloMessage(record, { deptName: dept?.ten_khoa })}
-                                    >
-                                        Zalo
-                                    </Button>
-                                </Tooltip>
+                                {(() => {
+                                    const nextAttempt = getVendorSendHistory(record).length + 1;
+                                    return (
+                                        <Tooltip title={`Sao chép tin nhắn Zalo gửi nhắc Lần ${nextAttempt} & lưu lịch sử`}>
+                                            <Button
+                                                size="small"
+                                                type="text"
+                                                className="h-5 px-1.5 text-[11px] text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 flex items-center gap-0.5 border border-blue-200 rounded font-medium"
+                                                icon={<ShareAltOutlined className="text-[10px]" />}
+                                                onClick={() => shareTicketToVendorZalo(record, {
+                                                    deptName: dept?.ten_khoa,
+                                                    onLogged: () => onFetchTickets()
+                                                })}
+                                            >
+                                                Zalo ({nextAttempt})
+                                            </Button>
+                                        </Tooltip>
+                                    );
+                                })()}
                             </div>
                         </div>
                     );

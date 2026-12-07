@@ -2,6 +2,39 @@ import { message } from 'antd';
 import dayjs from 'dayjs';
 import { getBasePath } from '@/utils/config';
 
+export interface VendorSendLogItem {
+    attempt: number;
+    sentAt: string;
+    sentById?: string;
+    sentByName: string;
+    vendorId?: string | null;
+    vendorName?: string | null;
+    channel?: 'ZALO_SHARE' | 'STATUS_UPDATE' | 'LINK_SHARE' | string;
+    note?: string | null;
+}
+
+export function getVendorSendHistory(ticket: any): VendorSendLogItem[] {
+    if (!ticket) return [];
+    const raw = ticket.dynamicFields?.vendorSendHistory;
+    if (Array.isArray(raw) && raw.length > 0) {
+        return raw;
+    }
+    if (ticket.status === 'WAITING_VENDOR' || ticket.vendorSentAt || ticket.vendorName || ticket.vendorId) {
+        return [
+            {
+                attempt: 1,
+                sentAt: ticket.vendorSentAt || ticket.updatedAt || ticket.createdAt,
+                sentByName: ticket.assigneeName || 'Kỹ thuật CNTT',
+                vendorId: ticket.vendorId || null,
+                vendorName: ticket.vendorName || 'Đối tác ngoài',
+                channel: 'STATUS_UPDATE',
+                note: ticket.it_note || null
+            }
+        ];
+    }
+    return [];
+}
+
 export function getTicketShareUrl(ticketId: string): string {
     if (typeof window === 'undefined') return '';
     return `${window.location.origin}${getBasePath()}/error-management/it-requests/share/${ticketId}`;
@@ -73,16 +106,33 @@ export function copyTicketShareLink(ticketId: string) {
     }
 }
 
-export function copyTicketZaloMessage(ticket: any, options?: { deptName?: string }) {
+export function copyTicketZaloMessage(
+    ticket: any,
+    options?: {
+        deptName?: string;
+        attempt?: number;
+        history?: VendorSendLogItem[];
+    }
+) {
     if (!ticket) return;
     const shareUrl = getTicketShareUrl(ticket.id);
     const dept = options?.deptName || ticket.ten_khoa || ticket.ma_khoa || '';
     const nguoiBao = ticket.dynamicFields?.['Người báo'] || ticket.nguoi_bao || '';
     const sdt = ticket.dynamicFields?.['SĐT'] || ticket.sdt || '';
+    const historyList = options?.history || getVendorSendHistory(ticket);
+    const attemptNumber = options?.attempt ?? (historyList.length > 0 ? historyList.length : 1);
+
+    const headerTitle = attemptNumber >= 2
+        ? `🔔 YÊU CẦU HỖ TRỢ KỸ THUẬT GỬI ĐỐI TÁC - GỬI NHẮC LẦN ${attemptNumber}`
+        : `📋 YÊU CẦU HỖ TRỢ KỸ THUẬT GỬI ĐỐI TÁC (LẦN 1)`;
+
+    const historyLine = historyList.length > 0 && attemptNumber >= 2
+        ? `🕒 Lịch sử các lần gửi trước: ${historyList.map(h => `Lần ${h.attempt} (${dayjs(h.sentAt).format('DD/MM HH:mm')})`).join(' → ')} → Lần ${attemptNumber} (${dayjs().format('DD/MM HH:mm')})`
+        : null;
 
     const lines = [
         `🏥 [BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN]`,
-        `📋 YÊU CẦU HỖ TRỢ KỸ THUẬT GỬI ĐỐI TÁC`,
+        headerTitle,
         `----------------------------------------`,
         `🏢 Đơn vị phụ trách: ${ticket.vendorName || 'Đối tác ngoài'}`,
         `📌 Sự cố: ${ticket.ten_loi || 'Hỗ trợ kỹ thuật'}`,
@@ -94,13 +144,55 @@ export function copyTicketZaloMessage(ticket: any, options?: { deptName?: string
         ticket.vendorExpectedReturnAt ? `⏰ Hạn hoàn thành: ${dayjs(ticket.vendorExpectedReturnAt).format('DD/MM/YYYY')}` : null,
         ticket.vendorTicketCode ? `🎫 Mã ticket hãng: ${ticket.vendorTicketCode}` : null,
         ticket.vendorResponse ? `💬 Ý kiến / Phản hồi từ đối tác: ${ticket.vendorResponse}` : null,
+        historyLine,
         `🔗 Link xem chi tiết & tệp đính kèm: ${shareUrl}`,
         `----------------------------------------`
     ].filter(Boolean).join('\n');
 
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
         navigator.clipboard.writeText(lines)
-            .then(() => message.success('Đã sao chép tin nhắn Zalo kèm liên kết!'))
+            .then(() => message.success(`Đã sao chép tin nhắn Zalo (Lần ${attemptNumber}) kèm liên kết!`))
             .catch(() => message.error('Không thể sao chép tin nhắn'));
+    }
+}
+
+export async function shareTicketToVendorZalo(
+    ticket: any,
+    options?: {
+        deptName?: string;
+        onLogged?: (result?: any) => void;
+    }
+) {
+    if (!ticket?.id) return;
+    const currentHistory = getVendorSendHistory(ticket);
+    const nextAttempt = currentHistory.length + 1;
+
+    // 1. Copy ngay lập tức vào clipboard khi user click để tránh bị trình duyệt chặn
+    copyTicketZaloMessage(ticket, {
+        deptName: options?.deptName,
+        attempt: nextAttempt,
+        history: currentHistory
+    });
+
+    // 2. Ghi nhận lần gửi vào hệ thống (Async)
+    try {
+        const res = await fetch(`${getBasePath()}/api/error-management/it-requests`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                id: ticket.id,
+                action: 'LOG_VENDOR_SEND',
+                channel: 'ZALO_SHARE',
+                vendorId: ticket.vendorId || null,
+                vendorName: ticket.vendorName || null,
+                note: ticket.it_note || null
+            })
+        });
+        if (res.ok) {
+            const updated = await res.json().catch(() => null);
+            options?.onLogged?.(updated);
+        }
+    } catch (err) {
+        console.error('Lỗi ghi nhận lịch sử gửi Zalo đối tác:', err);
     }
 }
