@@ -7,6 +7,7 @@ import { sendPushNotification } from '@/lib/firebase-admin';
 import { emitEvent } from '@/lib/notificationService';
 import { sendZaloGroupNotification } from '@/lib/zalo';
 import { getCurrentHospitalShift } from '@/lib/shiftUtils';
+import { loadDepartmentShiftContext, syncDepartmentStaffAvailability } from '@/lib/dutySync';
 import { decryptField, prepareStaffForSave } from '@/lib/staffCrypto';
 import { createDeleteSnapshot, SnapshotLimitError } from '@/lib/deleteProtection';
 
@@ -192,14 +193,10 @@ export async function POST(request: Request) {
             ma_khoa = user.ma_khoa; // Ghi đè bằng mã khoa thực tế
         }
 
-        let slug = 'it-request-fields-config';
-        if (targetDepartment === 'VTYT') slug = 'vtyt-request-fields-config';
-        else if (targetDepartment === 'HCQT') slug = 'hcqt-request-fields-config';
-
-        // Lấy cấu hình
-        const configRule = await prisma.specializedRule.findUnique({
-            where: { slug }
-        });
+        // Lấy cấu hình phòng ban & ca làm việc đồng nhất với bảng trực ban
+        const shiftCtx = await loadDepartmentShiftContext(targetDepartment);
+        const itConfigObj = shiftCtx.itConfig;
+        const currentShift = shiftCtx.shiftInfo;
 
         let assignmentMode = 'A';
         let targetBotToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -207,12 +204,12 @@ export async function POST(request: Request) {
         let targetZaloEnabled = false;
         let targetZaloWebhookUrl = process.env.ZALO_WEBHOOK_URL || '';
         let targetMaxConcurrentTasks = 2;
-        let targetMorningStartTime = '07:00';
-        let targetMorningEndTime = '11:30';
-        let targetAfternoonStartTime = '13:30';
-        let targetAfternoonEndTime = '16:50';
-        let targetHolidays: string[] = [];
-        let targetMakeupWorkdays: string[] = [];
+        let targetMorningStartTime = shiftCtx.shiftConfig.morningStart || '07:00';
+        let targetMorningEndTime = shiftCtx.shiftConfig.morningEnd || '11:30';
+        let targetAfternoonStartTime = shiftCtx.shiftConfig.afternoonStart || '13:30';
+        let targetAfternoonEndTime = shiftCtx.shiftConfig.afternoonEnd || '17:00';
+        let targetHolidays: string[] = shiftCtx.shiftConfig.holidays || [];
+        let targetMakeupWorkdays: string[] = shiftCtx.shiftConfig.makeupWorkdays || [];
         let targetNoStaffWarningEnabled = true;
         let targetDutyShiftWarningEnabled = true;
         let targetNoStaffWarningMessage = 'Hiện tại ngoài khung giờ hành chính / kỹ thuật viên đang bận ca trực ngoài viện nên chưa thể tiếp nhận ngay. Yêu cầu của Khoa/Phòng đã được lưu trên hệ thống và chuyển đến nhóm trực. Nếu là sự cố khẩn cấp ảnh hưởng khám chữa bệnh, vui lòng gọi điện thoại trực ban để được hỗ trợ!';
@@ -230,49 +227,31 @@ export async function POST(request: Request) {
         let targetAssigneeSelectAllowedRoles: string[] = [];
         let targetAssigneeSelectAllowedUserIds: string[] = [];
 
-        if (configRule && configRule.logicConfig) {
-            const config: any = configRule.logicConfig;
-            if (!Array.isArray(config)) {
-                assignmentMode = config.assignmentMode || 'A';
-                if (config.telegramBotToken) targetBotToken = config.telegramBotToken;
-                if (config.telegramChatId) targetChatId = config.telegramChatId;
-                if (config.zaloEnabled !== undefined) targetZaloEnabled = Boolean(config.zaloEnabled);
-                if (config.zaloWebhookUrl) targetZaloWebhookUrl = config.zaloWebhookUrl;
-                if (config.maxConcurrentTasks !== undefined) targetMaxConcurrentTasks = Number(config.maxConcurrentTasks);
-                if (config.includeAllUnfinishedTasks !== undefined) targetIncludeAllUnfinishedTasks = Boolean(config.includeAllUnfinishedTasks);
-                if (config.morningStartTime) targetMorningStartTime = config.morningStartTime;
-                if (config.morningEndTime) targetMorningEndTime = config.morningEndTime;
-                if (config.afternoonStartTime) targetAfternoonStartTime = config.afternoonStartTime;
-                if (config.afternoonEndTime) targetAfternoonEndTime = config.afternoonEndTime;
-                else if (config.officeEndTime) targetAfternoonEndTime = config.officeEndTime;
-                if (Array.isArray(config.holidays)) targetHolidays = config.holidays;
-                if (Array.isArray(config.makeupWorkdays)) targetMakeupWorkdays = config.makeupWorkdays;
-                if (config.noStaffWarningEnabled !== undefined) targetNoStaffWarningEnabled = Boolean(config.noStaffWarningEnabled);
-                if (config.dutyShiftWarningEnabled !== undefined) targetDutyShiftWarningEnabled = Boolean(config.dutyShiftWarningEnabled);
-                if (config.noStaffWarningMessage) targetNoStaffWarningMessage = config.noStaffWarningMessage;
-                if (config.noStaffPhone) targetNoStaffPhone = config.noStaffPhone;
-                if (config.officeWarningEnabled !== undefined) targetOfficeWarningEnabled = Boolean(config.officeWarningEnabled);
-                if (config.officeWarningMessage) targetOfficeWarningMessage = config.officeWarningMessage;
-                if (config.officeWarningPhone) targetOfficeWarningPhone = config.officeWarningPhone;
-                if (config.dutyWarningMessage) targetDutyWarningMessage = config.dutyWarningMessage;
-                if (config.dutyWarningPhone) targetDutyWarningPhone = config.dutyWarningPhone;
-                if (config.showStaffListOnWarning !== undefined) targetShowStaffListOnWarning = Boolean(config.showStaffListOnWarning);
-                if (config.showLeadersOnWarning !== undefined) targetShowLeadersOnWarning = Boolean(config.showLeadersOnWarning);
-                if (config.saveAssignReason !== undefined) targetSaveAssignReason = Boolean(config.saveAssignReason);
-                if (config.allowAssigneeSelectOnCreate !== undefined) targetAllowAssigneeSelectOnCreate = Boolean(config.allowAssigneeSelectOnCreate);
-                if (Array.isArray(config.assigneeSelectAllowedRoles)) targetAssigneeSelectAllowedRoles = config.assigneeSelectAllowedRoles;
-                if (Array.isArray(config.assigneeSelectAllowedUserIds)) targetAssigneeSelectAllowedUserIds = config.assigneeSelectAllowedUserIds;
-            }
+        if (Object.keys(itConfigObj).length > 0) {
+            const config: any = itConfigObj;
+            assignmentMode = config.assignmentMode || 'A';
+            if (config.telegramBotToken) targetBotToken = config.telegramBotToken;
+            if (config.telegramChatId) targetChatId = config.telegramChatId;
+            if (config.zaloEnabled !== undefined) targetZaloEnabled = Boolean(config.zaloEnabled);
+            if (config.zaloWebhookUrl) targetZaloWebhookUrl = config.zaloWebhookUrl;
+            if (config.maxConcurrentTasks !== undefined) targetMaxConcurrentTasks = Number(config.maxConcurrentTasks);
+            if (config.includeAllUnfinishedTasks !== undefined) targetIncludeAllUnfinishedTasks = Boolean(config.includeAllUnfinishedTasks);
+            if (config.noStaffWarningEnabled !== undefined) targetNoStaffWarningEnabled = Boolean(config.noStaffWarningEnabled);
+            if (config.dutyShiftWarningEnabled !== undefined) targetDutyShiftWarningEnabled = Boolean(config.dutyShiftWarningEnabled);
+            if (config.noStaffWarningMessage) targetNoStaffWarningMessage = config.noStaffWarningMessage;
+            if (config.noStaffPhone) targetNoStaffPhone = config.noStaffPhone;
+            if (config.officeWarningEnabled !== undefined) targetOfficeWarningEnabled = Boolean(config.officeWarningEnabled);
+            if (config.officeWarningMessage) targetOfficeWarningMessage = config.officeWarningMessage;
+            if (config.officeWarningPhone) targetOfficeWarningPhone = config.officeWarningPhone;
+            if (config.dutyWarningMessage) targetDutyWarningMessage = config.dutyWarningMessage;
+            if (config.dutyWarningPhone) targetDutyWarningPhone = config.dutyWarningPhone;
+            if (config.showStaffListOnWarning !== undefined) targetShowStaffListOnWarning = Boolean(config.showStaffListOnWarning);
+            if (config.showLeadersOnWarning !== undefined) targetShowLeadersOnWarning = Boolean(config.showLeadersOnWarning);
+            if (config.saveAssignReason !== undefined) targetSaveAssignReason = Boolean(config.saveAssignReason);
+            if (config.allowAssigneeSelectOnCreate !== undefined) targetAllowAssigneeSelectOnCreate = Boolean(config.allowAssigneeSelectOnCreate);
+            if (Array.isArray(config.assigneeSelectAllowedRoles)) targetAssigneeSelectAllowedRoles = config.assigneeSelectAllowedRoles;
+            if (Array.isArray(config.assigneeSelectAllowedUserIds)) targetAssigneeSelectAllowedUserIds = config.assigneeSelectAllowedUserIds;
         }
-
-        const currentShift = getCurrentHospitalShift({
-            morningStart: targetMorningStartTime,
-            morningEnd: targetMorningEndTime,
-            afternoonStart: targetAfternoonStartTime,
-            afternoonEnd: targetAfternoonEndTime,
-            holidays: targetHolidays,
-            makeupWorkdays: targetMakeupWorkdays
-        });
 
         if (action === 'TEST_TELEGRAM') {
             const { testBotToken, testChatId } = body;
@@ -558,6 +537,18 @@ export async function POST(request: Request) {
 
         // Nếu Khoa không chọn ai (Khoa không có quyền chọn, nên luôn là null)
         if (!finalAssignee && !isSelfHandling) {
+            // Đồng bộ lại trạng thái nhận việc theo ca hành chính / ca trực thực tế ngay tại thời điểm tạo phiếu
+            // để tránh chia việc nhầm cho người đã hết ca nhưng chưa có ai mở trang duty-roster làm mới.
+            try {
+                await syncDepartmentStaffAvailability({
+                    targetDepartment,
+                    itConfig: shiftCtx.itConfig,
+                    hospitalConfig: shiftCtx.hospitalConfig,
+                });
+            } catch (syncErr) {
+                console.error('Lỗi đồng bộ trạng thái trực trước khi phân công tự động:', syncErr);
+            }
+
             if (assignmentMode === 'C' || assignmentMode === 'D') {
                 // Lọc những người có thể nhận việc (đang bật trực ban, không bị khóa nhận việc, không phải người tạo)
                 const availableUsers = await prisma.user.findMany({
