@@ -1,4 +1,5 @@
-import { message } from 'antd';
+import React from 'react';
+import { Button, message, Modal } from 'antd';
 import dayjs from 'dayjs';
 import { getBasePath } from '@/utils/config';
 
@@ -244,7 +245,7 @@ export function copyTicketZaloMessage(
     }
 }
 
-export async function shareTicketToVendorZalo(
+export function shareTicketToVendorZalo(
     ticket: any,
     options?: {
         deptName?: string;
@@ -253,34 +254,134 @@ export async function shareTicketToVendorZalo(
 ) {
     if (!ticket?.id) return;
     const currentHistory = getVendorSendHistory(ticket);
-    const nextAttempt = currentHistory.length + 1;
+    const currentAttempt = currentHistory.length;
+    const nextAttempt = currentAttempt + 1;
+    const lastSent = currentAttempt > 0 ? currentHistory[currentAttempt - 1] : null;
+    const vendorName = ticket.vendorName || 'Đối tác ngoài';
+    const issueSummary = ticket.ten_loi || 'Yêu cầu hỗ trợ kỹ thuật';
 
-    // 1. Copy ngay lập tức vào clipboard khi user click để tránh bị trình duyệt chặn
-    copyTicketZaloMessage(ticket, {
-        deptName: options?.deptName,
-        attempt: nextAttempt,
-        history: currentHistory
+    const confirmTitle =
+        nextAttempt >= 3
+            ? `🚨 Xác nhận gửi nhắc KHẨN CẤP (Lần ${nextAttempt})`
+            : nextAttempt === 2
+              ? `🔔 Xác nhận gửi nhắc đối tác (Lần 2)`
+              : `📋 Xác nhận gửi Zalo đối tác (Lần 1)`;
+
+    const okButtonClass =
+        nextAttempt >= 3
+            ? '!bg-red-600 hover:!bg-red-700 !border-red-600'
+            : nextAttempt === 2
+              ? '!bg-orange-500 hover:!bg-orange-600 !border-orange-500'
+              : '!bg-blue-600 hover:!bg-blue-500 !border-blue-600';
+
+    let modalInstance: { destroy: () => void } | null = null;
+
+    modalInstance = Modal.confirm({
+        title: confirmTitle,
+        centered: true,
+        width: 480,
+        okText: `Xác nhận gửi & Tăng Lần ${nextAttempt}`,
+        cancelText: 'Hủy',
+        okButtonProps: {
+            className: okButtonClass,
+        },
+        content: React.createElement(
+            'div',
+            { className: 'space-y-2.5 pt-1 text-slate-700 text-[13px]' },
+            React.createElement(
+                'div',
+                { className: 'rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1' },
+                React.createElement(
+                    'div',
+                    null,
+                    React.createElement('span', { className: 'font-semibold text-slate-800' }, 'Đơn vị: '),
+                    vendorName
+                ),
+                React.createElement(
+                    'div',
+                    { className: 'line-clamp-2' },
+                    React.createElement('span', { className: 'font-semibold text-slate-800' }, 'Sự cố: '),
+                    issueSummary
+                ),
+                currentAttempt > 0
+                    ? React.createElement(
+                          'div',
+                          { className: 'text-xs text-amber-700 font-medium pt-0.5' },
+                          `Lịch sử hiện tại: Đã gửi ${currentAttempt} lần`,
+                          lastSent?.sentAt ? ` (gần nhất: ${dayjs(lastSent.sentAt).format('DD/MM HH:mm')})` : ''
+                      )
+                    : React.createElement(
+                          'div',
+                          { className: 'text-xs text-blue-600 font-medium pt-0.5' },
+                          'Đây là lần gửi Zalo đầu tiên (Lần 1) cho đối tác.'
+                      )
+            ),
+            React.createElement(
+                'div',
+                { className: 'text-xs text-slate-500 leading-relaxed' },
+                `Chỉ bấm "Xác nhận gửi & Tăng Lần ${nextAttempt}" khi bạn thực sự gửi lại cho đối tác. Hệ thống sẽ sao chép tin nhắn và lưu lịch sử Lần ${nextAttempt}.`
+            ),
+            currentAttempt > 0
+                ? React.createElement(
+                      'div',
+                      { className: 'pt-2 border-t border-slate-100 flex items-center justify-between gap-2' },
+                      React.createElement(
+                          'span',
+                          { className: 'text-xs text-slate-500' },
+                          'Chỉ muốn lấy lại nội dung cũ?'
+                      ),
+                      React.createElement(
+                          Button,
+                          {
+                              size: 'small',
+                              type: 'default',
+                              className: 'text-xs',
+                              onClick: () => {
+                                  copyTicketZaloMessage(ticket, {
+                                      deptName: options?.deptName,
+                                      attempt: currentAttempt,
+                                      history: currentHistory,
+                                  });
+                                  modalInstance?.destroy();
+                              },
+                          },
+                          `Chỉ copy Lần ${currentAttempt} (không nhảy số)`
+                      )
+                  )
+                : null
+        ),
+        onOk: async () => {
+            // 1. Copy ngay vào clipboard trong thao tác xác nhận của người dùng
+            copyTicketZaloMessage(ticket, {
+                deptName: options?.deptName,
+                attempt: nextAttempt,
+                history: currentHistory,
+            });
+
+            // 2. Ghi nhận lần gửi mới vào hệ thống sau khi người dùng đã xác nhận
+            try {
+                const res = await fetch(`${getBasePath()}/api/error-management/it-requests`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id: ticket.id,
+                        action: 'LOG_VENDOR_SEND',
+                        channel: 'ZALO_SHARE',
+                        vendorId: ticket.vendorId || null,
+                        vendorName: ticket.vendorName || null,
+                        note: ticket.it_note || null,
+                    }),
+                });
+                if (res.ok) {
+                    const updated = await res.json().catch(() => null);
+                    options?.onLogged?.(updated);
+                } else {
+                    message.warning('Đã sao chép tin nhắn nhưng chưa lưu được lịch sử lần gửi lên máy chủ.');
+                }
+            } catch (err) {
+                console.error('Lỗi ghi nhận lịch sử gửi Zalo đối tác:', err);
+                message.warning('Đã sao chép tin nhắn nhưng gặp lỗi kết nối khi lưu lịch sử lần gửi.');
+            }
+        },
     });
-
-    // 2. Ghi nhận lần gửi vào hệ thống (Async)
-    try {
-        const res = await fetch(`${getBasePath()}/api/error-management/it-requests`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                id: ticket.id,
-                action: 'LOG_VENDOR_SEND',
-                channel: 'ZALO_SHARE',
-                vendorId: ticket.vendorId || null,
-                vendorName: ticket.vendorName || null,
-                note: ticket.it_note || null
-            })
-        });
-        if (res.ok) {
-            const updated = await res.json().catch(() => null);
-            options?.onLogged?.(updated);
-        }
-    } catch (err) {
-        console.error('Lỗi ghi nhận lịch sử gửi Zalo đối tác:', err);
-    }
 }
