@@ -7,7 +7,7 @@ import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { Ticket } from '../types';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory } from '../utils/shareUtils';
+import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { getDefaultPagination } from '@/utils/pagination';
 import { TicketCardList } from './TicketCardList';
 import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
@@ -413,19 +413,20 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                 </Tooltip>
                                 {(() => {
                                     const nextAttempt = getVendorSendHistory(record).length + 1;
+                                    const zaloMeta = getZaloShareButtonMeta(nextAttempt);
                                     return (
-                                        <Tooltip title={`Sao chép tin nhắn Zalo gửi nhắc Lần ${nextAttempt} & lưu lịch sử`}>
+                                        <Tooltip title={zaloMeta.tooltipText}>
                                             <Button
                                                 size="small"
                                                 type="text"
-                                                className="h-5 px-1.5 text-[11px] text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 flex items-center gap-0.5 border border-blue-200 rounded font-medium"
+                                                className={zaloMeta.compactClassName}
                                                 icon={<ShareAltOutlined className="text-[10px]" />}
                                                 onClick={() => shareTicketToVendorZalo(record, {
                                                     deptName: dept?.ten_khoa,
                                                     onLogged: () => onFetchTickets()
                                                 })}
                                             >
-                                                Zalo ({nextAttempt})
+                                                {zaloMeta.shortText}
                                             </Button>
                                         </Tooltip>
                                     );

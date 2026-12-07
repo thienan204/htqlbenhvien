@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { Ticket, ITUser, VendorItem } from '../types';
 import { PasteImageTextArea, AttachmentItem } from './PasteImageTextArea';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory } from '../utils/shareUtils';
+import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
 
 interface TicketActionModalProps {
@@ -537,11 +537,13 @@ export const TicketActionModal: React.FC<TicketActionModalProps> = ({
                                     </Button>
                                     {(() => {
                                         const nextAttempt = getVendorSendHistory(ticket).length + 1;
+                                        const zaloMeta = getZaloShareButtonMeta(nextAttempt);
                                         return (
                                             <Button
                                                 size="small"
                                                 type="primary"
                                                 icon={<ShareAltOutlined />}
+                                                title={zaloMeta.tooltipText}
                                                 onClick={() => {
                                                     const currentValues = actionForm.getFieldsValue();
                                                     const mergedTicket = {
@@ -554,9 +556,9 @@ export const TicketActionModal: React.FC<TicketActionModalProps> = ({
                                                     };
                                                     shareTicketToVendorZalo(mergedTicket);
                                                 }}
-                                                className="text-xs bg-blue-600 hover:bg-blue-500 rounded-lg font-medium"
+                                                className={zaloMeta.modalClassName}
                                             >
-                                                Sao chép Zalo (Lần {nextAttempt})
+                                                {zaloMeta.modalText}
                                             </Button>
                                         );
                                     })()}

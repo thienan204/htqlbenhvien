@@ -106,6 +106,64 @@ export function copyTicketShareLink(ticketId: string) {
     }
 }
 
+export interface ZaloShareButtonMeta {
+    emoji: string;
+    shortText: string;
+    modalText: string;
+    tooltipText: string;
+    compactClassName: string;
+    iconOnlyTextClassName: string;
+    iconOutlinedClassName: string;
+    modalClassName: string;
+}
+
+const STEP_EMOJIS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+
+function getStepEmoji(step: number): string {
+    return STEP_EMOJIS[step - 1] || '#️⃣';
+}
+
+export function getZaloShareButtonMeta(attempt: number): ZaloShareButtonMeta {
+    const safeAttempt = attempt >= 1 ? attempt : 1;
+
+    if (safeAttempt === 2) {
+        return {
+            emoji: '🔔',
+            shortText: '🔔 Zalo (Lần 2)',
+            modalText: '🔔 Sao chép Zalo (Nhắc lần 2)',
+            tooltipText: 'Sao chép tin nhắn Zalo gửi nhắc Lần 2 (Đề nghị ưu tiên) & lưu lịch sử',
+            compactClassName: 'h-5 px-1.5 text-[11px] !text-orange-700 hover:!text-orange-800 !bg-orange-50 hover:!bg-orange-100 inline-flex items-center gap-0.5 !border !border-orange-300 rounded font-semibold',
+            iconOnlyTextClassName: 'h-6 w-6 p-0 !text-orange-600 hover:!text-orange-700 !bg-orange-50 hover:!bg-orange-100 !border !border-orange-300',
+            iconOutlinedClassName: '!text-orange-600 !bg-orange-50 !border-orange-300 hover:!bg-orange-100',
+            modalClassName: 'text-xs !bg-orange-500 hover:!bg-orange-600 !border-orange-500 !text-white rounded-lg font-semibold',
+        };
+    }
+
+    if (safeAttempt >= 3) {
+        return {
+            emoji: '🚨',
+            shortText: `🚨 Zalo (Lần ${safeAttempt})`,
+            modalText: `🚨 Sao chép Zalo (Khẩn lần ${safeAttempt})`,
+            tooltipText: `Sao chép tin nhắn Zalo KHẨN CẤP gửi nhắc Lần ${safeAttempt} & lưu lịch sử`,
+            compactClassName: 'h-5 px-1.5 text-[11px] !text-red-700 hover:!text-red-800 !bg-red-50 hover:!bg-red-100 inline-flex items-center gap-0.5 !border !border-red-300 rounded font-bold',
+            iconOnlyTextClassName: 'h-6 w-6 p-0 !text-red-600 hover:!text-red-700 !bg-red-50 hover:!bg-red-100 !border !border-red-300',
+            iconOutlinedClassName: '!text-red-600 !bg-red-50 !border-red-300 hover:!bg-red-100',
+            modalClassName: 'text-xs !bg-red-600 hover:!bg-red-700 !border-red-600 !text-white rounded-lg font-bold',
+        };
+    }
+
+    return {
+        emoji: '📋',
+        shortText: 'Zalo (1)',
+        modalText: 'Sao chép Zalo (Lần 1)',
+        tooltipText: 'Sao chép tin nhắn Zalo gửi Lần 1 & lưu lịch sử',
+        compactClassName: 'h-5 px-1.5 text-[11px] !text-blue-600 hover:!text-blue-700 !bg-blue-50 hover:!bg-blue-100 inline-flex items-center gap-0.5 !border !border-blue-200 rounded font-medium',
+        iconOnlyTextClassName: 'h-6 w-6 p-0 !text-blue-600 hover:!text-blue-700 hover:!bg-blue-50',
+        iconOutlinedClassName: '!text-blue-600 !border-blue-200 hover:!bg-blue-50',
+        modalClassName: 'text-xs !bg-blue-600 hover:!bg-blue-500 !border-blue-600 !text-white rounded-lg font-medium',
+    };
+}
+
 export function copyTicketZaloMessage(
     ticket: any,
     options?: {
@@ -122,18 +180,48 @@ export function copyTicketZaloMessage(
     const historyList = options?.history || getVendorSendHistory(ticket);
     const attemptNumber = options?.attempt ?? (historyList.length > 0 ? historyList.length : 1);
 
-    const headerTitle = attemptNumber >= 2
-        ? `🔔 YÊU CẦU HỖ TRỢ KỸ THUẬT GỬI ĐỐI TÁC - GỬI NHẮC LẦN ${attemptNumber}`
-        : `📋 YÊU CẦU HỖ TRỢ KỸ THUẬT GỬI ĐỐI TÁC (LẦN 1)`;
+    const headerLines =
+        attemptNumber >= 3
+            ? [
+                  `🚨════════════════════════════🚨`,
+                  `🚨🔥🔥 【KHẨN CẤP - GỬI NHẮC LẦN ${attemptNumber}】 🔥🔥🚨`,
+                  `🏥 [BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN]`,
+                  `❗ Sự cố đã qua ${attemptNumber - 1} lần gửi nhưng vẫn chưa được khắc phục, kính đề nghị Quý đối tác khẩn trương phối hợp xử lý!`,
+                  `🚨════════════════════════════🚨`,
+              ]
+            : attemptNumber === 2
+              ? [
+                    `════════════════════════════`,
+                    `🔶🔴 【GỬI NHẮC LẦN 2 - ĐỀ NGHỊ ƯU TIÊN】 🔴🔶`,
+                    `🏥 [BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN]`,
+                    `⚠️ Sự cố đã gửi lần 1 nhưng chưa xử lý dứt điểm, kính đề nghị Quý đối tác ưu tiên kiểm tra sớm.`,
+                    `════════════════════════════`,
+                ]
+              : [
+                    `🏥 [BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN]`,
+                    `📋 YÊU CẦU HỖ TRỢ KỸ THUẬT GỬI ĐỐI TÁC (LẦN 1)`,
+                    `----------------------------------------`,
+                ];
 
-    const historyLine = historyList.length > 0 && attemptNumber >= 2
-        ? `🕒 Lịch sử các lần gửi trước: ${historyList.map(h => `Lần ${h.attempt} (${dayjs(h.sentAt).format('DD/MM HH:mm')})`).join(' → ')} → Lần ${attemptNumber} (${dayjs().format('DD/MM HH:mm')})`
-        : null;
+    let historyBlock: string | null = null;
+    if (attemptNumber >= 2) {
+        const previousLogs = historyList.filter(h => h.attempt < attemptNumber);
+        const currentLog = historyList.find(h => h.attempt === attemptNumber);
+        const currentTimeStr = dayjs(currentLog?.sentAt || undefined).format('DD/MM/YYYY HH:mm');
+        const historyItems = [
+            ...previousLogs.map(
+                h => `   ${getStepEmoji(h.attempt)} Lần ${h.attempt}: ${dayjs(h.sentAt).format('DD/MM/YYYY HH:mm')}${h.sentByName ? ` (${h.sentByName})` : ''}`
+            ),
+            `   🔴 Lần ${attemptNumber} (Hiện tại): ${currentTimeStr}${currentLog?.sentByName ? ` (${currentLog.sentByName})` : ''}`,
+        ];
+        historyBlock = [
+            `📊 LỊCH SỬ CÁC LẦN GỬI (${attemptNumber} LẦN):`,
+            ...historyItems,
+        ].join('\n');
+    }
 
     const lines = [
-        `🏥 [BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN]`,
-        headerTitle,
-        `----------------------------------------`,
+        ...headerLines,
         `🏢 Đơn vị phụ trách: ${ticket.vendorName || 'Đối tác ngoài'}`,
         `📌 Sự cố: ${ticket.ten_loi || 'Hỗ trợ kỹ thuật'}`,
         ticket.ma_ba ? `📄 Mã Bệnh Án: ${ticket.ma_ba}` : null,
@@ -144,9 +232,9 @@ export function copyTicketZaloMessage(
         ticket.vendorExpectedReturnAt ? `⏰ Hạn hoàn thành: ${dayjs(ticket.vendorExpectedReturnAt).format('DD/MM/YYYY')}` : null,
         ticket.vendorTicketCode ? `🎫 Mã ticket hãng: ${ticket.vendorTicketCode}` : null,
         ticket.vendorResponse ? `💬 Ý kiến / Phản hồi từ đối tác: ${ticket.vendorResponse}` : null,
-        historyLine,
+        historyBlock,
         `🔗 Link xem chi tiết & tệp đính kèm: ${shareUrl}`,
-        `----------------------------------------`
+        attemptNumber >= 2 ? `════════════════════════════` : `----------------------------------------`
     ].filter(Boolean).join('\n');
 
     if (typeof navigator !== 'undefined' && navigator.clipboard) {

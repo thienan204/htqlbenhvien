@@ -39,6 +39,7 @@ import {
     copyTicketShareLink, 
     shareTicketToVendorZalo,
     getVendorSendHistory,
+    getZaloShareButtonMeta,
     copyVendorTasksShareLink,
     copyVendorTasksZaloSummary,
     getVendorTasksShareUrl
@@ -340,15 +341,23 @@ function VendorTasksContent() {
                                         onClick={() => copyTicketShareLink(record.id)} 
                                     />
                                 </Tooltip>
-                                <Tooltip title={`Sao chép tin nhắn Zalo gửi Lần ${getVendorSendHistory(record).length + 1} & lưu lịch sử`}>
-                                    <Button 
-                                        size="small" 
-                                        type="text" 
-                                        className="h-6 w-6 p-0 text-blue-600 hover:text-blue-700 hover:bg-blue-50"
-                                        icon={<ShareAltOutlined />} 
-                                        onClick={() => shareTicketToVendorZalo(record, { deptName: dept?.ten_khoa, onLogged: () => fetchTickets() })} 
-                                    />
-                                </Tooltip>
+                                {(() => {
+                                    const nextAttempt = getVendorSendHistory(record).length + 1;
+                                    const zaloMeta = getZaloShareButtonMeta(nextAttempt);
+                                    return (
+                                        <Tooltip title={zaloMeta.tooltipText}>
+                                            <Button 
+                                                size="small" 
+                                                type="text" 
+                                                className={nextAttempt >= 2 ? `${zaloMeta.iconOnlyTextClassName} w-auto px-1.5 text-[11px] font-semibold` : zaloMeta.iconOnlyTextClassName}
+                                                icon={<ShareAltOutlined />} 
+                                                onClick={() => shareTicketToVendorZalo(record, { deptName: dept?.ten_khoa, onLogged: () => fetchTickets() })} 
+                                            >
+                                                {nextAttempt >= 2 ? `${zaloMeta.emoji} ${nextAttempt}` : null}
+                                            </Button>
+                                        </Tooltip>
+                                    );
+                                })()}
                             </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1">
@@ -542,15 +551,23 @@ function VendorTasksContent() {
                             {record.status === 'RESOLVED' ? 'Xem lại' : 'Cập nhật / Nhận'}
                         </Button>
                         <div className="flex items-center gap-1 w-full justify-center">
-                            <Tooltip title={`Sao chép tin nhắn Zalo gửi nhắc Lần ${getVendorSendHistory(record).length + 1} & lưu lịch sử`}>
-                                <Button
-                                    size="small"
-                                    type="default"
-                                    className="text-blue-600 border-blue-200 hover:bg-blue-50"
-                                    icon={<ShareAltOutlined />}
-                                    onClick={() => shareTicketToVendorZalo(record, { deptName: dept?.ten_khoa, onLogged: () => fetchTickets() })}
-                                />
-                            </Tooltip>
+                            {(() => {
+                                const nextAttempt = getVendorSendHistory(record).length + 1;
+                                const zaloMeta = getZaloShareButtonMeta(nextAttempt);
+                                return (
+                                    <Tooltip title={zaloMeta.tooltipText}>
+                                        <Button
+                                            size="small"
+                                            type="default"
+                                            className={nextAttempt >= 2 ? `${zaloMeta.iconOutlinedClassName} px-2 text-xs font-semibold` : zaloMeta.iconOutlinedClassName}
+                                            icon={<ShareAltOutlined />}
+                                            onClick={() => shareTicketToVendorZalo(record, { deptName: dept?.ten_khoa, onLogged: () => fetchTickets() })}
+                                        >
+                                            {nextAttempt >= 2 ? `${zaloMeta.emoji} Lần ${nextAttempt}` : null}
+                                        </Button>
+                                    </Tooltip>
+                                );
+                            })()}
                             <Badge count={record.unreadMessageCount || 0} size="small" offset={[-4, 4]}>
                                 <Button 
                                     size="small" 

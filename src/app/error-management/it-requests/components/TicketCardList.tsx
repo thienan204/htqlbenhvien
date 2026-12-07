@@ -29,7 +29,7 @@ dayjs.locale('vi');
 import { Ticket } from '../types';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
-import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory } from '../utils/shareUtils';
+import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { PhoneCallActions } from '@/components/common/PhoneCallActions';
 import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
@@ -375,20 +375,25 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                                     </span>
                                                 )}
                                                 <VendorSendHistoryBadge ticket={ticket} />
-                                                {ticket.status === 'WAITING_VENDOR' && (
-                                                    <Button
-                                                        size="small"
-                                                        type="text"
-                                                        className="h-5 px-1.5 text-[11px] text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 inline-flex items-center gap-0.5 border border-blue-200 rounded font-medium"
-                                                        icon={<ShareAltOutlined className="text-[10px]" />}
-                                                        onClick={() => shareTicketToVendorZalo(ticket, {
-                                                            deptName: dept?.ten_khoa,
-                                                            onLogged: () => onFetchTickets()
-                                                        })}
-                                                    >
-                                                        Zalo ({getVendorSendHistory(ticket).length + 1})
-                                                    </Button>
-                                                )}
+                                                {ticket.status === 'WAITING_VENDOR' && (() => {
+                                                    const nextAttempt = getVendorSendHistory(ticket).length + 1;
+                                                    const zaloMeta = getZaloShareButtonMeta(nextAttempt);
+                                                    return (
+                                                        <Button
+                                                            size="small"
+                                                            type="text"
+                                                            title={zaloMeta.tooltipText}
+                                                            className={zaloMeta.compactClassName}
+                                                            icon={<ShareAltOutlined className="text-[10px]" />}
+                                                            onClick={() => shareTicketToVendorZalo(ticket, {
+                                                                deptName: dept?.ten_khoa,
+                                                                onLogged: () => onFetchTickets()
+                                                            })}
+                                                        >
+                                                            {zaloMeta.shortText}
+                                                        </Button>
+                                                    );
+                                                })()}
                                             </div>
                                             {vResp && (
                                                 <div className="text-[11px] text-emerald-900 bg-emerald-50 px-2 py-1 rounded-lg border border-emerald-200 flex items-start gap-1">
