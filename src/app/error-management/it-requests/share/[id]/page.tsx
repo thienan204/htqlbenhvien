@@ -21,6 +21,7 @@ import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
+import { VendorShareChatSection } from './VendorShareChatSection';
 
 export default function TicketSharePage() {
     const params = useParams();
@@ -326,6 +327,12 @@ export default function TicketSharePage() {
                         </div>
                     </Card>
                 )}
+
+                {/* Khung Chat Trao đổi trực tiếp CNTT <-> Đối tác */}
+                <VendorShareChatSection
+                    ticketId={ticket.id}
+                    vendorName={ticket.vendorName}
+                />
 
                 {/* Footer chân trang */}
                 <div className="text-center text-xs text-slate-400 py-4 space-y-1">

@@ -525,9 +525,14 @@ export const TicketChatModal: React.FC<TicketChatModalProps> = ({ visible, ticke
         }
 
         const isMe = msg.senderId === user?.id;
+        const isHospitalRole = ['ADMIN', 'CNTT', 'VTYT', 'HCQT'].includes(msg.senderRole || '');
 
         // 2. Đối tác bên ngoài (HIS / PACS / Thiết bị ...)
-        if (msg.vendorName || (msg.channel === 'VENDOR' && !msg.senderName?.includes(user?.name))) {
+        if (
+            msg.senderId === 'EXTERNAL_VENDOR' ||
+            msg.senderRole === 'VENDOR' ||
+            (!isMe && !isHospitalRole && (msg.vendorName || msg.channel === 'VENDOR'))
+        ) {
             const vName = msg.vendorName || ticket?.vendorName;
             return {
                 isSystem: false,
