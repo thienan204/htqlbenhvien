@@ -20,19 +20,6 @@ export function getVendorSendHistory(ticket: any): VendorSendLogItem[] {
     if (Array.isArray(raw) && raw.length > 0) {
         return raw;
     }
-    if (ticket.status === 'WAITING_VENDOR' || ticket.vendorSentAt || ticket.vendorName || ticket.vendorId) {
-        return [
-            {
-                attempt: 1,
-                sentAt: ticket.vendorSentAt || ticket.updatedAt || ticket.createdAt,
-                sentByName: ticket.assigneeName || 'Kỹ thuật CNTT',
-                vendorId: ticket.vendorId || null,
-                vendorName: ticket.vendorName || 'Đối tác ngoài',
-                channel: 'STATUS_UPDATE',
-                note: ticket.it_note || null
-            }
-        ];
-    }
     return [];
 }
 

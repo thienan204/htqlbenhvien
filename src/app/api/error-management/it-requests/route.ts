@@ -1325,21 +1325,7 @@ export async function PUT(request: Request) {
 
         if (action === 'LOG_VENDOR_SEND') {
             const existingDyn = (ticket.dynamicFields as Record<string, any>) || {};
-            let history: any[] = Array.isArray(existingDyn.vendorSendHistory) ? [...existingDyn.vendorSendHistory] : [];
-
-            // Nếu là phiếu cũ đã gửi đối tác trước khi có lịch sử -> tự giữ mốc cũ làm Lần 1
-            if (history.length === 0 && (ticket.status === 'WAITING_VENDOR' || ticket.vendorSentAt || ticket.vendorName || ticket.vendorId)) {
-                history.push({
-                    attempt: 1,
-                    sentAt: (ticket.vendorSentAt || ticket.updatedAt || ticket.createdAt).toISOString(),
-                    sentById: ticket.assigneeId || undefined,
-                    sentByName: 'Kỹ thuật CNTT',
-                    vendorId: ticket.vendorId || null,
-                    vendorName: ticket.vendorName || 'Đối tác ngoài',
-                    channel: 'STATUS_UPDATE',
-                    note: ticket.it_note || null
-                });
-            }
+            const history: any[] = Array.isArray(existingDyn.vendorSendHistory) ? [...existingDyn.vendorSendHistory] : [];
 
             const nextAttempt = history.length + 1;
             const targetVendorName = vendorName || ticket.vendorName || 'Đối tác ngoài';
@@ -1480,34 +1466,9 @@ export async function PUT(request: Request) {
 
         let vendorSentAt = ticket.vendorSentAt;
         const existingDynForVendor = (ticket.dynamicFields as Record<string, any>) || {};
-        let updatedVendorHistory: any[] | undefined = undefined;
 
         if (newStatus === 'WAITING_VENDOR' && ticket.status !== 'WAITING_VENDOR') {
-            vendorSentAt = new Date();
-            const currentHistory: any[] = Array.isArray(existingDynForVendor.vendorSendHistory)
-                ? [...existingDynForVendor.vendorSendHistory]
-                : [];
-
-            const targetVName = vendorName || ticket.vendorName || 'Đối tác ngoài';
-            const lastEntry = currentHistory[currentHistory.length - 1];
-            const recentlyLoggedZalo = lastEntry &&
-                lastEntry.channel === 'ZALO_SHARE' &&
-                lastEntry.vendorName === targetVName &&
-                (Date.now() - new Date(lastEntry.sentAt).getTime()) < 10 * 60 * 1000;
-
-            if (!recentlyLoggedZalo) {
-                currentHistory.push({
-                    attempt: currentHistory.length + 1,
-                    sentAt: new Date().toISOString(),
-                    sentById: user.id,
-                    sentByName: (user as any).name || user.username || 'Kỹ thuật viên',
-                    vendorId: vendorId !== undefined ? vendorId : (ticket.vendorId || null),
-                    vendorName: targetVName,
-                    channel: 'STATUS_UPDATE',
-                    note: it_note !== undefined ? it_note : ticket.it_note
-                });
-            }
-            updatedVendorHistory = currentHistory;
+            vendorSentAt = vendorSentAt || new Date();
         }
 
         const updated = await prisma.iTRequest.update({
@@ -1520,7 +1481,6 @@ export async function PUT(request: Request) {
                     ...(dynamicFields !== undefined ? dynamicFields : {}),
                     ...(newStatus === 'PAUSED' && pauseReason ? { 'Lý do tạm dừng': pauseReason, pauseReason } : {}),
                     ...(vendorResponse !== undefined ? { vendorResponse, 'Phản hồi của đối tác': vendorResponse } : {}),
-                    ...(updatedVendorHistory !== undefined ? { vendorSendHistory: updatedVendorHistory } : {}),
                 },
                 assigneeId: assigneeId !== undefined ? assigneeId : ticket.assigneeId,
                 isFocusTask: isFocusTask !== undefined ? Boolean(isFocusTask) : ticket.isFocusTask,

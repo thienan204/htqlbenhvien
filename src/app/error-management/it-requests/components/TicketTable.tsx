@@ -399,7 +399,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                 );
                             })()}
                             <VendorSendHistoryBadge ticket={record} />
-                            <div className="flex items-center gap-1 mt-0.5">
+                            <div className="flex flex-col items-start gap-1 mt-0.5">
                                 <Tooltip title="Sao chép Link xem phiếu gửi đối tác">
                                     <Button
                                         size="small"
