@@ -29,7 +29,7 @@ const DuplicateBedConfigInput = ({ value, onChange }: { value?: string, onChange
                     bed: parsed.fields?.bed || 'MA_GIUONG',
                     startTime: parsed.fields?.startTime || 'NGAY_YL',
                     endTime: parsed.fields?.endTime || 'NGAY_KQ',
-                    rateField: parsed.fields?.rate || parsed.rateField || 'TYLE_TT_DV',
+                    rateField: parsed.fields?.rate !== undefined ? parsed.fields.rate : (parsed.rateField !== undefined ? parsed.rateField : 'TYLE_TT_DV'),
                     maNhom: parsed.filter?.MA_NHOM !== undefined ? parsed.filter.MA_NHOM : 15,
                     tyleTtDv: parsed.filter?.TYLE_TT_DV || '',
                     includeServices: parsed.filter?.MA_DICH_VU_INCLUDE || [],
@@ -92,7 +92,7 @@ const DuplicateBedConfigInput = ({ value, onChange }: { value?: string, onChange
                     department: "MA_KHOA",
                     startTime: newState.startTime,
                     endTime: newState.endTime,
-                    rate: newState.rateField || 'TYLE_TT_DV'
+                    rate: newState.rateField !== undefined ? newState.rateField : ''
                 },
                 filter: filter,
                 toleranceMinutes: Number(newState.tolerance),
@@ -190,17 +190,18 @@ const DuplicateBedConfigInput = ({ value, onChange }: { value?: string, onChange
                     <Select
                         mode="tags"
                         maxCount={1}
-                        value={state.rateField ? [state.rateField] : ['TYLE_TT_DV']}
-                        onChange={(v) => handleChange('rateField', v[0] || 'TYLE_TT_DV')}
+                        allowClear
+                        value={state.rateField ? [state.rateField] : []}
+                        onChange={(v) => handleChange('rateField', v?.[0] || '')}
                         className="w-full"
-                        placeholder="VD: TYLE_TT_DV, TYLE_TT_BH, TYLE_TT..."
+                        placeholder="Để trống nếu không xét nằm ghép (báo lỗi hết)..."
                         options={[
                             { label: 'TYLE_TT_DV (Tỷ lệ TT Dịch Vụ - Mặc định)', value: 'TYLE_TT_DV' },
                             { label: 'TYLE_TT_BH (Tỷ lệ TT BHYT)', value: 'TYLE_TT_BH' },
                             { label: 'TYLE_TT (Tỷ lệ Thanh Toán)', value: 'TYLE_TT' }
                         ]}
                     />
-                    <div className="text-xs text-slate-400 mt-1">Trường XML3 chứa tỷ lệ thanh toán (Dùng kiểm tra nằm ghép: 50%, 30%).</div>
+                    <div className="text-xs text-slate-400 mt-1">Chọn trường XML3 chứa tỷ lệ (VD: TYLE_TT_DV) để tự động bỏ qua nằm ghép hợp lệ (50%, 30%). Để trống nếu muốn bắt lỗi toàn bộ ca trùng.</div>
                 </div>
                 <div>
                     <label className="block text-xs font-semibold text-slate-500 mb-1">Quy tắc Nằm ghép Tự động</label>

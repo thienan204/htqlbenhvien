@@ -524,9 +524,9 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                             const maBs = item.MA_BS || item.MA_BAC_SI || '';
                             const nguoiThucHien = item.NGUOI_THUC_HIEN || '';
 
-                            const rateFieldName = fields?.rate || 'TYLE_TT_DV';
-                            const dynamicRate = item[rateFieldName] !== undefined && item[rateFieldName] !== '' 
-                                ? item[rateFieldName] 
+                            const rateFieldName = fields?.rate !== undefined ? fields.rate : 'TYLE_TT_DV';
+                            const dynamicRate = rateFieldName && item[rateFieldName] !== undefined && item[rateFieldName] !== ''
+                                ? item[rateFieldName]
                                 : (item.TYLE_TT_DV !== undefined && item.TYLE_TT_DV !== '' ? item.TYLE_TT_DV : (item.TYLE_TT_BH || ''));
 
                             keyValues.forEach((keyValue, kIndex) => {
@@ -595,7 +595,12 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                 if (ignoreNullValues && groupKeyStr === 'null') return;
                 const key = groupKeyStr;
                 if (!groups[key]) groups[key] = [];
-                groups[key].push(item);
+                groups[key].push({
+                    ...item,
+                    _maxOverlap: undefined,
+                    _overlapStr: undefined,
+                    ERROR_NOTE: undefined
+                });
             });
 
             const duplicateItems: any[] = [];
@@ -650,16 +655,17 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                             const maxStart = new Date(Math.max(curr._start.getTime(), next._start.getTime()));
                             const minEnd = new Date(Math.min(curr._end.getTime(), next._end.getTime()));
                             const overlapStr = `${dayjs(maxStart).format('DD/MM/YYYY HH:mm')} đến ${dayjs(minEnd).format('DD/MM/YYYY HH:mm')}`;
+                            const safeOverlapMinutes = Math.max(0, Math.ceil(overlapMinutes));
 
-                            if (!curr._overlapStr || Math.ceil(overlapMinutes) >= (curr._maxOverlap || 0)) {
+                            if (!curr._overlapStr || safeOverlapMinutes >= (curr._maxOverlap ?? -1)) {
                                 curr._overlapStr = overlapStr;
                             }
-                            if (!next._overlapStr || Math.ceil(overlapMinutes) >= (next._maxOverlap || 0)) {
+                            if (!next._overlapStr || safeOverlapMinutes >= (next._maxOverlap ?? -1)) {
                                 next._overlapStr = overlapStr;
                             }
 
-                            curr._maxOverlap = Math.max(curr._maxOverlap || 0, Math.ceil(overlapMinutes));
-                            next._maxOverlap = Math.max(next._maxOverlap || 0, Math.ceil(overlapMinutes));
+                            curr._maxOverlap = Math.max(curr._maxOverlap ?? 0, safeOverlapMinutes);
+                            next._maxOverlap = Math.max(next._maxOverlap ?? 0, safeOverlapMinutes);
                         }
                     }
                 }
@@ -686,12 +692,14 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                     }
 
                     if (component.length > 1) {
-                        // Kiểm tra quy tắc nằm ghép theo tỷ lệ BHYT
+                        // Kiểm tra quy tắc nằm ghép theo tỷ lệ BHYT (chỉ bật khi rule giường có cấu hình trường tỷ lệ)
                         const isBedRule = rule.logicConfig?.filter?.MA_NHOM == 15 || rule.slug?.includes('giuong');
+                        const rateFieldConfig = rule.logicConfig?.fields?.rate;
+                        const isBedShareCheckEnabled = isBedRule && (rateFieldConfig === undefined || String(rateFieldConfig).trim() !== '');
                         let isValidBedSharing = false;
                         let errorReason = '';
 
-                        if (isBedRule) {
+                        if (isBedShareCheckEnabled) {
                             const patientRatesMap: Record<string, number[]> = {};
                             component.forEach(idx => {
                                 const it = items[idx];
@@ -730,6 +738,11 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                             } else {
                                 errorReason = `Cùng 1 BN bị trùng nhiều dòng giường`;
                             }
+                        } else {
+                            const uniquePids = new Set(component.map(idx => String(items[idx].MA_BN || items[idx].MA_LK || items[idx].recordId || idx)));
+                            errorReason = uniquePids.size >= 2
+                                ? `Trùng thời gian (${uniquePids.size} BN)`
+                                : `Cùng 1 BN bị trùng nhiều dòng`;
                         }
 
                         // Nếu là nằm ghép hợp lệ (2 BN 50% hoặc 3 BN 30% với tổng <= 100%) -> Tự động bỏ qua không báo lỗi
@@ -870,6 +883,8 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
             { header: 'Tỷ lệ BH', key: 'TYLE_BH', width: 10 },
             { header: 'Tỷ lệ DV', key: 'TYLE_DV', width: 10 },
             { header: 'Cảnh báo lỗi', key: 'ERROR_NOTE', width: 30 },
+            { header: 'Số phút trùng', key: 'OVERLAP_MINUTES', width: 15 },
+            { header: 'Khoảng thời gian trùng', key: 'OVERLAP_RANGE', width: 34 },
             { header: 'Ngày Vào', key: 'NGAY_VAO', width: 20 },
             { header: 'Ngày Ra', key: 'NGAY_RA', width: 20 },
             { header: 'Ngày YL', key: 'NGAY_YL', width: 20 },
@@ -902,6 +917,8 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                 TYLE_BH: item.TYLE_BH,
                 TYLE_DV: item.TYLE_DV,
                 ERROR_NOTE: item.ERROR_NOTE || '',
+                OVERLAP_MINUTES: item._maxOverlap !== undefined ? item._maxOverlap : '',
+                OVERLAP_RANGE: item._overlapStr || '',
                 NGAY_VAO: formatDateTime(item.NGAY_VAO),
                 NGAY_RA: formatDateTime(item.NGAY_RA),
                 NGAY_YL: formatDateTime(item.NGAY_YL),
@@ -974,6 +991,8 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                 { header: 'Tỷ lệ BH', key: 'TYLE_BH', width: 10 },
                 { header: 'Tỷ lệ DV', key: 'TYLE_DV', width: 10 },
                 { header: 'Cảnh báo lỗi', key: 'ERROR_NOTE', width: 30 },
+                { header: 'Số phút trùng', key: 'OVERLAP_MINUTES', width: 15 },
+                { header: 'Khoảng thời gian trùng', key: 'OVERLAP_RANGE', width: 34 },
                 { header: 'Ngày Vào', key: 'NGAY_VAO', width: 20 },
                 { header: 'Ngày Ra', key: 'NGAY_RA', width: 20 },
                 { header: 'Ngày YL', key: 'NGAY_YL', width: 20 },
@@ -1009,6 +1028,8 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                     TYLE_BH: item.TYLE_BH,
                     TYLE_DV: item.TYLE_DV,
                     ERROR_NOTE: item.ERROR_NOTE || '',
+                    OVERLAP_MINUTES: item._maxOverlap !== undefined ? item._maxOverlap : '',
+                    OVERLAP_RANGE: item._overlapStr || '',
                     NGAY_VAO: formatDateTime(item.NGAY_VAO),
                     NGAY_RA: formatDateTime(item.NGAY_RA),
                     NGAY_YL: formatDateTime(item.NGAY_YL),
@@ -1519,6 +1540,30 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
         {
             title: 'Cảnh báo lỗi', dataIndex: 'ERROR_NOTE', key: 'ERROR_NOTE', width: 220,
             render: (v: string) => v ? <Tag color="error" className="font-medium text-xs whitespace-normal">{v}</Tag> : '-'
+        },
+        {
+            title: 'Số phút trùng',
+            dataIndex: '_maxOverlap',
+            key: '_maxOverlap',
+            width: 165,
+            align: 'center' as const,
+            sorter: (a: any, b: any) => (a._maxOverlap ?? -1) - (b._maxOverlap ?? -1),
+            render: (v: number | undefined, record: any) => {
+                if (v === undefined && !record._overlapStr) return '-';
+                const mins = v ?? 0;
+                return (
+                    <div className="flex flex-col items-center gap-0.5">
+                        <Tag color={mins > 240 ? 'red' : mins > 0 ? 'volcano' : 'orange'} className="m-0 font-bold">
+                            {mins} phút
+                        </Tag>
+                        {record._overlapStr && (
+                            <span className="text-[10px] text-slate-500 leading-tight whitespace-nowrap">
+                                {record._overlapStr}
+                            </span>
+                        )}
+                    </div>
+                );
+            }
         },
         {
             title: 'Ngày Vào', dataIndex: 'NGAY_VAO', key: 'NGAY_VAO', width: 150,
