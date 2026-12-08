@@ -347,6 +347,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 setIsAvailable(checked);
                 message.success(`Đã ${checked ? 'Bật' : 'Tắt'} trạng thái nhận việc tự động!`);
                 fetchITUsers();
+                setStaffStripRefreshKey(prev => prev + 1);
 
                 // Cảnh báo nếu tất cả nhân viên phòng CNTT đều OFF
                 if (data?.allStaffOff) {
@@ -568,6 +569,15 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                     await handleReceiveTicketById(ticketId);
                     await fetchITUsers();
                     setStaffStripRefreshKey(prev => prev + 1);
+                }}
+                onStaffSynced={(syncedStaff) => {
+                    if (!user) return;
+                    const me = syncedStaff.find((u) => u.id === user.id);
+                    if (me) {
+                        setIsAvailable(me.isAvailable);
+                        setAutoAssignDisabled(Boolean(me.autoAssignDisabled));
+                        setFocusReason(me.focusReason || '');
+                    }
                 }}
                 refreshTrigger={staffStripRefreshKey}
             />
@@ -957,10 +967,20 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                     onFetchTickets={() => {
                         fetchTickets();
                         fetchITUsers();
+                        setStaffStripRefreshKey(prev => prev + 1);
                     }}
-                    onReceiveTicket={handleReceiveTicketById}
-                    onPauseTicket={handlePauseTicket}
-                    onResumeTicket={handleResumeTicket}
+                    onReceiveTicket={async (ticketId: string) => {
+                        await handleReceiveTicketById(ticketId);
+                        setStaffStripRefreshKey(prev => prev + 1);
+                    }}
+                    onPauseTicket={async (ticket: Ticket, reason?: string) => {
+                        await handlePauseTicket(ticket, reason);
+                        setStaffStripRefreshKey(prev => prev + 1);
+                    }}
+                    onResumeTicket={async (ticket: Ticket) => {
+                        await handleResumeTicket(ticket);
+                        setStaffStripRefreshKey(prev => prev + 1);
+                    }}
                     onDeleteTicket={handleDeleteTicket}
                     onProcessClick={(ticket) => {
                         setSelectedTicket(ticket);
@@ -989,6 +1009,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                     onOk={(values) => handleUpdateTicket(values, selectedTicket, () => {
                         setIsActionModalVisible(false);
                         fetchITUsers();
+                        setStaffStripRefreshKey(prev => prev + 1);
                     })}
                     targetDepartment={targetDepartment}
                 />

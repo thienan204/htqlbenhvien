@@ -16,7 +16,7 @@ import { getBasePath } from '@/utils/config';
 import { Ticket } from '../types';
 import dayjs, { Dayjs } from 'dayjs';
 
-interface StaffStatusItem {
+export interface StaffStatusItem {
     id: string;
     username: string;
     name: string;
@@ -44,6 +44,7 @@ interface DepartmentStaffStatusStripProps {
     warningConfig?: any;
     onToggleMyAvailability?: () => void;
     onReceiveTicket?: (ticketId: string) => void;
+    onStaffSynced?: (staffList: StaffStatusItem[]) => void;
     refreshTrigger?: number;
 }
 
@@ -59,11 +60,14 @@ export function DepartmentStaffStatusStrip({
     warningConfig,
     onToggleMyAvailability,
     onReceiveTicket,
+    onStaffSynced,
     refreshTrigger = 0
 }: DepartmentStaffStatusStripProps) {
     const [staffList, setStaffList] = useState<StaffStatusItem[]>([]);
     const [loading, setLoading] = useState(false);
     const isMountedRef = useRef(true);
+    const onStaffSyncedRef = useRef(onStaffSynced);
+    onStaffSyncedRef.current = onStaffSynced;
 
     // Kiểm tra quyền hạn theo Role: Chỉ ADMIN, targetDepartment hoặc các role được cấu hình mới thấy
     const isAllowed = useMemo(() => {
@@ -104,33 +108,58 @@ export function DepartmentStaffStatusStrip({
         };
     }, []);
 
-    const fetchStaffStatus = useCallback(async () => {
+    const fetchStaffStatus = useCallback(async (silent: boolean = false) => {
         if (!isAllowed) return;
         try {
-            setLoading(true);
-            const res = await fetch(`${getBasePath()}/api/error-management/duty-roster?targetDepartment=${targetDepartment}`);
+            if (!silent) setLoading(true);
+            const userIdParam = user?.id ? `&userId=${encodeURIComponent(user.id)}` : '';
+            const res = await fetch(
+                `${getBasePath()}/api/error-management/duty-roster?targetDepartment=${targetDepartment}${userIdParam}&_t=${Date.now()}`,
+                { cache: 'no-store' }
+            );
             if (res.ok && isMountedRef.current) {
-                const data = await res.json();
-                if (isMountedRef.current) {
-                    setStaffList(data);
+                const data: StaffStatusItem[] = await res.json();
+                if (isMountedRef.current && Array.isArray(data)) {
+                    setStaffList(prev => (JSON.stringify(prev) === JSON.stringify(data) ? prev : data));
+                    onStaffSyncedRef.current?.(data);
                 }
             }
         } catch (error) {
-            console.warn('Lỗi tải trạng thái nhân sự:', error);
+            if (!silent) console.warn('Lỗi tải trạng thái nhân sự:', error);
         } finally {
-            if (isMountedRef.current) {
+            if (!silent && isMountedRef.current) {
                 setLoading(false);
             }
         }
-    }, [targetDepartment, isAllowed]);
+    }, [targetDepartment, isAllowed, user?.id]);
 
     useEffect(() => {
-        fetchStaffStatus();
+        fetchStaffStatus(refreshTrigger > 0);
     }, [fetchStaffStatus, refreshTrigger]);
+
+    // Tự động đồng bộ trạng thái nhân sự mỗi 5 giây (không load lại trang) và khi quay lại tab
+    useEffect(() => {
+        if (!isAllowed) return;
+        const interval = setInterval(() => {
+            if (typeof document === 'undefined' || !document.hidden) {
+                fetchStaffStatus(true);
+            }
+        }, 5000);
+        const handleVisibilityChange = () => {
+            if (!document.hidden) {
+                fetchStaffStatus(true);
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [isAllowed, fetchStaffStatus]);
 
     // Tính số ticket đang xử lý & danh sách việc Kế hoạch chờ nhận cho từng nhân sự (đồng bộ theo dateRange nếu có lọc)
     const staffTicketStats = useMemo(() => {
-        const map = new Map<string, { active: number; done: number; totalPending: number; plannedTickets: Ticket[] }>();
+        const map = new Map<string, { active: number; done: number; totalPending: number; plannedTickets: Ticket[]; activeFocusTicket: Ticket | null }>();
         const start = dateRange && dateRange[0] ? dateRange[0] : null;
         const end = dateRange && dateRange[1] ? dateRange[1] : null;
 
@@ -138,8 +167,13 @@ export function DepartmentStaffStatusStrip({
             const assignee = t.assigneeId || t.transferToId;
             if (!assignee) return;
 
-            const current = map.get(assignee) || { active: 0, done: 0, totalPending: 0, plannedTickets: [] };
+            const current = map.get(assignee) || { active: 0, done: 0, totalPending: 0, plannedTickets: [], activeFocusTicket: null };
             const isResolved = ['RESOLVED', 'CLOSED'].includes(t.status);
+
+            // Ghi nhận việc Tập trung đang chạy thực tế để đồng bộ ngay trạng thái Tập trung trên thẻ nhân sự
+            if (t.status === 'IN_PROGRESS' && t.isFocusTask && t.assigneeId === assignee && !current.activeFocusTicket) {
+                current.activeFocusTicket = t;
+            }
 
             // Ghi nhận các phiếu Kế hoạch đang chờ nhận việc (PENDING và có lịch hẹn / isFocusTask)
             const dyn = (t.dynamicFields as Record<string, any>) || {};
@@ -184,9 +218,10 @@ export function DepartmentStaffStatusStrip({
         return staffList
             .filter(s => {
                 if (!s.isLeader) return true;
-                const activeCount = staffTicketStats.get(s.id)?.active || 0;
+                const stat = staffTicketStats.get(s.id);
+                const activeCount = stat?.active || 0;
                 // Lãnh đạo hiển thị nếu: Bật nhận việc HOẶC Đang ở chế độ Tập trung HOẶC đang có ticket đang xử lý
-                return s.isAvailable || s.autoAssignDisabled || Boolean(s.focusReason) || activeCount > 0;
+                return s.isAvailable || s.autoAssignDisabled || Boolean(s.focusReason) || Boolean(stat?.activeFocusTicket) || activeCount > 0;
             })
             .sort((a, b) => {
                 // Kỹ thuật viên sắp xếp theo dutyOrder, lãnh đạo trực xếp kế tiếp
@@ -199,13 +234,16 @@ export function DepartmentStaffStatusStrip({
 
     // Thống kê số lượng theo trạng thái (Ưu tiên: 1. Tập trung -> 2. Sẵn sàng -> 3. Tắt nhận việc)
     const stats = useMemo(() => {
+        const isStaffFocused = (s: StaffStatusItem) =>
+            Boolean(s.autoAssignDisabled || s.focusReason || staffTicketStats.get(s.id)?.activeFocusTicket);
+
         const total = displayStaff.length;
-        const focus = displayStaff.filter(s => s.autoAssignDisabled || Boolean(s.focusReason)).length;
-        const ready = displayStaff.filter(s => s.isAvailable && !s.autoAssignDisabled && !s.focusReason).length;
-        const off = displayStaff.filter(s => !s.isAvailable && !s.autoAssignDisabled && !s.focusReason).length;
+        const focus = displayStaff.filter(isStaffFocused).length;
+        const ready = displayStaff.filter(s => s.isAvailable && !isStaffFocused(s)).length;
+        const off = displayStaff.filter(s => !s.isAvailable && !isStaffFocused(s)).length;
         const leadersActive = displayStaff.filter(s => s.isLeader && !s.isTeamLeader).length;
         return { total, ready, focus, off, leadersActive };
-    }, [displayStaff]);
+    }, [displayStaff, staffTicketStats]);
 
     const getInitials = (text?: string) => {
         if (!text) return 'U';
@@ -362,7 +400,7 @@ export function DepartmentStaffStatusStrip({
                                             type="text" 
                                             size="small" 
                                             icon={<ReloadOutlined className={loading ? 'animate-spin text-blue-600' : 'text-slate-400 hover:text-blue-600'} />} 
-                                            onClick={fetchStaffStatus}
+                                            onClick={() => fetchStaffStatus(false)}
                                             className="rounded-lg hover:bg-slate-100"
                                         />
                                     </Tooltip>
@@ -378,8 +416,8 @@ export function DepartmentStaffStatusStrip({
                                 ) : (
                                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 pt-2">
                                         {displayStaff.map(staff => {
-                                            const ticketStat = staffTicketStats.get(staff.id) || { active: 0, done: 0, totalPending: 0, plannedTickets: [] };
-                                            const isFocus = Boolean(staff.autoAssignDisabled || staff.focusReason);
+                                            const ticketStat = staffTicketStats.get(staff.id) || { active: 0, done: 0, totalPending: 0, plannedTickets: [], activeFocusTicket: null };
+                                            const isFocus = Boolean(staff.autoAssignDisabled || staff.focusReason || ticketStat.activeFocusTicket);
                                             const isReady = staff.isAvailable && !isFocus;
                                             const isOff = !staff.isAvailable && !isFocus;
                                             const isSelected = selectedStaffId === staff.id;
@@ -476,7 +514,7 @@ export function DepartmentStaffStatusStrip({
 
                                                         <div className="flex items-center gap-1.5 flex-wrap">
                                                             {isFocus ? (
-                                                                <Tooltip title={`Chế độ tập trung: ${staff.focusReason || 'Nhiệm vụ chuyên sâu'}`}>
+                                                                <Tooltip title={`Chế độ tập trung: ${staff.focusReason || ticketStat.activeFocusTicket?.ten_loi || 'Nhiệm vụ chuyên sâu'}`}>
                                                                     <Tag 
                                                                         color={statusTagColor} 
                                                                         className="m-0 text-[10px] sm:text-[11px] px-1 py-0 border-none font-medium flex items-center gap-0.5 cursor-help"
