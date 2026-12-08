@@ -7,7 +7,7 @@ import { sendPushNotification } from '@/lib/firebase-admin';
 import { emitEvent } from '@/lib/notificationService';
 import { sendZaloGroupNotification } from '@/lib/zalo';
 import { getCurrentHospitalShift } from '@/lib/shiftUtils';
-import { loadDepartmentShiftContext, syncDepartmentStaffAvailability } from '@/lib/dutySync';
+import { detectStaffLeadershipRole, loadDepartmentShiftContext, syncDepartmentStaffAvailability } from '@/lib/dutySync';
 import { decryptField, prepareStaffForSave } from '@/lib/staffCrypto';
 import { createDeleteSnapshot, SnapshotLimitError } from '@/lib/deleteProtection';
 
@@ -550,18 +550,19 @@ export async function POST(request: Request) {
             }
 
             if (assignmentMode === 'C' || assignmentMode === 'D') {
-                // Lọc những người có thể nhận việc (đang bật trực ban, không bị khóa nhận việc, không phải người tạo)
+                // Lọc những người có thể nhận việc (đang bật trực ban, không bị khóa nhận việc)
+                // Bao gồm cả chính người tạo để làm phương án dự phòng khi không còn kỹ thuật viên nào khác rảnh
                 const availableUsers = await prisma.user.findMany({
                     where: {
                         role: targetDepartment,
                         isAvailable: true,
-                        autoAssignDisabled: false,
-                        id: { not: user.id }
+                        autoAssignDisabled: false
                     },
                     select: {
                         id: true,
                         name: true,
                         username: true,
+                        isAvailable: true,
                         dutyOrder: true,
                         staff: {
                             select: {
@@ -583,28 +584,7 @@ export async function POST(request: Request) {
                     const isDutyShift = isWeekendOrHoliday || !isOfficeHours;
 
                     poolUsers = poolUsers.filter((u: any) => {
-                        const explicitLevel = u.staff?.chuc_vu_ref?.level;
-                        const cvCode = (u.staff?.chuc_vu_ref?.code || '').toUpperCase();
-                        const cvName = (u.staff?.chuc_vu_ref?.name || '').toLowerCase();
-                        const isTeamLeader = Boolean(
-                            explicitLevel === 'LEVEL_2_1_TEAM_LEADER' || 
-                            explicitLevel === 'LEVEL_2.1' || 
-                            cvCode === 'TO_TRUONG' || 
-                            cvCode.includes('TO_TRUONG') || 
-                            cvName.includes('tổ trưởng')
-                        );
-                        const isLeader = !isTeamLeader && Boolean(
-                            explicitLevel === 'LEVEL_1_BGD' || 
-                            explicitLevel === 'LEVEL_2_LEADER' || 
-                            cvCode.includes('TRUONG_PHONG') || 
-                            cvCode.includes('PHO_TRUONG_PHONG') || 
-                            cvCode.includes('TRUONG_KHOA') || 
-                            cvCode.includes('PHO_TRUONG_KHOA') ||
-                            cvName.includes('trưởng phòng') || 
-                            cvName.includes('phó trưởng phòng') || 
-                            cvName.includes('trưởng khoa') || 
-                            cvName.includes('phó trưởng khoa')
-                        );
+                        const { isLeader } = detectStaffLeadershipRole(u.staff?.chuc_vu_ref);
 
                         if (isLeader) {
                             return isDutyShift && Boolean(u.isAvailable);
@@ -702,9 +682,19 @@ export async function POST(request: Request) {
                     const candidates = candidatesRaw.filter(c => !c.isBusyOnSite);
 
                     if (candidates.length > 0) {
-                        // Lọc những người chưa vượt trần maxConcurrentTasks
-                        const eligible = candidates.filter(c => c.activeTasks < targetMaxConcurrentTasks);
-                        const pool = eligible.length > 0 ? eligible : candidates; // Nếu tất cả đều chạm trần thì lấy từ danh sách chung
+                        // Ưu tiên phân công cho nhân sự khác đang rảnh (dưới trần maxConcurrentTasks) trước;
+                        // nếu không còn ai khác rảnh thì mới fallback về chính người tạo nếu vẫn đủ điều kiện.
+                        const otherCandidates = candidates.filter(c => c.id !== user.id);
+                        const otherEligible = otherCandidates.filter(c => c.activeTasks < targetMaxConcurrentTasks);
+                        const allEligible = candidates.filter(c => c.activeTasks < targetMaxConcurrentTasks);
+                        const pool =
+                            otherEligible.length > 0
+                                ? otherEligible
+                                : allEligible.length > 0
+                                  ? allEligible
+                                  : otherCandidates.length > 0
+                                    ? otherCandidates
+                                    : candidates;
 
                         // Sắp xếp ứng viên đa tầng:
                         // 1. Ưu tiên người không có việc IN_PROGRESS (0 < 1)
