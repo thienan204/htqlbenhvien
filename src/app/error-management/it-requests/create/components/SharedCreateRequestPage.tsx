@@ -56,7 +56,7 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
         clearFiles
     } = useImageUpload(maxImageSizeMB);
 
-    const handleCreateTicket = async (values: any) => {
+    const submitTicket = async (values: any) => {
         setLoading(true);
         const dynamicObj: any = {};
         
@@ -140,6 +140,38 @@ export function SharedCreateRequestPage({ targetDepartment, backPath }: SharedCr
         } finally {
             setLoading(false);
         }
+    };
+
+    const handleCreateTicket = async (values: any) => {
+        const isAdminSelfFocus =
+            user?.role === 'ADMIN' &&
+            Boolean(values.isFocusTask) &&
+            (Boolean(values.selfAssign) || !values.assigneeId || values.assigneeId === user?.id);
+
+        if (isAdminSelfFocus) {
+            Modal.confirm({
+                title: '⚠️ Cảnh báo: Tài khoản ADMIN đang tạo việc tập trung',
+                centered: true,
+                content: (
+                    <div className="space-y-2 text-xs text-slate-700 pt-1">
+                        <p className="m-0">
+                            Bạn đang đăng nhập bằng tài khoản quản trị chung <strong>ADMIN</strong> và tạo nhiệm vụ{' '}
+                            <strong>Đi khoa phòng / Tập trung</strong> chưa gán cho nhân viên cụ thể (hoặc tự gán cho ADMIN).
+                        </p>
+                        <p className="m-0">
+                            Nên chọn đúng kỹ thuật viên phụ trách hoặc đăng nhập bằng tài khoản cá nhân để theo dõi chính xác.
+                        </p>
+                    </div>
+                ),
+                okText: 'Vẫn tiếp tục tạo',
+                cancelText: 'Quay lại chọn lại',
+                okButtonProps: { danger: true },
+                onOk: () => submitTicket(values),
+            });
+            return;
+        }
+
+        await submitTicket(values);
     };
 
     let title = 'Tạo Yêu Cầu Mới';

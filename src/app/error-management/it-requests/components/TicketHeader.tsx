@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker } from 'antd';
+import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker, Modal } from 'antd';
 import { PlusOutlined, BugOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 import dayjs, { Dayjs } from 'dayjs';
@@ -40,9 +40,12 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     onToggleFocusMode,
     staffList = []
 }) => {
+    const isPureAdminAccount = user?.role === 'ADMIN';
     const [focusPopoverOpen, setFocusPopoverOpen] = useState(false);
     const [reasonInput, setReasonInput] = useState(focusReason);
-    const [focusTarget, setFocusTarget] = useState<'SELF' | 'STAFF'>('SELF');
+    const [focusTarget, setFocusTarget] = useState<'SELF' | 'STAFF'>(() =>
+        user?.role === 'ADMIN' && !autoAssignDisabled ? 'STAFF' : 'SELF'
+    );
     const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
     const [staffReasonInput, setStaffReasonInput] = useState('');
     const [useSchedule, setUseSchedule] = useState(false);
@@ -52,13 +55,19 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
         setReasonInput(focusReason);
     }, [focusReason]);
 
+    useEffect(() => {
+        if (isPureAdminAccount && !autoAssignDisabled) {
+            setFocusTarget('STAFF');
+        }
+    }, [isPureAdminAccount, autoAssignDisabled]);
+
     const isVTYT = targetDepartment === 'VTYT';
     const isHCQT = targetDepartment === 'HCQT';
-    
+
     let title = 'Quản lý yêu cầu CNTT';
     if (isVTYT) title = 'Quản lý yêu cầu Vật tư Y tế';
     if (isHCQT) title = 'Quản lý yêu cầu Hành chính Quản trị';
-    
+
     let description = 'Quản lý các ticket hỗ trợ gửi lên phòng CNTT';
     if (isVTYT) description = 'Quản lý các ticket hỗ trợ gửi lên phòng Vật tư Y tế';
     if (isHCQT) description = 'Quản lý các ticket hỗ trợ gửi lên phòng Hành chính Quản trị';
@@ -70,10 +79,10 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
 
     // Xác định xem người dùng có phải là Lãnh đạo quản lý phòng không
     const isManager = Boolean(
-        user?.isManager || 
-        user?.role === 'ADMIN' || 
-        user?.isLeader || 
-        user?.isDeptLeader || 
+        user?.isManager ||
+        user?.role === 'ADMIN' ||
+        user?.isLeader ||
+        user?.isDeptLeader ||
         user?.isITLeader ||
         (user?.staff?.chuc_vu_ref?.name && (
             user.staff.chuc_vu_ref.name.toLowerCase().includes('trưởng') ||
@@ -102,7 +111,7 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                     <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-start">
                         <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
                             <span className="text-xs sm:text-sm font-medium text-slate-600">Trạng thái Nhận việc:</span>
-                            <Switch 
+                            <Switch
                                 checked={isAvailable}
                                 loading={togglingAvailability}
                                 onChange={onToggleAvailability}
@@ -132,13 +141,13 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                     value={focusTarget}
                                                     onChange={(val) => setFocusTarget(val as 'SELF' | 'STAFF')}
                                                     options={[
-                                                        { 
-                                                            label: <span className="flex items-center gap-1.5 font-medium text-xs"><UserOutlined /> Cho chính tôi</span>, 
-                                                            value: 'SELF' 
+                                                        {
+                                                            label: <span className="flex items-center gap-1.5 font-medium text-xs"><UserOutlined /> Cho chính tôi</span>,
+                                                            value: 'SELF'
                                                         },
-                                                        { 
-                                                            label: <span className="flex items-center gap-1.5 font-medium text-xs"><TeamOutlined /> Giao cho nhân viên</span>, 
-                                                            value: 'STAFF' 
+                                                        {
+                                                            label: <span className="flex items-center gap-1.5 font-medium text-xs"><TeamOutlined /> Giao cho nhân viên</span>,
+                                                            value: 'STAFF'
                                                         },
                                                     ]}
                                                     block
@@ -151,13 +160,34 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                         {focusTarget === 'SELF' ? (
                                             /* LOẠI 1: BẢN THÂN TỰ TẬP TRUNG (KTV HOẶC LÃNH ĐẠO TỰ BẬT) */
                                             <div className="space-y-3">
+                                                {isPureAdminAccount && !autoAssignDisabled && (
+                                                    <Alert
+                                                        type="warning"
+                                                        showIcon
+                                                        className="rounded-xl text-xs"
+                                                        title={<span className="font-semibold text-amber-900">Đang dùng tài khoản Quản trị viên (ADMIN)</span>}
+                                                        description={
+                                                            <div className="space-y-1.5 text-[11px] text-amber-800">
+                                                                <div>Việc tập trung tạo ở mục này sẽ gắn vào tài khoản <strong>ADMIN</strong> thay vì tài khoản kỹ thuật viên cá nhân.</div>
+                                                                <Button
+                                                                    size="small"
+                                                                    type="link"
+                                                                    className="p-0 h-auto text-[11px] font-semibold"
+                                                                    onClick={() => setFocusTarget('STAFF')}
+                                                                >
+                                                                    👉 Chuyển sang tab &quot;Giao cho nhân viên&quot;
+                                                                </Button>
+                                                            </div>
+                                                        }
+                                                    />
+                                                )}
                                                 <p className="text-xs text-slate-500 m-0 leading-relaxed">
                                                     Khi bật, hệ thống sẽ <strong>miễn phân công tự động</strong> việc mới từ khoa phòng và <strong>tự động tạo một Yêu cầu</strong> để bạn theo dõi tiến độ.
                                                 </p>
                                                 <div>
                                                     <label className="text-xs font-semibold text-slate-700 block mb-1">Nhiệm vụ / Công việc tập trung:</label>
-                                                    <Input.TextArea 
-                                                        placeholder="Ví dụ: Triển khai EMR, Cài máy chủ PACS, Sửa dây mạng server..." 
+                                                    <Input.TextArea
+                                                        placeholder="Ví dụ: Triển khai EMR, Cài máy chủ PACS, Sửa dây mạng server..."
                                                         value={reasonInput}
                                                         onChange={(e) => setReasonInput(e.target.value)}
                                                         rows={3}
@@ -169,9 +199,9 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                 <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                                                     <Button size="small" onClick={() => setFocusPopoverOpen(false)}>Đóng</Button>
                                                     {autoAssignDisabled ? (
-                                                        <Button 
-                                                            size="small" 
-                                                            type="primary" 
+                                                        <Button
+                                                            size="small"
+                                                            type="primary"
                                                             danger
                                                             loading={togglingFocusMode}
                                                             onClick={() => {
@@ -182,14 +212,42 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                             Tắt & Nhận việc lại
                                                         </Button>
                                                     ) : (
-                                                        <Button 
-                                                            size="small" 
-                                                            type="primary" 
+                                                        <Button
+                                                            size="small"
+                                                            type="primary"
                                                             loading={togglingFocusMode}
                                                             className="bg-amber-500 hover:bg-amber-600 border-amber-500 text-white"
                                                             onClick={() => {
                                                                 if (!reasonInput?.trim()) {
                                                                     message.warning('Vui lòng nhập nội dung công việc tập trung!');
+                                                                    return;
+                                                                }
+                                                                if (isPureAdminAccount) {
+                                                                    setFocusPopoverOpen(false);
+                                                                    Modal.confirm({
+                                                                        title: '⚠️ Cảnh báo: Tạo việc tập trung bằng tài khoản ADMIN',
+                                                                        centered: true,
+                                                                        content: (
+                                                                            <div className="space-y-2 text-xs text-slate-700 pt-1">
+                                                                                <p className="m-0">
+                                                                                    Bạn đang đăng nhập bằng tài khoản quản trị chung <strong>Quản trị viên (ADMIN)</strong>.
+                                                                                </p>
+                                                                                <p className="m-0">
+                                                                                    Nếu tiếp tục, phiếu tập trung sẽ được giao cho tài khoản <strong>ADMIN</strong> và hiển thị thẻ Tập trung cho ADMIN trên bảng nhân sự. Nên đăng nhập bằng tài khoản cá nhân hoặc chuyển sang mục <strong>Giao cho nhân viên</strong>.
+                                                                                </p>
+                                                                            </div>
+                                                                        ),
+                                                                        okText: 'Vẫn tạo cho ADMIN',
+                                                                        cancelText: 'Chuyển sang Giao nhân viên',
+                                                                        okButtonProps: { danger: true },
+                                                                        onOk: () => {
+                                                                            onToggleFocusMode?.(true, reasonInput, user?.id);
+                                                                        },
+                                                                        onCancel: () => {
+                                                                            setFocusTarget('STAFF');
+                                                                            setFocusPopoverOpen(true);
+                                                                        },
+                                                                    });
                                                                     return;
                                                                 }
                                                                 onToggleFocusMode?.(true, reasonInput, user?.id);
@@ -347,8 +405,8 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
 
                                                 <div>
                                                     <label className="text-xs font-semibold text-purple-900 block mb-1">Nhiệm vụ / Công việc giao cho nhân viên:</label>
-                                                    <Input.TextArea 
-                                                        placeholder="Ví dụ: Đi kiểm tra chuẩn bị trước khám sức khoẻ, Xử lý mạng Khoa Cấp cứu..." 
+                                                    <Input.TextArea
+                                                        placeholder="Ví dụ: Đi kiểm tra chuẩn bị trước khám sức khoẻ, Xử lý mạng Khoa Cấp cứu..."
                                                         value={staffReasonInput}
                                                         onChange={(e) => setStaffReasonInput(e.target.value)}
                                                         rows={3}
@@ -358,9 +416,9 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                     />
                                                     <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 mt-2">
                                                         <Button size="small" onClick={() => setFocusPopoverOpen(false)}>Đóng</Button>
-                                                        <Button 
-                                                            size="small" 
-                                                            type="primary" 
+                                                        <Button
+                                                            size="small"
+                                                            type="primary"
                                                             loading={togglingFocusMode}
                                                             disabled={selectedStaffIds.length === 0}
                                                             className={useSchedule ? 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white' : 'bg-purple-600 hover:bg-purple-700 border-purple-600 text-white'}
@@ -404,16 +462,15 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                             >
                                 <button
                                     type="button"
-                                    className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-all shadow-sm ${
-                                        autoAssignDisabled
+                                    className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-all shadow-sm ${autoAssignDisabled
                                             ? 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100 ring-2 ring-amber-400/20'
-                                             : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
-                                    }`}
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
+                                        }`}
                                     title="Chế độ tập trung - Miễn nhận việc tự động và tự tạo yêu cầu theo dõi"
                                 >
                                     <AimOutlined className={autoAssignDisabled ? 'text-amber-600 text-base animate-pulse' : 'text-slate-400 text-base'} />
                                     <span>
-                                        {autoAssignDisabled 
+                                        {autoAssignDisabled
                                             ? (focusReason ? `🎯 ${focusReason}` : '🎯 Đang tập trung')
                                             : '🎯 Chế độ tập trung'
                                         }
@@ -422,9 +479,9 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                             </Popover>
                         )}
 
-                        <Button 
-                            icon={<SettingOutlined />} 
-                            onClick={onOpenSettings} 
+                        <Button
+                            icon={<SettingOutlined />}
+                            onClick={onOpenSettings}
                             title="Cài đặt cảnh báo"
                             size="middle"
                             className="text-slate-500 hover:text-blue-500 rounded-xl"
@@ -436,10 +493,10 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                 <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap w-full sm:w-auto">
                     {isAdmin && (
                         <Link href={`/error-management/config?targetDepartment=${targetDepartment}`} className="shrink-0">
-                            <Button 
-                                type="default" 
-                                size="middle" 
-                                icon={<SettingOutlined />} 
+                            <Button
+                                type="default"
+                                size="middle"
+                                icon={<SettingOutlined />}
                                 className="text-slate-600 border-slate-200 hover:text-blue-600 hover:border-blue-400 rounded-xl"
                                 title="Cấu hình hệ thống"
                             >
@@ -449,7 +506,7 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                     )}
                     {(user?.role === targetDepartment || user?.role === 'ADMIN') && (
                         <Link href={`/error-management/vendor-tasks?targetDepartment=${targetDepartment}`} className="flex-1 sm:flex-initial">
-                            <Button 
+                            <Button
                                 type="default"
                                 size="middle"
                                 icon={<ShopOutlined />}
@@ -459,11 +516,11 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                             </Button>
                         </Link>
                     )}
-                    <Button 
-                        className="flex-1 sm:flex-initial rounded-xl whitespace-nowrap shadow-sm" 
-                        type="primary" 
-                        size="middle" 
-                        icon={<PlusOutlined />} 
+                    <Button
+                        className="flex-1 sm:flex-initial rounded-xl whitespace-nowrap shadow-sm"
+                        type="primary"
+                        size="middle"
+                        icon={<PlusOutlined />}
                         onClick={onCreateRequest}
                     >
                         <span>Tạo Yêu Cầu</span>
