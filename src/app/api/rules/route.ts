@@ -212,6 +212,30 @@ export async function GET() {
             }
         }
 
+        // Tự động bổ sung rule_doituong_kcb_pl5_audit vào DB nếu chưa có
+        const existingDoiTuongPl5Rule = rules.find(r => r.id === 'rule_doituong_kcb_pl5_audit');
+        if (!existingDoiTuongPl5Rule && rules.length > 0) {
+            try {
+                const created = await prisma.validationRule.create({
+                    data: {
+                        id: 'rule_doituong_kcb_pl5_audit',
+                        active: true,
+                        type: 'Xuất toán',
+                        xmlType: 'XML1',
+                        field: 'MA_DOITUONG_KCB',
+                        name: 'Rà soát Mã đối tượng KCB (Phụ lục 5 QĐ-BYT 2025 & Phụ lục II TT 01/2025)',
+                        description: 'Kiểm tra chéo 26 mã Phụ lục 5: (1) 1.3/1.5 bắt buộc có XML1.GIAY_CHUYEN_TUYEN; (2) 1.13/1.14/1.18 chỉ ngoại trú, 1.15/3.6 chỉ nội trú; (3) 1.13/1.14 vs 1.16 theo Phụ lục II TT01/2025; (4) Đúng ĐKKCB 1.1, cấp BV cơ bản 50-70đ, tuổi sơ sinh 1.7 và tỷ lệ hưởng.',
+                        code: 'CHECK_DOITUONG_KCB_PL5(MA_DOITUONG_KCB, MA_LOAI_KCB, MA_BENH_CHINH, GIAY_CHUYEN_TUYEN)',
+                        errorMessage: 'Mã đối tượng KCB (MA_DOITUONG_KCB) chưa đúng quy định Phụ lục 5',
+                        checkNotNull: false
+                    }
+                });
+                rules = [created, ...rules];
+            } catch (seedErr) {
+                console.warn('Could not auto-seed rule_doituong_kcb_pl5_audit:', seedErr);
+            }
+        }
+
         // Đảm bảo rule kiểm tra MA_MAY (1768445961548) luôn có code chuẩn (miễn trừ DV Trả KQ sau Mẫu 05), tuyệt đối không can thiệp trạng thái active
         const legacyMachineRuleCodes = new Set([
             "EXISTS_IN('Mau05_REQUIRE_MACHINE', MA_DICH_VU) && MA_MAY == null",

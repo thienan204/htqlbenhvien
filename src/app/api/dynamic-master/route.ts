@@ -190,6 +190,25 @@ export async function GET(request: Request) {
                 continue;
             }
 
+            if (ref === 'ICD10_PL2_TT01') {
+                try {
+                    const data = await prisma.icd10Catalog.findMany({
+                        where: { is_phu_luc_2_tt25: true, isActive: true },
+                        select: { ma_chi_tiet: true, ten_benh: true }
+                    });
+                    result[ref] = Array.from(
+                        new Set(
+                            data
+                                .map((d) => String(d.ma_chi_tiet || d.ten_benh || '').trim().toUpperCase())
+                                .filter(Boolean)
+                        )
+                    );
+                } catch (err: any) {
+                    console.error('Error fetching ICD10_PL2_TT01:', err.message);
+                }
+                continue;
+            }
+
             const [table, column] = ref.split('.');
             if (!table || !column) continue;
 

@@ -24,12 +24,13 @@ import {
     CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, DeleteOutlined,
     CloudUploadOutlined, CloudDownloadOutlined, ContainerOutlined, SettingOutlined, ToolOutlined, ExperimentOutlined,
     MedicineBoxOutlined, CheckOutlined, EditOutlined, ClockCircleOutlined,
-    DesktopOutlined, AuditOutlined, DownOutlined
+    DesktopOutlined, AuditOutlined, DownOutlined, IdcardOutlined
 } from '@ant-design/icons';
 import type { UploadProps, MenuProps } from 'antd';
 import BedDaysAuditModal from '@/app/(modules)/xml-checker/_components/BedDaysAuditModal';
 import MachineAuditModal from '@/app/(modules)/xml-checker/_components/MachineAuditModal';
 import KcbTypeAuditModal from '@/app/(modules)/xml-checker/_components/KcbTypeAuditModal';
+import DoiTuongKcbAuditModal from '@/app/(modules)/xml-checker/_components/DoiTuongKcbAuditModal';
 import { calculateBedDaysForRecord, parseAllowedMaNhom, parseExcludedMaBenh } from '@/app/(modules)/xml-checker/_components/bedDaysCalculator';
 import {
     auditKcbTypeForRecord,
@@ -38,6 +39,13 @@ import {
     loadKcbAuditOptionsFromStorage,
     saveKcbAuditOptionsToStorage,
 } from '@/app/(modules)/xml-checker/_components/kcbTypeCalculator';
+import {
+    auditDoiTuongKcbForRecord,
+    DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
+    DoiTuongKcbAuditOptions,
+    loadDoiTuongAuditOptionsFromStorage,
+    saveDoiTuongAuditOptionsToStorage,
+} from '@/app/(modules)/xml-checker/_components/doiTuongKcbCalculator';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 
@@ -229,6 +237,10 @@ const fetchMasterDataForRules = async (rulesToProcess: ValidationRule[]): Promis
             if (rule.code.includes('CHECK_LOAI_KCB_TT25')) {
                 refs.add('ICD10_PL1_TT25');
             }
+            if (rule.code.includes('CHECK_DOITUONG_KCB_PL5')) {
+                refs.add('ICD10_PL1_TT25');
+                refs.add('ICD10_PL2_TT01');
+            }
         }
         if (rule.mathExpression) {
             const mathMatches = rule.mathExpression.matchAll(/EXISTS_IN\(\s*['"]([^'"]+)['"]/g);
@@ -251,6 +263,10 @@ const fetchMasterDataForRules = async (rulesToProcess: ValidationRule[]): Promis
             }
             if (rule.mathExpression.includes('CHECK_LOAI_KCB_TT25')) {
                 refs.add('ICD10_PL1_TT25');
+            }
+            if (rule.mathExpression.includes('CHECK_DOITUONG_KCB_PL5')) {
+                refs.add('ICD10_PL1_TT25');
+                refs.add('ICD10_PL2_TT01');
             }
         }
     });
@@ -489,7 +505,32 @@ export default function XmlReader() {
         return records.filter(r => auditKcbTypeForRecord(r, pl1IcdMap, kcbAuditOptions, departments).isError).length;
     }, [records, isKcbTt25RuleActive, pl1IcdMap, kcbAuditOptions, departments]);
 
-    const totalAuditErrorCount = machineErrorCount + bedErrorCount + kcbTypeErrorCount;
+    // Modal Rà soát Mã đối tượng KCB (Phụ lục 5 QĐ-BYT 2025 & Phụ lục II TT01/2025)
+    const [isDoiTuongAuditModalOpen, setIsDoiTuongAuditModalOpen] = useState(false);
+    const [pl2IcdMap, setPl2IcdMap] = useState<Record<string, string>>({});
+    const [pl2Loading, setPl2Loading] = useState<boolean>(false);
+    const [doiTuongAuditOptions, setDoiTuongAuditOptions] = useState<DoiTuongKcbAuditOptions>(DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS);
+
+    useEffect(() => {
+        setDoiTuongAuditOptions(loadDoiTuongAuditOptionsFromStorage());
+    }, []);
+
+    const handleDoiTuongAuditOptionsChange = (nextOptions: DoiTuongKcbAuditOptions) => {
+        setDoiTuongAuditOptions(nextOptions);
+        saveDoiTuongAuditOptionsToStorage(nextOptions);
+    };
+
+    const doiTuongPl5Rule = rules.find(
+        r => r.id === 'rule_doituong_kcb_pl5_audit' || r.code?.includes('CHECK_DOITUONG_KCB_PL5')
+    );
+    const isDoiTuongPl5RuleActive = doiTuongPl5Rule ? Boolean(doiTuongPl5Rule.active) : true;
+
+    const doiTuongErrorCount = React.useMemo(() => {
+        if (!isDoiTuongPl5RuleActive || records.length === 0) return 0;
+        return records.filter(r => auditDoiTuongKcbForRecord(r, pl2IcdMap, pl1IcdMap, doiTuongAuditOptions, departments).isError).length;
+    }, [records, isDoiTuongPl5RuleActive, pl2IcdMap, pl1IcdMap, doiTuongAuditOptions, departments]);
+
+    const totalAuditErrorCount = machineErrorCount + bedErrorCount + kcbTypeErrorCount + doiTuongErrorCount;
 
     const auditMenuItems: MenuProps['items'] = [
         {
@@ -531,12 +572,26 @@ export default function XmlReader() {
                 </div>
             ),
         },
+        {
+            key: 'doituong_pl5',
+            icon: <IdcardOutlined style={{ color: '#7c3aed', fontSize: 15 }} />,
+            label: (
+                <div className="flex items-center justify-between gap-4 min-w-[250px] py-0.5">
+                    <div>
+                        <div className="font-semibold text-slate-800">Rà soát Mã đối tượng KCB (PL5)</div>
+                        <div className="text-[11px] text-slate-500">1.13/1.15/1.16 (PL II), 1.3/1.5 (Giấy CT), 1.1</div>
+                    </div>
+                    <Badge count={doiTuongErrorCount} overflowCount={999} showZero color={doiTuongErrorCount > 0 ? '#7c3aed' : '#94a3b8'} />
+                </div>
+            ),
+        },
     ];
 
     const handleAuditMenuClick: MenuProps['onClick'] = ({ key }) => {
         if (key === 'machine') setIsMachineAuditModalOpen(true);
         else if (key === 'bed') setIsBedAuditModalOpen(true);
         else if (key === 'kcb_tt25') setIsKcbTypeAuditModalOpen(true);
+        else if (key === 'doituong_pl5') setIsDoiTuongAuditModalOpen(true);
     };
 
     const [mainFilter, setMainFilter] = useState<string>('ERROR');
@@ -842,6 +897,24 @@ export default function XmlReader() {
             }
         };
         fetchPl1Icd();
+
+        const fetchPl2Icd = async () => {
+            try {
+                setPl2Loading(true);
+                const res = await fetch(`${getBasePath()}/api/xml-checker/tt01-pl2-icd10`, { cache: 'no-store' });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (!ignore && json?.map) {
+                        setPl2IcdMap(json.map);
+                    }
+                }
+            } catch (e) {
+                console.error('Error fetching TT01 Phu luc II ICD-10 map:', e);
+            } finally {
+                if (!ignore) setPl2Loading(false);
+            }
+        };
+        fetchPl2Icd();
 
 
 
@@ -3115,6 +3188,24 @@ export default function XmlReader() {
                 options={kcbAuditOptions}
                 onOptionsChange={handleKcbAuditOptionsChange}
                 isRuleActive={isKcbTt25RuleActive}
+                onSelectRecord={(rec) => {
+                    setSelectedRecord(rec as ExtendedHosoRecord);
+                    setActiveTab('XML1');
+                }}
+            />
+
+            {/* Modal Rà soát Mã đối tượng KCB (Phụ lục 5 QĐ-BYT 2025) */}
+            <DoiTuongKcbAuditModal
+                isOpen={isDoiTuongAuditModalOpen}
+                onClose={() => setIsDoiTuongAuditModalOpen(false)}
+                records={records}
+                pl2IcdMap={pl2IcdMap}
+                pl1IcdMap={pl1IcdMap}
+                icdLoading={pl1Loading || pl2Loading}
+                departments={departments}
+                options={doiTuongAuditOptions}
+                onOptionsChange={handleDoiTuongAuditOptionsChange}
+                isRuleActive={isDoiTuongPl5RuleActive}
                 onSelectRecord={(rec) => {
                     setSelectedRecord(rec as ExtendedHosoRecord);
                     setActiveTab('XML1');
