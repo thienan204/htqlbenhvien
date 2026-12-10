@@ -15,6 +15,11 @@
     "title": "Cấu hình thẻ Dashboard"
   },
   {
+    "value": "/admin/delete-snapshots",
+    "label": "/admin/delete-snapshots (Delete Snapshots)",
+    "title": "/admin/delete-snapshots"
+  },
+  {
     "value": "/admin/feedbacks",
     "label": "/admin/feedbacks (Feedbacks)",
     "title": "/admin/feedbacks"
@@ -53,6 +58,11 @@
     "value": "/api-management",
     "label": "/api-management (Quản lý API)",
     "title": "Quản lý API"
+  },
+  {
+    "value": "/asset-inventory",
+    "label": "/asset-inventory (Kiểm kê tài sản theo khoa)",
+    "title": "Kiểm kê tài sản theo khoa"
   },
   {
     "value": "/bang-chi-tieu-3176",
@@ -150,6 +160,11 @@
     "title": "Tài liệu hướng dẫn"
   },
   {
+    "value": "/doi-chieu-ksk",
+    "label": "/doi-chieu-ksk (Doi Chieu Ksk)",
+    "title": "/doi-chieu-ksk"
+  },
+  {
     "value": "/dynamic-forms",
     "label": "/dynamic-forms (Quản lý biểu mẫu động)",
     "title": "Quản lý biểu mẫu động"
@@ -188,6 +203,11 @@
     "value": "/dynamic-forms/ksk-toan-dan/tra-cuu",
     "label": "/dynamic-forms/ksk-toan-dan/tra-cuu (KSK Toàn dân - Tra cứu)",
     "title": "KSK Toàn dân - Tra cứu"
+  },
+  {
+    "value": "/equipment-management/catalog",
+    "label": "/equipment-management/catalog (Danh mục thiết bị chuẩn)",
+    "title": "Danh mục thiết bị chuẩn"
   },
   {
     "value": "/equipment-management/database-diagram",
@@ -293,6 +313,11 @@
     "value": "/error-management/vendor-tasks",
     "label": "/error-management/vendor-tasks (Việc gửi Đối tác ngoài)",
     "title": "Việc gửi Đối tác ngoài"
+  },
+  {
+    "value": "/error-management/vendor-tasks/share/[vendorId]",
+    "label": "/error-management/vendor-tasks/share/[vendorId] ([vendorId])",
+    "title": "/error-management/vendor-tasks/share/[vendorId]"
   },
   {
     "value": "/error-management/vtyt-requests",

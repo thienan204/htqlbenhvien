@@ -144,6 +144,8 @@ model Department {
   staff        Staff[]
   warehouses   Warehouse[]
   workHistories StaffWorkHistory[]
+  assetInventorySessions AssetInventorySession[]
+  assetEquipmentStagings AssetEquipmentStaging[]
 }
 
 model Staff {
@@ -235,6 +237,7 @@ model Staff {
   leaveBalances       StaffLeaveBalance[]
   leaveRequests       StaffLeaveRequest[]
   hazardRecords       StaffHazardRecord[]
+  assetInventoryMembers AssetInventoryTeamMember[]
 
   @@index([cccd_hash])
   @@index([so_dien_thoai_hash])
@@ -832,66 +835,98 @@ model DashboardCard {
 }
 
 model Warehouse {
-  id             String             @id @default(cuid())
-  code           String             @unique
+  id             String                   @id @default(cuid())
+  code           String                   @unique
   name           String
   department_id  String
   warehouse_type String
   room           String?
   storekeeper_id String?
-  status         String             @default("ACTIVE")
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
+  status         String                   @default("ACTIVE")
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
   equipments     Equipment[]
-  vouchersAsFrom InventoryVoucher[] @relation("FromWarehouse")
-  vouchersAsTo   InventoryVoucher[] @relation("ToWarehouse")
-  department     Department         @relation(fields: [department_id], references: [ma_khoa])
-  storekeeper    Staff?             @relation(fields: [storekeeper_id], references: [id])
+  vouchersAsFrom InventoryVoucher[]       @relation("FromWarehouse")
+  vouchersAsTo   InventoryVoucher[]       @relation("ToWarehouse")
+  stockLedgers   EquipmentStockLedger[]
+  periodBalances EquipmentPeriodBalance[]
+  department     Department               @relation(fields: [department_id], references: [ma_khoa])
+  storekeeper    Staff?                   @relation(fields: [storekeeper_id], references: [id])
+
+  @@index([department_id])
+  @@index([warehouse_type, status])
 }
 
 model Equipment {
-  id                 String            @id @default(cuid())
-  ma_vttb            String            @unique
-  ten_vttb           String
-  qr_code            String            @unique
-  category_id        String?
-  group_id           String?
-  type_id            String?
-  manufacturer_id    String?
-  country_id         String?
-  production_year_id String?
-  funding_source_id  String?
-  donvitinh          String?
-  vattu_hay_tb       String?
-  kyhieu             String?
-  serial             String?
-  quanly_serial      Boolean           @default(false)
-  dongia             Float?
-  vat                Float?
-  dongia_vat         Float?
-  dv_cungung         String?
-  bao_hanh           Boolean           @default(false)
-  ngay_bdbh          DateTime?
-  ngay_ktbh          DateTime?
-  pp_tinh_khauhao    String?
-  thoigian_khauhao   Int?
-  ten_ketoan         String?
-  status             String            @default("TRONG_KHO")
-  warehouse_id       String
-  custom_fields      Json?
-  createdAt          DateTime          @default(now())
-  updatedAt          DateTime          @updatedAt
-  quantity           Int               @default(1)
-  voucher_id         String?
-  voucher            InventoryVoucher? @relation(fields: [voucher_id], references: [id])
-  warehouse          Warehouse         @relation(fields: [warehouse_id], references: [id])
-  maintenanceLogs    MaintenanceLog[]
+  id                  String                   @id @default(cuid())
+  ma_vttb             String                   @unique
+  ten_vttb            String
+  qr_code             String                   @unique
+  catalog_id          String?
+  asset_domain        String?                  // VTYT | CNTT | HANH_CHINH | KHAC
+  source_origin       String?                  // NHAP_MOI | TON_DAU_KIEM_KE | CHUYEN_KHO
+  opening_quantity    Int                      @default(0)
+  category_id         String?
+  group_id            String?
+  type_id             String?
+  manufacturer_id     String?
+  country_id          String?
+  production_year_id  String?
+  funding_source_id   String?
+  donvitinh           String?
+  vattu_hay_tb        String?
+  kyhieu              String?
+  serial              String?
+  quanly_serial       Boolean                  @default(false)
+  dongia              Float?
+  vat                 Float?
+  dongia_vat          Float?
+  dv_cungung          String?
+  bao_hanh            Boolean                  @default(false)
+  ngay_bdbh           DateTime?
+  ngay_ktbh           DateTime?
+  pp_tinh_khauhao     String?
+  thoigian_khauhao    Int?
+  ten_ketoan          String?
+  ten_bv              String?
+  ma_may_bhyt         String?
+  nguon_so_huu        String?
+  so_luu_hanh         String?
+  mau06_id            String?
+  status              String                   @default("TRONG_KHO")
+  warehouse_id        String
+  custom_fields       Json?
+  is_deleted          Boolean                  @default(false)
+  deleted_at          DateTime?
+  deleted_by          String?
+  created_by          String?
+  updated_by          String?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  quantity            Int                      @default(1)
+  voucher_id          String?
+  catalog             AssetInventoryCatalog?   @relation(fields: [catalog_id], references: [id], onDelete: Restrict)
+  voucher             InventoryVoucher?        @relation(fields: [voucher_id], references: [id])
+  warehouse           Warehouse                @relation(fields: [warehouse_id], references: [id], onDelete: Restrict)
+  maintenanceLogs     MaintenanceLog[]
+  assetInventoryItems AssetInventoryItem[]
+  voucherDetails      InventoryVoucherDetail[]
+  stockLedgers        EquipmentStockLedger[]
+
+  @@index([warehouse_id, status, is_deleted])
+  @@index([catalog_id])
+  @@index([asset_domain])
+  @@index([ma_may_bhyt])
+  @@index([serial])
+  @@index([voucher_id])
+  @@index([ten_vttb])
 }
 
 model InventoryVoucher {
   id                String                   @id @default(cuid())
   voucher_code      String                   @unique
   type              String
+  fiscal_year       Int?
   supplier_name     String?
   document_number   String?
   document_date     DateTime?
@@ -901,49 +936,141 @@ model InventoryVoucher {
   from_warehouse_id String?
   to_warehouse_id   String?
   status            String                   @default("PENDING")
+  notes             String?
   created_by        String
+  approved_by       String?
+  approved_at       DateTime?
+  cancelled_by      String?
+  cancelled_at      DateTime?
+  is_deleted        Boolean                  @default(false)
   createdAt         DateTime                 @default(now())
   updatedAt         DateTime                 @updatedAt
   sub_type          String?
   equipments        Equipment[]
-  from_warehouse    Warehouse?               @relation("FromWarehouse", fields: [from_warehouse_id], references: [id])
-  to_warehouse      Warehouse?               @relation("ToWarehouse", fields: [to_warehouse_id], references: [id])
+  from_warehouse    Warehouse?               @relation("FromWarehouse", fields: [from_warehouse_id], references: [id], onDelete: Restrict)
+  to_warehouse      Warehouse?               @relation("ToWarehouse", fields: [to_warehouse_id], references: [id], onDelete: Restrict)
   details           InventoryVoucherDetail[]
+  stockLedgers      EquipmentStockLedger[]
+
+  @@index([status, type, document_date])
+  @@index([from_warehouse_id])
+  @@index([to_warehouse_id])
+  @@index([fiscal_year])
 }
 
 model InventoryVoucherDetail {
-  id                String           @id @default(cuid())
+  id                String                 @id @default(cuid())
   voucher_id        String
+  catalog_id        String?
+  equipment_id      String?
+  asset_domain      String?
   ten_vttb          String
+  ten_bv            String?
+  ma_may_bhyt       String?
+  nguon_so_huu      String?
+  so_luu_hanh       String?
+  mau06_id          String?
+  kyhieu            String?
+  donvitinh         String?
   category_id       String?
   group_id          String?
   type_id           String?
-  quantity          Int              @default(1)
+  quantity          Int                    @default(1)
   dongia            Float?
   vat               Float?
   dongia_vat        Float?
   thanh_tien        Float?
   manufacturer_id   String?
   country_id        String?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
   funding_source_id String?
-  is_auto_generate  Boolean          @default(true)
+  is_auto_generate  Boolean                @default(true)
   serial_numbers    String?
-  voucher           InventoryVoucher @relation(fields: [voucher_id], references: [id], onDelete: Cascade)
+  voucher           InventoryVoucher       @relation(fields: [voucher_id], references: [id], onDelete: Cascade)
+  catalog           AssetInventoryCatalog? @relation(fields: [catalog_id], references: [id], onDelete: Restrict)
+  equipment         Equipment?             @relation(fields: [equipment_id], references: [id], onDelete: Restrict)
+
+  @@index([voucher_id])
+  @@index([catalog_id])
+  @@index([equipment_id])
 }
 
 model MaintenanceLog {
   id                String    @id @default(cuid())
   equipment_id      String
   reported_by       String?
+  reported_date     DateTime?
   issue_description String
   handled_by        String?
+  resolution_note   String?
+  resolved_date     DateTime?
   status            String    @default("PENDING")
   cost              Float?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   equipment         Equipment @relation(fields: [equipment_id], references: [id], onDelete: Cascade)
+
+  @@index([equipment_id, status])
+}
+
+model EquipmentStockLedger {
+  id            String                 @id @default(cuid())
+  fiscal_year   Int
+  tx_date       DateTime               @default(now())
+  warehouse_id  String
+  warehouse     Warehouse              @relation(fields: [warehouse_id], references: [id], onDelete: Restrict)
+  catalog_id    String?
+  catalog       AssetInventoryCatalog? @relation(fields: [catalog_id], references: [id], onDelete: Restrict)
+  equipment_id  String?
+  equipment     Equipment?             @relation(fields: [equipment_id], references: [id], onDelete: SetNull)
+  voucher_id    String?
+  voucher       InventoryVoucher?      @relation(fields: [voucher_id], references: [id], onDelete: Restrict)
+  asset_domain  String?
+  ten_vttb      String
+  movement_type String                 // TON_DAU | NHAP_MOI | CHUYEN_KHO_NHAP | CHUYEN_KHO_XUAT | XUAT_SU_DUNG | THU_HOI | THANH_LY | DIEU_CHINH
+  qty_in        Int                    @default(0)
+  qty_out       Int                    @default(0)
+  qty_change    Int
+  unit_price    Float?
+  total_value   Float?
+  note          String?
+  created_by    String?
+  createdAt     DateTime               @default(now())
+
+  @@index([fiscal_year, warehouse_id, tx_date])
+  @@index([warehouse_id, catalog_id])
+  @@index([equipment_id])
+  @@index([voucher_id])
+  @@index([movement_type])
+}
+
+model EquipmentPeriodBalance {
+  id            String                 @id @default(cuid())
+  fiscal_year   Int
+  warehouse_id  String
+  warehouse     Warehouse              @relation(fields: [warehouse_id], references: [id], onDelete: Restrict)
+  catalog_id    String?
+  catalog       AssetInventoryCatalog? @relation(fields: [catalog_id], references: [id], onDelete: Restrict)
+  item_key      String
+  ten_vttb      String
+  asset_domain  String?
+  donvitinh     String?
+  opening_qty   Int                    @default(0)
+  total_in_qty  Int                    @default(0)
+  total_out_qty Int                    @default(0)
+  closing_qty   Int                    @default(0)
+  closing_value Float                  @default(0)
+  is_locked     Boolean                @default(false)
+  locked_at     DateTime?
+  locked_by     String?
+  source_note   String?
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+
+  @@unique([fiscal_year, warehouse_id, item_key])
+  @@index([fiscal_year, warehouse_id])
+  @@index([catalog_id])
 }
 
 model BedCatalog {
@@ -2289,4 +2416,209 @@ model DataDeleteSnapshot {
 
   @@index([tableName])
   @@index([createdAt])
+}
+
+// ==========================================
+// MODULE KIỂM KÊ TÀI SẢN (ĐỘC LẬP)
+// ==========================================
+
+model AssetInventoryCatalog {
+  id                 String               @id @default(cuid())
+  code               String               @unique
+  standard_name      String
+  ten_bv             String?
+  ma_may_bhyt        String?
+  serial             String?
+  nguon_so_huu       String?
+  ky_hieu            String?
+  hang_sx            String?
+  nuoc_sx            String?
+  nam_sx             Int?
+  so_luu_hanh        String?
+  mau06_id           String?
+  loai_thiet_bi      String?
+  vattu_hay_tb       String?
+  ten_ketoan         String?
+  asset_domain       String               @default("HANH_CHINH") // HANH_CHINH | CNTT | VTYT | KHAC
+  group_name         String?
+  unit               String?
+  aliases            String[]             @default([])
+  description        String?
+  system_category_id String?
+  isActive           Boolean                  @default(true)
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  items              AssetInventoryItem[]
+  stagings           AssetEquipmentStaging[]
+  equipments         Equipment[]
+  voucherDetails     InventoryVoucherDetail[]
+  stockLedgers       EquipmentStockLedger[]
+  periodBalances     EquipmentPeriodBalance[]
+
+  @@index([asset_domain])
+  @@index([standard_name])
+  @@index([ma_may_bhyt])
+  @@index([serial])
+  @@index([isActive])
+}
+
+model AssetInventoryTeam {
+  id                   String                     @id @default(cuid())
+  inventory_year       Int
+  team_code            String
+  team_name            String
+  decision_number      String?
+  decision_date        DateTime?
+  assigned_departments String[]                   @default([])
+  description          String?
+  isActive             Boolean                    @default(true)
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
+  members              AssetInventoryTeamMember[]
+  sessions             AssetInventorySession[]
+
+  @@unique([inventory_year, team_code])
+  @@index([inventory_year])
+}
+
+model AssetInventoryTeamMember {
+  id              String             @id @default(cuid())
+  team_id         String
+  team            AssetInventoryTeam @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  staff_id        String?
+  staff           Staff?             @relation(fields: [staff_id], references: [id], onDelete: SetNull)
+  title_prefix    String             @default("Ông")
+  full_name       String             @default("")
+  position        String?
+  department_name String?
+  role_in_team    String             @default("Ủy viên")
+  member_order    Int                @default(0)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([team_id])
+}
+
+model AssetInventorySession {
+  id                     String               @id @default(cuid())
+  ma_khoa                String
+  department             Department           @relation(fields: [ma_khoa], references: [ma_khoa])
+  inventory_year         Int
+  batch_code             String               @default("MAIN")
+  batch_name             String
+  team_id                String?
+  team                   AssetInventoryTeam?  @relation(fields: [team_id], references: [id], onDelete: SetNull)
+  team_name              String?
+  members                Json?
+  source_type            String               @default("EXCEL_UPLOAD") // EXCEL_UPLOAD | FROM_EQUIPMENT | PREVIOUS_YEAR | MANUAL
+  unit_name              String               @default("Bệnh viện đa khoa tỉnh Lạng Sơn")
+  department_label       String?
+  inventory_time         String?
+  inventory_date         DateTime?
+  file_name              String?
+  status                 String               @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  is_locked              Boolean              @default(false)
+  locked_at              DateTime?
+  locked_by              String?
+  synced_to_equipment_at DateTime?
+  created_by             String?
+  updated_by             String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  items                  AssetInventoryItem[]
+  stagings               AssetEquipmentStaging[]
+
+  @@unique([ma_khoa, inventory_year, batch_code])
+  @@index([inventory_year])
+  @@index([ma_khoa])
+}
+
+model AssetInventoryItem {
+  id                   String                 @id @default(cuid())
+  session_id           String
+  session              AssetInventorySession  @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  ma_khoa              String
+  catalog_id           String?
+  catalog              AssetInventoryCatalog? @relation(fields: [catalog_id], references: [id], onDelete: SetNull)
+  equipment_id         String?
+  equipment            Equipment?             @relation(fields: [equipment_id], references: [id], onDelete: SetNull)
+  asset_domain         String                 @default("HANH_CHINH") // HANH_CHINH | CNTT | VTYT | KHAC
+  group_name           String?
+  stt                  String?
+  ten_tscd             String
+  model                String?
+  serial_number        String?
+  hang_nam_sx          String?
+  noi_su_dung          String?
+  kt_so_luong          Float                  @default(0)
+  kt_nguyen_gia        Float                  @default(0)
+  kt_gia_tri_con_lai   Float                  @default(0)
+  kk_so_luong          Float                  @default(0)
+  kk_nguyen_gia        Float                  @default(0)
+  kk_gia_tri_con_lai   Float                  @default(0)
+  cl_so_luong          Float                  @default(0)
+  cl_nguyen_gia        Float                  @default(0)
+  cl_gia_tri_con_lai   Float                  @default(0)
+  ghi_chu              String?
+  co_qd_giao_quan_ly   String?
+  split_qr_on_sync     Boolean                @default(false)
+  synced_equipment_ids String[]               @default([])
+  row_order            Int                    @default(0)
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+  stagings             AssetEquipmentStaging[]
+
+  @@index([session_id])
+  @@index([ma_khoa])
+  @@index([catalog_id])
+  @@index([asset_domain])
+}
+
+model AssetEquipmentStaging {
+  id                      String                 @id @default(cuid())
+  session_id              String?
+  session                 AssetInventorySession? @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  inventory_item_id       String?
+  inventory_item          AssetInventoryItem?    @relation(fields: [inventory_item_id], references: [id], onDelete: SetNull)
+  ma_khoa                 String
+  department              Department             @relation(fields: [ma_khoa], references: [ma_khoa])
+  inventory_year          Int
+  catalog_id              String?
+  catalog                 AssetInventoryCatalog? @relation(fields: [catalog_id], references: [id], onDelete: SetNull)
+  asset_domain            String                 @default("HANH_CHINH") // HANH_CHINH | CNTT | VTYT | KHAC
+  group_name              String?
+  ten_goc                 String
+  ten_vttb                String
+  ten_bv                  String?
+  ma_may_bhyt             String?
+  nguon_so_huu            String?
+  so_luu_hanh             String?
+  mau06_id                String?
+  kyhieu                  String?
+  serial                  String?
+  hang_nam_sx             String?
+  donvitinh               String?
+  noi_su_dung             String?
+  quantity                Int                    @default(1)
+  dongia                  Float?
+  nguyen_gia              Float?
+  gia_tri_con_lai         Float?
+  status                  String                 @default("DANG_SU_DUNG")
+  ghi_chu                 String?
+  co_qd_giao_quan_ly      String?
+  split_qr_on_sync        Boolean                @default(false)
+  staging_status          String                 @default("PENDING") // PENDING | CLEANED | COMMITTED
+  cleaned_by              String?
+  cleaned_at              DateTime?
+  committed_equipment_ids String[]               @default([])
+  committed_at            DateTime?
+  committed_by            String?
+  row_order               Int                    @default(0)
+  createdAt               DateTime               @default(now())
+  updatedAt               DateTime               @updatedAt
+
+  @@index([ma_khoa, inventory_year])
+  @@index([asset_domain])
+  @@index([staging_status])
+  @@index([session_id])
 }

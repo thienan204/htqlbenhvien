@@ -25,36 +25,38 @@ export default function EquipmentModal({ open, onClose, onSuccess, equipmentData
     const [suppliers, setSuppliers] = useState<any[]>([]);
 
     useEffect(() => {
-        if (open) {
-            fetchDependencies();
-        }
-    }, [open]);
-
-    const fetchDependencies = async () => {
-        try {
-            const [whRes, catRes] = await Promise.all([
-                fetch('/api/warehouses'),
-                fetch('/api/system-categories')
-            ]);
-            
-            if (whRes.ok) setWarehouses(await whRes.json());
-            if (catRes.ok) {
-                const sysCats = await catRes.json();
-                setCategories(sysCats.filter((c: any) => c.type === 'DANH_MUC_THIET_BI'));
-                setGroups(sysCats.filter((c: any) => c.type === 'NHOM_THIET_BI'));
-                setTypes(sysCats.filter((c: any) => c.type === 'LOAI_THIET_BI'));
-                setUnits(sysCats.filter((c: any) => c.type === 'DON_VI_TINH'));
-                setManufacturers(sysCats.filter((c: any) => c.type === 'HANG_SAN_XUAT'));
-                setCountries(sysCats.filter((c: any) => c.type === 'NUOC_SAN_XUAT'));
-                setProductionYears(sysCats.filter((c: any) => c.type === 'NAM_SAN_XUAT'));
-                setFundingSources(sysCats.filter((c: any) => c.type === 'NGUON_KINH_PHI'));
-                setSuppliers(sysCats.filter((c: any) => c.type === 'DON_VI_CUNG_UNG'));
+        if (!open) return;
+        let cancelled = false;
+        const loadDependencies = async () => {
+            try {
+                const [whRes, catRes] = await Promise.all([
+                    fetch('/api/warehouses'),
+                    fetch('/api/system-categories')
+                ]);
+                if (cancelled) return;
+                if (whRes.ok) setWarehouses(await whRes.json());
+                if (catRes.ok) {
+                    const sysCats = await catRes.json();
+                    setCategories(sysCats.filter((c: any) => c.type === 'DANH_MUC_THIET_BI'));
+                    setGroups(sysCats.filter((c: any) => c.type === 'NHOM_THIET_BI'));
+                    setTypes(sysCats.filter((c: any) => c.type === 'LOAI_THIET_BI'));
+                    setUnits(sysCats.filter((c: any) => c.type === 'DON_VI_TINH'));
+                    setManufacturers(sysCats.filter((c: any) => c.type === 'HANG_SAN_XUAT'));
+                    setCountries(sysCats.filter((c: any) => c.type === 'NUOC_SAN_XUAT'));
+                    setProductionYears(sysCats.filter((c: any) => c.type === 'NAM_SAN_XUAT'));
+                    setFundingSources(sysCats.filter((c: any) => c.type === 'NGUON_KINH_PHI'));
+                    setSuppliers(sysCats.filter((c: any) => c.type === 'DON_VI_CUNG_UNG'));
+                }
+            } catch (error) {
+                console.error('Lỗi tải danh mục', error);
+                message.error('Lỗi tải danh mục');
             }
-        } catch (error) {
-            console.error('Lỗi tải danh mục', error);
-            message.error('Lỗi tải danh mục');
-        }
-    };
+        };
+        loadDependencies();
+        return () => {
+            cancelled = true;
+        };
+    }, [open]);
 
     const handleSave = async (values: any) => {
         const isUpdate = !!equipmentData;

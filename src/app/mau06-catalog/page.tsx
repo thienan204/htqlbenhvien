@@ -2,12 +2,13 @@
 
 import React, { useState, useEffect } from 'react';
 import { Table, Button, Space, Modal, Form, Input, InputNumber, Popconfirm, message, Upload, Card, Tooltip, Row, Col, Switch, Select, Tabs, Tag, Radio } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined, SyncOutlined, DesktopOutlined, ContainerOutlined, SwapOutlined, DiffOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined, SyncOutlined, DesktopOutlined, ContainerOutlined, SwapOutlined, DiffOutlined, SettingOutlined, TagsOutlined, CloudSyncOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
 import Link from 'next/link';
 import { getBasePath } from '@/utils/config';
 import { useAuth } from '@/contexts/AuthContext';
 import MachineReconciliationModal from './_components/MachineReconciliationModal';
+import SyncMau06ToEquipmentModal from './_components/SyncMau06ToEquipmentModal';
 
 export default function Mau06CatalogPage() {
     const [data, setData] = useState<any[]>([]);
@@ -16,6 +17,7 @@ export default function Mau06CatalogPage() {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
     const [isReconciliationModalOpen, setIsReconciliationModalOpen] = useState(false);
+    const [isSyncToEquipmentOpen, setIsSyncToEquipmentOpen] = useState(false);
     const [editingRecord, setEditingRecord] = useState<any>(null);
     const [selectedMachineForLocation, setSelectedMachineForLocation] = useState<any>(null);
     const [departments, setDepartments] = useState<any[]>([]);
@@ -675,6 +677,16 @@ export default function Mau06CatalogPage() {
                     <Space wrap>
                         {canEdit && (
                             <Button
+                                icon={<CloudSyncOutlined />}
+                                onClick={() => setIsSyncToEquipmentOpen(true)}
+                                className="border-teal-600 text-teal-700 font-medium"
+                                title="Đồng bộ danh mục thiết bị VT-TBYT sang Danh mục Vật tư chuẩn"
+                            >
+                                Đồng bộ sang Danh mục Vật tư
+                            </Button>
+                        )}
+                        {canEdit && (
+                            <Button
                                 icon={<DiffOutlined />}
                                 onClick={() => setIsReconciliationModalOpen(true)}
                                 style={{ backgroundColor: '#4f46e5', color: 'white', border: 'none' }}
@@ -877,6 +889,13 @@ export default function Mau06CatalogPage() {
                         </div>
                     </div>
                 </Modal>
+
+                <SyncMau06ToEquipmentModal
+                    open={isSyncToEquipmentOpen}
+                    onClose={() => setIsSyncToEquipmentOpen(false)}
+                    selectedIds={selectedRowKeys.map((k) => String(k))}
+                    departments={departments}
+                />
             </Card>
         </div>
     );

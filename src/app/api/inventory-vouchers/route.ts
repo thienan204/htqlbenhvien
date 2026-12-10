@@ -1,268 +1,227 @@
-import { NextResponse } from "next/server";
-import prisma from "@/lib/prisma";
-import crypto from "crypto";
+import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
+import prisma from '@/lib/prisma';
+import {
+    getEquipmentAuthContext,
+    requireAuthResponse,
+    requireManagerResponse,
+} from '@/lib/equipment-management/auth';
+import {
+    enrichDetailFromCatalog,
+    executeVoucherApproval,
+    type VoucherDetailInput,
+} from '@/lib/equipment-management/voucher-processor';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  try {
-    const { searchParams } = new URL(req.url);
-    const type = searchParams.get('type');
-    const sub_type = searchParams.get('sub_type');
-    const warehouse_id = searchParams.get('warehouse_id');
+    try {
+        const ctx = await getEquipmentAuthContext(req);
+        const authErr = requireAuthResponse(ctx);
+        if (authErr) return authErr;
 
-    const whereClause: any = {};
-    if (type) whereClause.type = type;
-    if (sub_type) whereClause.sub_type = sub_type;
-    if (warehouse_id) {
-      whereClause.OR = [
-        { from_warehouse_id: warehouse_id },
-        { to_warehouse_id: warehouse_id }
-      ];
+        const { searchParams } = new URL(req.url);
+        const type = searchParams.get('type');
+        const subType = searchParams.get('sub_type');
+        const warehouseId = searchParams.get('warehouse_id');
+        const fiscalYear = searchParams.get('fiscal_year');
+        const status = searchParams.get('status');
+        const pageParam = searchParams.get('page');
+        const pageSizeParam = searchParams.get('pageSize');
+
+        const whereClause: Prisma.InventoryVoucherWhereInput = {
+            is_deleted: false,
+        };
+        if (type) whereClause.type = type;
+        if (subType) whereClause.sub_type = subType;
+        if (status && status !== 'ALL') whereClause.status = status;
+        if (fiscalYear) whereClause.fiscal_year = Number(fiscalYear);
+
+        if (!ctx.isEquipmentManager) {
+            const deptCondition: Prisma.InventoryVoucherWhereInput = {
+                OR: [
+                    { from_warehouse: { department_id: ctx.ma_khoa || '__NO_DEPARTMENT__' } },
+                    { to_warehouse: { department_id: ctx.ma_khoa || '__NO_DEPARTMENT__' } },
+                ],
+            };
+            whereClause.AND = [deptCondition];
+        } else if (warehouseId && warehouseId !== 'ALL') {
+            whereClause.OR = [{ from_warehouse_id: warehouseId }, { to_warehouse_id: warehouseId }];
+        }
+
+        const includeClause = {
+            from_warehouse: {
+                select: { id: true, name: true, code: true, department: { select: { ma_khoa: true, ten_khoa: true } } },
+            },
+            to_warehouse: {
+                select: { id: true, name: true, code: true, department: { select: { ma_khoa: true, ten_khoa: true } } },
+            },
+            details: true,
+        };
+
+        if (pageParam) {
+            const page = Math.max(1, Number(pageParam) || 1);
+            const pageSize = Math.min(200, Math.max(10, Number(pageSizeParam) || 20));
+            const skip = (page - 1) * pageSize;
+
+            const [items, total] = await Promise.all([
+                prisma.inventoryVoucher.findMany({
+                    where: whereClause,
+                    include: includeClause,
+                    orderBy: { createdAt: 'desc' },
+                    skip,
+                    take: pageSize,
+                }),
+                prisma.inventoryVoucher.count({ where: whereClause }),
+            ]);
+            return NextResponse.json({ items, total, page, pageSize });
+        }
+
+        const vouchers = await prisma.inventoryVoucher.findMany({
+            where: whereClause,
+            include: includeClause,
+            orderBy: { createdAt: 'desc' },
+            take: 1000,
+        });
+
+        return NextResponse.json(vouchers);
+    } catch (error) {
+        console.error('Error fetching vouchers:', error);
+        return NextResponse.json({ error: 'Lỗi tải danh sách phiếu kho' }, { status: 500 });
     }
-
-    const vouchers = await prisma.inventoryVoucher.findMany({
-      where: whereClause,
-      include: {
-        from_warehouse: { select: { name: true, department: { select: { ten_khoa: true } } } },
-        to_warehouse: { select: { name: true, department: { select: { ten_khoa: true } } } },
-        details: true
-      },
-      orderBy: { createdAt: 'desc' }
-    });
-
-    return NextResponse.json(vouchers);
-  } catch (error) {
-    console.error("Error fetching vouchers:", error);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
-  }
 }
 
 export async function POST(req: Request) {
-  try {
-    const body = await req.json();
-    const { 
-      voucher_code, type, sub_type, supplier_name, document_number, document_date, 
-      deliverer_name, deliverer_address, received_date, 
-      from_warehouse_id, to_warehouse_id, created_by, details, status = 'PENDING'
-    } = body;
+    try {
+        const ctx = await getEquipmentAuthContext(req);
+        const mgrErr = requireManagerResponse(ctx);
+        if (mgrErr) return mgrErr;
 
-    // Bắt đầu một transaction để đảm bảo toàn vẹn dữ liệu
-    const result = await prisma.$transaction(async (tx) => {
-      // 1. Tạo Phiếu Header
-      const voucher = await tx.inventoryVoucher.create({
-        data: {
-          voucher_code,
-          type,
-          sub_type,
-          supplier_name,
-          document_number: document_number ? document_number : null,
-          document_date: document_date ? new Date(document_date) : null,
-          deliverer_name,
-          deliverer_address,
-          received_date: received_date ? new Date(received_date) : null,
-          from_warehouse_id,
-          to_warehouse_id,
-          created_by,
-          status,
+        const body = await req.json();
+        const {
+            voucher_code,
+            type,
+            sub_type,
+            fiscal_year,
+            supplier_name,
+            document_number,
+            document_date,
+            deliverer_name,
+            deliverer_address,
+            received_date,
+            from_warehouse_id,
+            to_warehouse_id,
+            notes,
+            details,
+            status = 'PENDING',
+        } = body as {
+            voucher_code: string;
+            type: string;
+            sub_type?: string;
+            fiscal_year?: number;
+            supplier_name?: string;
+            document_number?: string;
+            document_date?: string | null;
+            deliverer_name?: string;
+            deliverer_address?: string;
+            received_date?: string | null;
+            from_warehouse_id?: string | null;
+            to_warehouse_id?: string | null;
+            notes?: string | null;
+            details?: VoucherDetailInput[];
+            status?: string;
+        };
+
+        if (!voucher_code?.trim() || !type?.trim()) {
+            return NextResponse.json({ error: 'Thiếu Mã phiếu hoặc Loại phiếu.' }, { status: 400 });
         }
-      });
+        if (!Array.isArray(details) || details.length === 0) {
+            return NextResponse.json({ error: 'Phiếu phải có ít nhất 1 dòng chi tiết.' }, { status: 400 });
+        }
 
-      // 2. Tạo Chi tiết phiếu
-      if (details && details.length > 0) {
-        const detailData = details.map((d: any) => ({
-          voucher_id: voucher.id,
-          ten_vttb: d.ten_vttb,
-          category_id: d.category_id,
-          group_id: d.group_id,
-          type_id: d.type_id,
-          quantity: d.quantity || 1,
-          dongia: d.dongia,
-          vat: d.vat,
-          dongia_vat: d.dongia_vat,
-          thanh_tien: d.thanh_tien,
-          manufacturer_id: d.manufacturer_id,
-          country_id: d.country_id,
-          funding_source_id: d.funding_source_id,
-          serial_numbers: d.serial_numbers,
-          is_auto_generate: d.is_auto_generate !== undefined ? d.is_auto_generate : true,
-        }));
-        
-        await tx.inventoryVoucherDetail.createMany({ data: detailData });
+        const parsedDocDate = document_date ? new Date(document_date) : null;
+        const parsedRecDate = received_date ? new Date(received_date) : null;
+        const resolvedYear =
+            fiscal_year ||
+            parsedDocDate?.getFullYear() ||
+            parsedRecDate?.getFullYear() ||
+            new Date().getFullYear();
 
-        // 3. LOGIC CỐT LÕI KHI DUYỆT PHIẾU (APPROVED)
-        if (status === 'APPROVED') {
-          // A. NHẬP MỚI TỪ NHÀ CUNG CẤP
-          if (type === 'NHAP_KHO' && sub_type === 'NHAP_MOI' && to_warehouse_id) {
-            const equipmentsToCreate = [];
-            for (const d of details) {
-              const qty = d.quantity || 1;
-              if (d.is_auto_generate) {
-                const serials = d.serial_numbers ? d.serial_numbers.split(',').map((s: string) => s.trim()).filter((s: string) => s) : [];
-                for (let i = 0; i < qty; i++) {
-                  equipmentsToCreate.push({
-                    ma_vttb: `${voucher_code}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        const result = await prisma.$transaction(async (tx) => {
+            const enrichedDetails = await enrichDetailFromCatalog(tx, details);
+
+            const voucher = await tx.inventoryVoucher.create({
+                data: {
+                    voucher_code: voucher_code.trim(),
+                    type: type.trim(),
+                    sub_type: sub_type || null,
+                    fiscal_year: resolvedYear,
+                    supplier_name: supplier_name || null,
+                    document_number: document_number || null,
+                    document_date: parsedDocDate,
+                    deliverer_name: deliverer_name || null,
+                    deliverer_address: deliverer_address || null,
+                    received_date: parsedRecDate,
+                    from_warehouse_id: from_warehouse_id || null,
+                    to_warehouse_id: to_warehouse_id || null,
+                    notes: notes || null,
+                    created_by: ctx.userDisplay,
+                    status: 'PENDING',
+                },
+            });
+
+            await tx.inventoryVoucherDetail.createMany({
+                data: enrichedDetails.map((d) => ({
+                    voucher_id: voucher.id,
+                    catalog_id: d.catalog_id || null,
+                    equipment_id: d.equipment_id || null,
+                    asset_domain: d.asset_domain || null,
                     ten_vttb: d.ten_vttb,
-                    qr_code: crypto.randomUUID(),
-                    category_id: d.category_id,
-                    group_id: d.group_id,
-                    type_id: d.type_id,
-                    manufacturer_id: d.manufacturer_id,
-                    country_id: d.country_id,
-                    funding_source_id: d.funding_source_id,
-                    serial: serials[i] || null,
-                    quanly_serial: true,
-                    dongia: d.dongia,
-                    vat: d.vat,
-                    dongia_vat: d.dongia_vat,
-                    quantity: 1,
-                    status: "TRONG_KHO",
-                    warehouse_id: to_warehouse_id,
-                    vattu_hay_tb: 'THIET_BI',
-                    voucher_id: voucher.id
-                  });
-                }
-              } else {
-                equipmentsToCreate.push({
-                  ma_vttb: `${voucher_code}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-                  ten_vttb: d.ten_vttb,
-                  qr_code: crypto.randomUUID(),
-                  category_id: d.category_id,
-                  group_id: d.group_id,
-                  type_id: d.type_id,
-                  manufacturer_id: d.manufacturer_id,
-                  country_id: d.country_id,
-                  funding_source_id: d.funding_source_id,
-                  serial: d.serial_numbers || null,
-                  quanly_serial: false,
-                  dongia: d.dongia,
-                  vat: d.vat,
-                  dongia_vat: d.dongia_vat,
-                  quantity: qty,
-                  status: "TRONG_KHO",
-                  warehouse_id: to_warehouse_id,
-                  vattu_hay_tb: 'VAT_TU',
-                  voucher_id: voucher.id
-                });
-              }
-            }
-            if (equipmentsToCreate.length > 0) {
-              await tx.equipment.createMany({ data: equipmentsToCreate });
-            }
-          }
+                    ten_bv: d.ten_bv || null,
+                    ma_may_bhyt: d.ma_may_bhyt || null,
+                    nguon_so_huu: d.nguon_so_huu || null,
+                    so_luu_hanh: d.so_luu_hanh || null,
+                    mau06_id: d.mau06_id || null,
+                    kyhieu: d.kyhieu || null,
+                    donvitinh: d.donvitinh || null,
+                    category_id: d.category_id || null,
+                    group_id: d.group_id || null,
+                    type_id: d.type_id || null,
+                    quantity: Math.max(1, d.quantity || 1),
+                    dongia: d.dongia ?? null,
+                    vat: d.vat ?? null,
+                    dongia_vat: d.dongia_vat ?? null,
+                    thanh_tien: d.thanh_tien ?? null,
+                    manufacturer_id: d.manufacturer_id || null,
+                    country_id: d.country_id || null,
+                    funding_source_id: d.funding_source_id || null,
+                    serial_numbers: d.serial_numbers || null,
+                    is_auto_generate: d.is_auto_generate !== undefined ? d.is_auto_generate : true,
+                })),
+            });
 
-          // B. XUẤT CHUYỂN KHO HOẶC NHẬP HOÀN TRẢ
-          else if ((sub_type === 'XUAT_CHUYEN_KHO' || sub_type === 'NHAP_HOAN_TRA') && to_warehouse_id) {
-            for (const d of details) {
-              if (d.equipment_id) {
-                const equipment = await tx.equipment.findUnique({ where: { id: d.equipment_id } });
-                if (equipment) {
-                  if (equipment.quanly_serial) {
-                    await tx.equipment.update({
-                      where: { id: d.equipment_id },
-                      data: { warehouse_id: to_warehouse_id, status: 'TRONG_KHO' }
-                    });
-                  } else {
-                    if (equipment.quantity >= d.quantity) {
-                      await tx.equipment.update({
-                        where: { id: d.equipment_id },
-                        data: { quantity: equipment.quantity - d.quantity }
-                      });
-                      const { id: _eqId, createdAt: _eqCA, updatedAt: _eqUA, custom_fields: _eqCF, ...eqData } = equipment;
-                      await tx.equipment.create({
-                        data: {
-                          ...eqData,
-                          custom_fields: _eqCF ? JSON.parse(JSON.stringify(_eqCF)) : undefined,
-                          ma_vttb: `${voucher_code}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-                          qr_code: crypto.randomUUID(),
-                          warehouse_id: to_warehouse_id,
-                          quantity: d.quantity,
-                          status: 'TRONG_KHO',
-                          voucher_id: voucher.id
-                        }
-                      });
-                    } else {
-                      throw new Error(`Số lượng tồn không đủ cho vật tư: ${d.ten_vttb}`);
-                    }
-                  }
-                }
-              }
-            }
-          }
+            const fullVoucher = await tx.inventoryVoucher.findUniqueOrThrow({
+                where: { id: voucher.id },
+                include: { details: true },
+            });
 
-          // C. XUẤT SỬ DỤNG
-          else if (sub_type === 'XUAT_SU_DUNG') {
-            for (const d of details) {
-              if (d.equipment_id) {
-                const equipment = await tx.equipment.findUnique({ where: { id: d.equipment_id } });
-                if (equipment) {
-                  if (equipment.quanly_serial) {
-                    await tx.equipment.update({
-                      where: { id: d.equipment_id },
-                      data: { status: 'DANG_SU_DUNG' }
-                    });
-                  } else {
-                    if (equipment.quantity >= d.quantity) {
-                      await tx.equipment.update({
-                        where: { id: d.equipment_id },
-                        data: { quantity: equipment.quantity - d.quantity }
-                      });
-                      const { id: _eqId, createdAt: _eqCA, updatedAt: _eqUA, custom_fields: _eqCF, ...eqData } = equipment;
-                      await tx.equipment.create({
-                        data: {
-                          ...eqData,
-                          custom_fields: _eqCF ? JSON.parse(JSON.stringify(_eqCF)) : undefined,
-                          ma_vttb: `${voucher_code}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-                          qr_code: crypto.randomUUID(),
-                          quantity: d.quantity,
-                          status: 'DANG_SU_DUNG',
-                          voucher_id: voucher.id
-                        }
-                      });
-                    } else {
-                      throw new Error(`Số lượng tồn không đủ cho vật tư: ${d.ten_vttb}`);
-                    }
-                  }
-                }
-              }
+            if (status === 'APPROVED') {
+                return executeVoucherApproval(tx, fullVoucher, ctx.userDisplay);
             }
-          }
 
-          // D. XUẤT TRẢ NHÀ CUNG CẤP
-          else if (sub_type === 'XUAT_TRA_NCC') {
-            for (const d of details) {
-              if (d.equipment_id) {
-                const equipment = await tx.equipment.findUnique({ where: { id: d.equipment_id } });
-                if (equipment) {
-                  if (equipment.quanly_serial) {
-                    await tx.equipment.update({
-                      where: { id: d.equipment_id },
-                      data: { status: 'THANH_LY' }
-                    });
-                  } else {
-                    if (equipment.quantity >= d.quantity) {
-                      await tx.equipment.update({
-                        where: { id: d.equipment_id },
-                        data: { quantity: equipment.quantity - d.quantity }
-                      });
-                    } else {
-                      throw new Error(`Số lượng tồn không đủ cho vật tư: ${d.ten_vttb}`);
-                    }
-                  }
-                }
-              }
-            }
-          }
+            return fullVoucher;
+        });
+
+        return NextResponse.json(result, { status: 201 });
+    } catch (error: unknown) {
+        console.error('Error creating inventory voucher:', error);
+        const prismaErr = error as { code?: string; message?: string };
+        if (prismaErr?.code === 'P2002') {
+            return NextResponse.json({ error: 'Mã phiếu đã tồn tại' }, { status: 400 });
         }
-      }
-
-      return voucher;
-    });
-
-    return NextResponse.json(result, { status: 201 });
-  } catch (error: any) {
-    console.error("Error creating inventory voucher:", error);
-    if (error.code === 'P2002') {
-      return NextResponse.json({ error: "Mã phiếu đã tồn tại" }, { status: 400 });
+        return NextResponse.json(
+            { error: prismaErr?.message || 'Lỗi khi tạo phiếu kho' },
+            { status: 500 }
+        );
     }
-    return NextResponse.json({ error: error.message || "Internal server error" }, { status: 500 });
-  }
 }

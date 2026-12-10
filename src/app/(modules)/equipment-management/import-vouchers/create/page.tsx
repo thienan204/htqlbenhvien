@@ -1,261 +1,598 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Form, Button, Card, message, Space, Typography, Table, Tag } from 'antd';
-import { SaveOutlined, ArrowLeftOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+import React, { useEffect, useState } from 'react';
+import {
+    Alert,
+    Button,
+    Card,
+    Col,
+    DatePicker,
+    Form,
+    Input,
+    InputNumber,
+    Row,
+    Select,
+    Space,
+    Switch,
+    Table,
+    Tag,
+    Typography,
+    message,
+} from 'antd';
+import {
+    ApartmentOutlined,
+    ArrowLeftOutlined,
+    DeleteOutlined,
+    PlusOutlined,
+    SaveOutlined,
+} from '@ant-design/icons';
 import { useRouter } from 'next/navigation';
-import DynamicForm, { FieldConfig } from '@/components/shared/DynamicForm';
+import Link from 'next/link';
+import dayjs, { type Dayjs } from 'dayjs';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
+
+interface StandardCatalogItem {
+    id: string;
+    code: string;
+    standard_name: string;
+    ten_bv?: string | null;
+    ma_may_bhyt?: string | null;
+    serial?: string | null;
+    nguon_so_huu?: string | null;
+    ky_hieu?: string | null;
+    hang_sx?: string | null;
+    nuoc_sx?: string | null;
+    so_luu_hanh?: string | null;
+    mau06_id?: string | null;
+    unit?: string | null;
+    asset_domain: string;
+    system_category_id?: string | null;
+}
+
+interface WarehouseItem {
+    id: string;
+    code: string;
+    name: string;
+    warehouse_type: string;
+    department?: { ten_khoa: string } | null;
+}
+
+interface SystemCatItem {
+    id: string;
+    type: string;
+    code: string;
+    name: string;
+}
+
+interface ImportDetailRow {
+    key: string;
+    catalog_id: string;
+    asset_domain: string;
+    ten_vttb: string;
+    ten_bv: string | null;
+    ma_may_bhyt: string | null;
+    nguon_so_huu: string | null;
+    so_luu_hanh: string | null;
+    mau06_id: string | null;
+    kyhieu: string | null;
+    donvitinh: string | null;
+    category_id: string | null;
+    group_id: string | null;
+    manufacturer_id: string | null;
+    country_id: string | null;
+    funding_source_id: string | null;
+    quantity: number;
+    dongia: number;
+    vat: number;
+    dongia_vat: number;
+    thanh_tien: number;
+    is_auto_generate: boolean;
+    serial_numbers: string | null;
+}
+
+const DOMAIN_TAG: Record<string, { label: string; color: string }> = {
+    VTYT: { label: 'VTYT', color: 'green' },
+    CNTT: { label: 'CNTT', color: 'blue' },
+    HANH_CHINH: { label: 'Hành chính', color: 'gold' },
+    KHAC: { label: 'Khác', color: 'default' },
+};
 
 export default function CreateImportVoucherPage() {
     const [masterForm] = Form.useForm();
     const [detailForm] = Form.useForm();
     const router = useRouter();
-    
+
     const [loading, setLoading] = useState(false);
-    const [warehouses, setWarehouses] = useState<any[]>([]);
-    const [categories, setCategories] = useState<any[]>([]);
-    const [suppliers, setSuppliers] = useState<any[]>([]);
-    const [manufacturers, setManufacturers] = useState<any[]>([]);
-    const [fundingSources, setFundingSources] = useState<any[]>([]);
-    const [detailsList, setDetailsList] = useState<any[]>([]);
+    const [warehouses, setWarehouses] = useState<WarehouseItem[]>([]);
+    const [standardCatalogs, setStandardCatalogs] = useState<StandardCatalogItem[]>([]);
+    const [systemCategories, setSystemCategories] = useState<SystemCatItem[]>([]);
+    const [suppliers, setSuppliers] = useState<Array<{ value: string; label: string }>>([]);
+    const [manufacturers, setManufacturers] = useState<Array<{ value: string; label: string }>>([]);
+    const [countries, setCountries] = useState<SystemCatItem[]>([]);
+    const [fundingSources, setFundingSources] = useState<Array<{ value: string; label: string }>>([]);
+    const [selectedCatalog, setSelectedCatalog] = useState<StandardCatalogItem | null>(null);
+    const [detailsList, setDetailsList] = useState<ImportDetailRow[]>([]);
 
     useEffect(() => {
-        fetchDependencies();
         masterForm.setFieldsValue({
-            voucher_code: `PN-${Date.now()}`
+            voucher_code: `PN-${Date.now().toString().slice(-8)}`,
+            sub_type: 'NHAP_MOI',
+            document_date: dayjs(),
+            received_date: dayjs(),
         });
-        detailForm.setFieldsValue({ quantity: 1, vat: 0 });
-    }, []);
+        detailForm.setFieldsValue({
+            quantity: 1,
+            dongia: 0,
+            vat: 0,
+            dongia_vat: 0,
+            thanh_tien: 0,
+            is_auto_generate: true,
+        });
 
-    const fetchDependencies = async () => {
-        try {
-            const [whRes, equipRes, supRes, mfgRes, fundRes] = await Promise.all([
-                fetch('/api/warehouses'),
-                fetch('/api/system-categories?type=TEN_THIET_BI'),
-                fetch('/api/system-categories?type=NHA_CUNG_CAP'),
-                fetch('/api/system-categories?type=HANG_SAN_XUAT'),
-                fetch('/api/system-categories?type=NGUON_KINH_PHI')
-            ]);
-            
-            if (whRes.ok) setWarehouses(await whRes.json());
-            
-            if (equipRes.ok) {
-                const cats = await equipRes.json();
-                setCategories(cats.map((c: any) => ({ value: c.name, label: c.name })));
+        const loadDeps = async () => {
+            try {
+                const [whRes, sysRes, stdRes] = await Promise.all([
+                    fetch('/api/warehouses'),
+                    fetch('/api/system-categories'),
+                    fetch('/api/asset-inventory/catalogs'),
+                ]);
+                if (whRes.ok) setWarehouses(await whRes.json());
+                if (stdRes.ok) setStandardCatalogs(await stdRes.json());
+                if (sysRes.ok) {
+                    const allSys = (await sysRes.json()) as SystemCatItem[];
+                    setSystemCategories(allSys);
+                    setSuppliers(
+                        allSys.filter((c) => c.type === 'NHA_CUNG_CAP').map((s) => ({ value: s.name, label: s.name }))
+                    );
+                    setManufacturers(
+                        allSys.filter((c) => c.type === 'HANG_SAN_XUAT').map((m) => ({ value: m.id, label: m.name }))
+                    );
+                    setCountries(allSys.filter((c) => c.type === 'NUOC_SAN_XUAT'));
+                    setFundingSources(
+                        allSys.filter((c) => c.type === 'NGUON_KINH_PHI').map((f) => ({ value: f.id, label: f.name }))
+                    );
+                }
+            } catch {
+                message.error('Lỗi tải dữ liệu danh mục');
             }
-            
-            if (supRes.ok) {
-                const sups = await supRes.json();
-                setSuppliers(sups.map((s: any) => ({ value: s.name, label: s.name })));
-            }
+        };
+        loadDeps();
+    }, [masterForm, detailForm]);
 
-            if (mfgRes.ok) {
-                const mfgs = await mfgRes.json();
-                setManufacturers(mfgs.map((m: any) => ({ value: m.id, label: m.name })));
-            }
+    const handleSelectCatalog = (catalogId: string) => {
+        const cat = standardCatalogs.find((c) => c.id === catalogId) || null;
+        setSelectedCatalog(cat);
+        if (!cat) return;
 
-            if (fundRes.ok) {
-                const funds = await fundRes.json();
-                setFundingSources(funds.map((f: any) => ({ value: f.id, label: f.name })));
-            }
-        } catch (error) {
-            message.error('Lỗi tải danh mục');
-        }
+        const matchedMfg = cat.hang_sx
+            ? manufacturers.find((m) => m.label.toLowerCase() === cat.hang_sx?.toLowerCase())
+            : undefined;
+
+        detailForm.setFieldsValue({
+            serial_numbers: cat.serial || undefined,
+            manufacturer_id: matchedMfg?.value,
+        });
     };
 
-    // Auto calculate Detail Form
-    const handleDetailCalc = (changedValues: any, allValues: any, form: any) => {
-        if (changedValues.quantity !== undefined || changedValues.dongia !== undefined || changedValues.vat !== undefined) {
-            const qty = allValues.quantity || 0;
-            const dongia = allValues.dongia || 0;
-            const vat = allValues.vat || 0;
-
-            const dongia_vat = dongia + (dongia * vat / 100);
-            const thanh_tien = dongia_vat * qty;
-
-            form.setFieldsValue({
-                dongia_vat: dongia_vat,
-                thanh_tien: thanh_tien
-            });
-        }
+    const recalcTotals = () => {
+        const qty = Number(detailForm.getFieldValue('quantity') || 0);
+        const dongia = Number(detailForm.getFieldValue('dongia') || 0);
+        const vat = Number(detailForm.getFieldValue('vat') || 0);
+        const dongiaVat = dongia + (dongia * vat) / 100;
+        detailForm.setFieldsValue({
+            dongia_vat: dongiaVat,
+            thanh_tien: dongiaVat * qty,
+        });
     };
 
     const handleAddDetail = async () => {
         try {
             const values = await detailForm.validateFields();
-            
-            setDetailsList([...detailsList, {
-                ...values,
-                key: Date.now().toString(),
-            }]);
-            
+            const cat = standardCatalogs.find((c) => c.id === values.catalog_id);
+            if (!cat) {
+                message.error('Vui lòng chọn thiết bị từ Danh mục chuẩn');
+                return;
+            }
+
+            const domainToCode: Record<string, string> = {
+                HANH_CHINH: 'DM_HANH_CHINH',
+                CNTT: 'DM_CNTT',
+                VTYT: 'DM_VTYT',
+                KHAC: 'DM_KHAC',
+            };
+            const matchedCategory = systemCategories.find(
+                (c) => c.type === 'DANH_MUC_THIET_BI' && c.code === (domainToCode[cat.asset_domain] || 'DM_VTYT')
+            );
+            const matchedCountry = cat.nuoc_sx
+                ? countries.find((c) => c.name.toLowerCase() === cat.nuoc_sx?.toLowerCase())
+                : undefined;
+
+            const newItem: ImportDetailRow = {
+                key: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                catalog_id: cat.id,
+                asset_domain: cat.asset_domain,
+                ten_vttb: cat.standard_name,
+                ten_bv: cat.ten_bv || null,
+                ma_may_bhyt: cat.ma_may_bhyt || null,
+                nguon_so_huu: cat.nguon_so_huu || null,
+                so_luu_hanh: cat.so_luu_hanh || null,
+                mau06_id: cat.mau06_id || null,
+                kyhieu: cat.ky_hieu || null,
+                donvitinh: cat.unit || null,
+                category_id: matchedCategory?.id || null,
+                group_id: cat.system_category_id || null,
+                manufacturer_id: values.manufacturer_id || null,
+                country_id: matchedCountry?.id || null,
+                funding_source_id: values.funding_source_id || null,
+                quantity: Number(values.quantity) || 1,
+                dongia: Number(values.dongia) || 0,
+                vat: Number(values.vat) || 0,
+                dongia_vat: Number(values.dongia_vat) || 0,
+                thanh_tien: Number(values.thanh_tien) || 0,
+                is_auto_generate: Boolean(values.is_auto_generate),
+                serial_numbers: values.serial_numbers ? String(values.serial_numbers).trim() : null,
+            };
+
+            setDetailsList((prev) => [...prev, newItem]);
             detailForm.resetFields();
-            detailForm.setFieldsValue({ quantity: 1, vat: 0 });
-            message.success('Đã thêm vào danh sách');
-        } catch (error) {
-            // Form validation failed
+            detailForm.setFieldsValue({
+                quantity: 1,
+                dongia: 0,
+                vat: 0,
+                dongia_vat: 0,
+                thanh_tien: 0,
+                is_auto_generate: true,
+            });
+            setSelectedCatalog(null);
+            message.success(`Đã thêm "${cat.standard_name}" vào phiếu`);
+        } catch {
+            // validation handled
         }
     };
 
-    const handleRemoveDetail = (key: string) => {
-        setDetailsList(detailsList.filter(item => item.key !== key));
-    };
-
-    const onFinishMaster = async (masterValues: any, status: 'PENDING' | 'APPROVED') => {
+    const handleSubmitMaster = async (status: 'PENDING' | 'APPROVED') => {
         try {
+            const masterValues = await masterForm.validateFields();
             if (detailsList.length === 0) {
-                message.error('Vui lòng thêm ít nhất một mặt hàng vào danh sách thiết bị nhập');
+                message.error('Vui lòng thêm ít nhất 1 thiết bị từ Danh mục chuẩn');
                 return;
             }
 
             setLoading(true);
-            const payload = {
-                ...masterValues,
-                type: 'NHAP_KHO',
-                sub_type: masterValues.sub_type || 'NHAP_MOI',
-                document_date: masterValues.document_date ? masterValues.document_date.toISOString() : null,
-                received_date: masterValues.received_date ? masterValues.received_date.toISOString() : null,
-                created_by: 'Admin',
-                details: detailsList,
-                status: status
-            };
+            const docDate = masterValues.document_date as Dayjs | undefined;
+            const recDate = masterValues.received_date as Dayjs | undefined;
 
             const res = await fetch('/api/inventory-vouchers', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify({
+                    voucher_code: masterValues.voucher_code,
+                    type: 'NHAP_KHO',
+                    sub_type: masterValues.sub_type,
+                    fiscal_year: docDate ? docDate.year() : new Date().getFullYear(),
+                    to_warehouse_id: masterValues.to_warehouse_id,
+                    supplier_name: masterValues.supplier_name || null,
+                    document_number: masterValues.document_number || null,
+                    document_date: docDate ? docDate.toISOString() : null,
+                    deliverer_name: masterValues.deliverer_name || null,
+                    received_date: recDate ? recDate.toISOString() : null,
+                    notes: masterValues.notes || null,
+                    status,
+                    details: detailsList,
+                }),
             });
 
-            if (res.ok) {
-                message.success(status === 'APPROVED' ? 'Đã lưu phiếu và sinh tài sản thành công!' : 'Đã lưu nháp phiếu nhập kho!');
-                router.push('/equipment-management/import-vouchers');
-            } else {
-                const err = await res.json();
-                message.error(err.error || 'Có lỗi xảy ra khi lưu phiếu');
+            const data = await res.json();
+            if (!res.ok) {
+                message.error(data.error || 'Lỗi khi lưu phiếu nhập kho');
+                return;
             }
-        } catch (error) {
-            console.error(error);
+
+            message.success(
+                status === 'APPROVED'
+                    ? 'Đã duyệt phiếu, tạo thiết bị vào kho và ghi Sổ cái NXT!'
+                    : 'Đã lưu nháp phiếu nhập kho!'
+            );
+            router.push('/equipment-management/import-vouchers');
+        } catch {
+            // form validation
         } finally {
             setLoading(false);
         }
     };
 
-    const masterFields: FieldConfig[] = [
-        { id: 'voucher_code', label: 'Mã phiếu nhập', type: 'input', span: 6, required: true },
-        { id: 'sub_type', label: 'Loại Nhập Kho', type: 'select', span: 6, required: true, options: [{value: 'NHAP_MOI', label: 'Nhập Mới (Từ NCC)'}, {value: 'NHAP_HOAN_TRA', label: 'Nhập Hoàn Trả (Từ Khoa)'}], defaultValue: 'NHAP_MOI' },
-        { id: 'to_warehouse_id', label: 'Kho nhập (Bắt buộc)', type: 'select', span: 6, required: true, options: warehouses.map(w => ({ value: w.id, label: w.name })) },
-        { id: 'supplier_name', label: 'Nhà cung cấp / Khoa trả', type: 'autocomplete', span: 6, options: suppliers },
-        { id: 'document_number', label: 'Số HĐ', type: 'input', span: 6 },
-        { id: 'document_date', label: 'Ngày HĐ', type: 'date', span: 6 },
-        { id: 'deliverer_name', label: 'Người giao hàng', type: 'input', span: 6 },
-        { id: 'received_date', label: 'Ngày thực nhận', type: 'date', span: 6 }
-    ];
-
-    const detailFields: FieldConfig[] = [
-        { id: 'ten_vttb', label: 'Tên Thiết bị / Vật tư (*)', type: 'autocomplete', span: 6, required: true, options: categories },
-        { id: 'quantity', label: 'Số lượng (*)', type: 'number', span: 3, required: true },
-        { id: 'dongia', label: 'Đơn giá', type: 'number', span: 3 },
-        { id: 'vat', label: 'VAT (%)', type: 'number', span: 2 },
-        { id: 'dongia_vat', label: 'Đơn giá (Có VAT)', type: 'number', span: 5 },
-        { id: 'thanh_tien', label: 'Thành tiền', type: 'number', span: 5 },
-        { id: 'manufacturer_id', label: 'Hãng sản xuất', type: 'select', span: 6, options: manufacturers },
-        { id: 'funding_source_id', label: 'Nguồn kinh phí', type: 'select', span: 6, options: fundingSources },
-        { id: 'is_auto_generate', label: 'Tự động sinh từng mã thiết bị vào Kho', type: 'switch', span: 12 },
-        { id: 'serial_numbers', label: 'Danh sách Serial (cách nhau bằng dấu phẩy, dùng khi có mã tự động)', type: 'textarea', span: 24 }
-    ];
-
-    const columns = [
-        { title: 'Tên Thiết bị', dataIndex: 'ten_vttb', key: 'ten_vttb' },
-        { title: 'SL', dataIndex: 'quantity', key: 'quantity' },
-        { title: 'Đơn giá', dataIndex: 'dongia', key: 'dongia', render: (val: number) => val?.toLocaleString('vi-VN') },
-        { title: 'VAT (%)', dataIndex: 'vat', key: 'vat' },
-        { title: 'Đơn giá VAT', dataIndex: 'dongia_vat', key: 'dongia_vat', render: (val: number) => val?.toLocaleString('vi-VN') },
-        { title: 'Thành tiền', dataIndex: 'thanh_tien', key: 'thanh_tien', render: (val: number) => val?.toLocaleString('vi-VN') },
-        { title: 'Sinh tự động', dataIndex: 'is_auto_generate', key: 'is_auto_generate', render: (val: boolean) => val ? <Tag color="green">Có</Tag> : <Tag color="orange">Không</Tag> },
-        { title: 'Thao tác', key: 'action', render: (_: any, record: any) => <Button danger type="text" icon={<DeleteOutlined />} onClick={() => handleRemoveDetail(record.key)} /> }
-    ];
-
-    const [submitStatus, setSubmitStatus] = useState<'PENDING' | 'APPROVED'>('PENDING');
-
-    const handleFormSubmit = async (values: any) => {
-        await onFinishMaster(values, submitStatus);
-    };
-
     return (
-        <div className="p-6 bg-slate-50 min-h-screen">
-            <div className="flex justify-between items-center mb-6">
+        <div className="p-6 bg-slate-50 min-h-screen space-y-4">
+            <div className="flex flex-wrap justify-between items-center gap-3">
                 <Space>
-                    <Button icon={<ArrowLeftOutlined />} onClick={() => router.push('/equipment-management/import-vouchers')}>Quay lại</Button>
-                    <Title level={3} className="!mb-0 text-slate-800">Lập Phiếu Nhập Kho</Title>
+                    <Button icon={<ArrowLeftOutlined />} onClick={() => router.push('/equipment-management/import-vouchers')}>
+                        Quay lại
+                    </Button>
+                    <Title level={3} className="!mb-0 text-slate-800">
+                        Lập Phiếu Nhập Kho / Khai báo Tồn đầu
+                    </Title>
                 </Space>
                 <Space>
-                    <Button type="default" icon={<SaveOutlined />} onClick={() => { setSubmitStatus('PENDING'); masterForm.submit(); }} loading={loading} size="large" className="border-blue-600 text-blue-600 font-medium">
-                        Lưu Phiếu (Lưu Nháp)
+                    <Link href="/equipment-management/catalog">
+                        <Button icon={<ApartmentOutlined />}>Mở Danh mục chuẩn</Button>
+                    </Link>
+                    <Button
+                        icon={<SaveOutlined />}
+                        onClick={() => handleSubmitMaster('PENDING')}
+                        loading={loading}
+                    >
+                        Lưu Nháp
                     </Button>
-                    <Button type="primary" icon={<SaveOutlined />} onClick={() => { setSubmitStatus('APPROVED'); masterForm.submit(); }} loading={loading} size="large" className="bg-blue-600 font-medium">
-                        Lưu & Nhập Kho
+                    <Button
+                        type="primary"
+                        icon={<SaveOutlined />}
+                        onClick={() => handleSubmitMaster('APPROVED')}
+                        loading={loading}
+                        className="bg-blue-600"
+                    >
+                        Lưu & Duyệt Nhập Kho
                     </Button>
                 </Space>
             </div>
 
-            {/* BLOCK 1: MASTER FORM */}
-            <DynamicForm 
-                formId="import_voucher_master"
-                title={<span className="text-blue-700 uppercase">1. Thông tin chứng từ</span>}
-                open={true}
-                onClose={() => {}}
-                onSubmit={handleFormSubmit}
-                fieldsConfig={masterFields}
-                mode="inline"
-                hideFooter={true}
-                formInstance={masterForm}
-            />
+            <Card title={<span className="text-blue-700 font-semibold">1. Thông tin chứng từ nhập</span>} size="small">
+                <Form form={masterForm} layout="vertical">
+                    <Row gutter={12}>
+                        <Col xs={24} md={6}>
+                            <Form.Item
+                                name="voucher_code"
+                                label="Mã phiếu nhập"
+                                rules={[{ required: true, message: 'Nhập mã phiếu' }]}
+                            >
+                                <Input />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={6}>
+                            <Form.Item
+                                name="sub_type"
+                                label="Loại nghiệp vụ nhập"
+                                rules={[{ required: true }]}
+                            >
+                                <Select
+                                    options={[
+                                        { value: 'NHAP_MOI', label: 'Nhập mới (Mua sắm / NCC)' },
+                                        { value: 'KHAI_BAO_TON_DAU', label: 'Khai báo Tồn đầu kỳ' },
+                                        { value: 'NHAP_HOAN_TRA', label: 'Nhập hoàn trả' },
+                                    ]}
+                                />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={6}>
+                            <Form.Item
+                                name="to_warehouse_id"
+                                label="Kho nhận (Bắt buộc)"
+                                rules={[{ required: true, message: 'Chọn kho nhận' }]}
+                            >
+                                <Select
+                                    showSearch
+                                    optionFilterProp="label"
+                                    placeholder="Chọn kho nhận..."
+                                    options={warehouses.map((w) => ({
+                                        value: w.id,
+                                        label: `${w.name} (${w.department?.ten_khoa || ''})`,
+                                    }))}
+                                />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={6}>
+                            <Form.Item name="supplier_name" label="Nhà cung cấp / Nguồn">
+                                <Select
+                                    showSearch
+                                    allowClear
+                                    optionFilterProp="label"
+                                    placeholder="Chọn nhà cung cấp..."
+                                    options={suppliers}
+                                />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={6}>
+                            <Form.Item name="document_number" label="Số hóa đơn / QĐ">
+                                <Input placeholder="Số hóa đơn / Quyết định..." />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={6}>
+                            <Form.Item name="document_date" label="Ngày chứng từ">
+                                <DatePicker format="DD/MM/YYYY" className="w-full" />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={6}>
+                            <Form.Item name="deliverer_name" label="Người giao hàng">
+                                <Input />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={6}>
+                            <Form.Item name="received_date" label="Ngày thực nhận">
+                                <DatePicker format="DD/MM/YYYY" className="w-full" />
+                            </Form.Item>
+                        </Col>
+                    </Row>
+                </Form>
+            </Card>
 
-            {/* BLOCK 2: DETAIL FORM */}
-            <DynamicForm 
-                formId="import_voucher_detail"
-                title={<span className="text-blue-700 uppercase">2. Thêm Thiết bị / Vật tư vào phiếu</span>}
-                open={true}
-                onClose={() => {}}
-                onSubmit={handleAddDetail}
-                fieldsConfig={detailFields}
-                mode="inline"
-                hideFooter={true}
-                formInstance={detailForm}
-                onValuesChange={handleDetailCalc}
-                initialData={{ quantity: 1, vat: 0, is_auto_generate: true }}
-            />
-            
-            <div className="flex justify-center -mt-2 mb-6 relative z-10">
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => detailForm.submit()} size="large" className="bg-green-600 w-1/4 shadow-md">
-                    Thêm thiết bị này
-                </Button>
-            </div>
+            <Card title={<span className="text-blue-700 font-semibold">2. Chọn Thiết bị từ Danh mục chuẩn</span>} size="small">
+                <Form form={detailForm} layout="vertical">
+                    <Row gutter={12}>
+                        <Col xs={24} md={14}>
+                            <Form.Item
+                                name="catalog_id"
+                                label="Thiết bị / Vật tư theo Danh mục chuẩn (*)"
+                                rules={[{ required: true, message: 'Vui lòng chọn từ Danh mục chuẩn' }]}
+                            >
+                                <Select
+                                    showSearch
+                                    optionFilterProp="label"
+                                    placeholder="Gõ tên chính, tên HIS hoặc mã máy BHYT để tìm..."
+                                    onChange={handleSelectCatalog}
+                                    options={standardCatalogs.map((c) => ({
+                                        value: c.id,
+                                        label: `[${c.asset_domain}] ${c.standard_name}${c.ten_bv ? ` | HIS: ${c.ten_bv}` : ''}${c.ma_may_bhyt ? ` | BHYT: ${c.ma_may_bhyt}` : ''}`,
+                                    }))}
+                                />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={8} md={3}>
+                            <Form.Item
+                                name="quantity"
+                                label="Số lượng (*)"
+                                rules={[{ required: true, message: 'Nhập SL' }]}
+                            >
+                                <InputNumber min={1} className="w-full" onChange={recalcTotals} />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={8} md={4}>
+                            <Form.Item name="dongia" label="Đơn giá">
+                                <InputNumber min={0} className="w-full" onChange={recalcTotals} />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={8} md={3}>
+                            <Form.Item name="vat" label="VAT (%)">
+                                <InputNumber min={0} max={100} className="w-full" onChange={recalcTotals} />
+                            </Form.Item>
+                        </Col>
+                    </Row>
 
-            {/* BLOCK 3: DETAILS LIST TABLE */}
-            <Card title={<span className="text-blue-700 font-bold uppercase">3. Danh sách thiết bị đã thêm</span>} className="shadow-sm border-blue-200">
-                <Table 
-                    dataSource={detailsList} 
-                    columns={columns} 
+                    {selectedCatalog && (
+                        <Alert
+                            type="info"
+                            showIcon
+                            className="mb-3"
+                            title={`Thông tin kế thừa từ Danh mục chuẩn: ${selectedCatalog.standard_name}`}
+                            description={`Mảng: ${selectedCatalog.asset_domain} | HIS: ${selectedCatalog.ten_bv || '-'} | Mã máy BHYT: ${selectedCatalog.ma_may_bhyt || '-'} | Nguồn SH: ${selectedCatalog.nguon_so_huu || '-'} | Số lưu hành: ${selectedCatalog.so_luu_hanh || '-'}`}
+                        />
+                    )}
+
+                    <Row gutter={12} align="middle">
+                        <Col xs={12} md={4}>
+                            <Form.Item name="dongia_vat" label="Đơn giá (có VAT)">
+                                <InputNumber min={0} className="w-full" />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={4}>
+                            <Form.Item name="thanh_tien" label="Thành tiền">
+                                <InputNumber min={0} className="w-full" />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={5}>
+                            <Form.Item name="manufacturer_id" label="Hãng sản xuất">
+                                <Select showSearch allowClear optionFilterProp="label" options={manufacturers} />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={12} md={5}>
+                            <Form.Item name="funding_source_id" label="Nguồn kinh phí">
+                                <Select showSearch allowClear optionFilterProp="label" options={fundingSources} />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={6}>
+                            <Form.Item
+                                name="is_auto_generate"
+                                label="Tách từng máy & mã QR riêng"
+                                valuePropName="checked"
+                            >
+                                <Switch checkedChildren="Tách từng máy" unCheckedChildren="Gộp 1 lô" />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={18}>
+                            <Form.Item name="serial_numbers" label="Serial (nếu nhiều máy cách nhau bằng dấu phẩy)">
+                                <Input placeholder="VD: SN001, SN002..." />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={6}>
+                            <Button
+                                type="primary"
+                                icon={<PlusOutlined />}
+                                onClick={handleAddDetail}
+                                className="w-full bg-green-600 mt-1"
+                            >
+                                Thêm vào danh sách nhập
+                            </Button>
+                        </Col>
+                    </Row>
+                </Form>
+            </Card>
+
+            <Card
+                title={
+                    <span className="text-blue-700 font-semibold">
+                        3. Danh sách Thiết bị trong phiếu ({detailsList.length} dòng)
+                    </span>
+                }
+                size="small"
+            >
+                <Table<ImportDetailRow>
+                    size="small"
+                    bordered
+                    rowKey="key"
                     pagination={false}
-                    locale={{ emptyText: 'Chưa có thiết bị nào được thêm vào phiếu' }}
-                    summary={pageData => {
-                        let totalQty = 0; let totalPrice = 0;
-                        pageData.forEach(({ quantity, thanh_tien }) => { totalQty += quantity || 0; totalPrice += thanh_tien || 0; });
-                        return (
-                            <Table.Summary.Row className="bg-slate-50 font-bold">
-                                <Table.Summary.Cell index={0}>Tổng cộng</Table.Summary.Cell>
-                                <Table.Summary.Cell index={1}>{totalQty}</Table.Summary.Cell>
-                                <Table.Summary.Cell index={2}></Table.Summary.Cell>
-                                <Table.Summary.Cell index={3}></Table.Summary.Cell>
-                                <Table.Summary.Cell index={4}></Table.Summary.Cell>
-                                <Table.Summary.Cell index={5}><span className="text-red-600">{totalPrice.toLocaleString('vi-VN')}</span></Table.Summary.Cell>
-                                <Table.Summary.Cell index={6}></Table.Summary.Cell>
-                            </Table.Summary.Row>
-                        );
-                    }}
+                    dataSource={detailsList}
+                    columns={[
+                        {
+                            title: 'Mảng',
+                            dataIndex: 'asset_domain',
+                            width: 100,
+                            render: (d: string) => {
+                                const meta = DOMAIN_TAG[d] || { label: d, color: 'default' };
+                                return <Tag color={meta.color}>{meta.label}</Tag>;
+                            },
+                        },
+                        {
+                            title: 'Tên Thiết bị chuẩn',
+                            key: 'ten_vttb',
+                            render: (_, r) => (
+                                <div>
+                                    <Text strong>{r.ten_vttb}</Text>
+                                    {(r.ten_bv || r.ma_may_bhyt) && (
+                                        <div className="text-xs text-slate-500">
+                                            {r.ten_bv && <span className="mr-2">HIS: {r.ten_bv}</span>}
+                                            {r.ma_may_bhyt && <span>BHYT: {r.ma_may_bhyt}</span>}
+                                        </div>
+                                    )}
+                                </div>
+                            ),
+                        },
+                        { title: 'SL', dataIndex: 'quantity', align: 'right', width: 70 },
+                        {
+                            title: 'Đơn giá VAT',
+                            dataIndex: 'dongia_vat',
+                            align: 'right',
+                            width: 120,
+                            render: (v: number) => v.toLocaleString('vi-VN'),
+                        },
+                        {
+                            title: 'Thành tiền',
+                            dataIndex: 'thanh_tien',
+                            align: 'right',
+                            width: 140,
+                            render: (v: number) => (
+                                <strong className="text-blue-700">{v.toLocaleString('vi-VN')}</strong>
+                            ),
+                        },
+                        {
+                            title: 'Kiểu sinh mã',
+                            dataIndex: 'is_auto_generate',
+                            width: 120,
+                            render: (v: boolean) =>
+                                v ? <Tag color="green">Tách từng QR</Tag> : <Tag color="orange">Gộp lô</Tag>,
+                        },
+                        {
+                            title: 'Xóa',
+                            width: 60,
+                            align: 'center',
+                            render: (_, r) => (
+                                <Button
+                                    danger
+                                    type="text"
+                                    icon={<DeleteOutlined />}
+                                    onClick={() => setDetailsList((prev) => prev.filter((i) => i.key !== r.key))}
+                                />
+                            ),
+                        },
+                    ]}
                 />
             </Card>
         </div>

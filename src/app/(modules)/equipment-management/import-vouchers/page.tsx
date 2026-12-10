@@ -9,8 +9,18 @@ import dayjs from 'dayjs';
 
 const { Title } = Typography;
 
+interface ImportVoucherRow {
+    id: string;
+    voucher_code: string;
+    document_date: string | null;
+    supplier_name: string | null;
+    status: string;
+    to_warehouse?: { name: string } | null;
+    details?: Array<{ id: string }>;
+}
+
 export default function VouchersPage() {
-    const [data, setData] = useState<any[]>([]);
+    const [data, setData] = useState<ImportVoucherRow[]>([]);
     const [loading, setLoading] = useState(false);
     const router = useRouter();
 
@@ -43,7 +53,7 @@ export default function VouchersPage() {
                 const err = await res.json();
                 message.error(err.error || 'Lỗi khi xóa phiếu');
             }
-        } catch (error) {
+        } catch {
             message.error('Lỗi kết nối');
         }
     };
@@ -62,7 +72,7 @@ export default function VouchersPage() {
                 const err = await res.json();
                 message.error(err.error || 'Lỗi khi duyệt phiếu');
             }
-        } catch (error) {
+        } catch {
             message.error('Lỗi kết nối');
         }
     };
@@ -88,12 +98,12 @@ export default function VouchersPage() {
         {
             title: 'Kho Nhập',
             key: 'to_warehouse',
-            render: (record: any) => record.to_warehouse?.name || '-',
+            render: (record: ImportVoucherRow) => record.to_warehouse?.name || '-',
         },
         {
             title: 'Số mặt hàng',
             key: 'details_count',
-            render: (record: any) => (
+            render: (record: ImportVoucherRow) => (
                 <Tag color="blue">{record.details?.length || 0} mặt hàng</Tag>
             ),
         },
@@ -110,21 +120,13 @@ export default function VouchersPage() {
         {
             title: 'Thao tác',
             key: 'action',
-            render: (_: any, record: any) => {
+            render: (_: unknown, record: ImportVoucherRow) => {
                 if (record.status === 'APPROVED') {
                     return (
                         <Space size="small">
                             <Link href={`/equipment-management/import-vouchers/view/${record.id}`}>
                                 <Button type="text" className="text-blue-600" icon={<EyeOutlined />}>Xem chi tiết</Button>
                             </Link>
-                            <Popconfirm
-                                title="Thu hồi toàn bộ thiết bị và xóa phiếu này?"
-                                onConfirm={() => handleDelete(record.id)}
-                                okText="Xóa"
-                                cancelText="Hủy"
-                            >
-                                <Button type="text" danger icon={<DeleteOutlined />} title="Xóa phiếu" />
-                            </Popconfirm>
                         </Space>
                     );
                 }

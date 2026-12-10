@@ -1,129 +1,143 @@
-import { NextResponse } from "next/server";
-import prisma from "@/lib/prisma";
+import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
+import prisma from '@/lib/prisma';
+import { getEquipmentAuthContext, requireAuthResponse } from '@/lib/equipment-management/auth';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  try {
-    const { searchParams } = new URL(req.url);
-    const startDate = searchParams.get('startDate');
-    const endDate = searchParams.get('endDate');
-    const warehouse_id = searchParams.get('warehouse_id');
-    const search = searchParams.get('search'); // Tên thiết bị hoặc nhà cung cấp
-    const reportType = searchParams.get('reportType') || 'summary'; // 'summary' or 'detail'
+    try {
+        const ctx = await getEquipmentAuthContext(req);
+        const authErr = requireAuthResponse(ctx);
+        if (authErr) return authErr;
 
-    const whereClause: any = {
-      voucher: {
-        type: 'NHAP_KHO',
-        status: 'APPROVED'
-      }
-    };
+        const { searchParams } = new URL(req.url);
+        const startDate = searchParams.get('startDate');
+        const endDate = searchParams.get('endDate');
+        const warehouseId = searchParams.get('warehouse_id');
+        const search = searchParams.get('search')?.trim();
+        const reportType = searchParams.get('reportType') || 'summary';
 
-    // Date filtering (by document_date)
-    if (startDate || endDate) {
-      whereClause.voucher.document_date = {};
-      if (startDate) {
-        whereClause.voucher.document_date.gte = new Date(startDate);
-      }
-      if (endDate) {
-        // Cộng thêm 1 ngày để lấy hết ngày endDate
-        const end = new Date(endDate);
-        end.setDate(end.getDate() + 1);
-        whereClause.voucher.document_date.lt = end;
-      }
-    }
+        const voucherFilter: Prisma.InventoryVoucherWhereInput = {
+            type: 'NHAP_KHO',
+            status: 'APPROVED',
+            is_deleted: false,
+        };
 
-    if (warehouse_id) {
-      whereClause.voucher.to_warehouse_id = warehouse_id;
-    }
-
-    if (search) {
-      whereClause.OR = [
-        { ten_vttb: { contains: search, mode: 'insensitive' } },
-        { voucher: { supplier_name: { contains: search, mode: 'insensitive' } } }
-      ];
-    }
-
-    if (reportType === 'summary') {
-      // Truy vấn từ InventoryVoucherDetail cho báo cáo tổng hợp
-      const details = await prisma.inventoryVoucherDetail.findMany({
-        where: whereClause,
-        include: {
-          voucher: {
-            select: {
-              voucher_code: true,
-              document_date: true,
-              supplier_name: true,
-              to_warehouse: {
-                select: { name: true }
-              }
+        if (startDate || endDate) {
+            voucherFilter.document_date = {};
+            if (startDate) {
+                voucherFilter.document_date.gte = new Date(startDate);
             }
-          }
-        },
-        orderBy: {
-          voucher: {
-            document_date: 'desc'
-          }
-        }
-      });
-
-      const formattedData = details.map((d: any) => ({
-        id: d.id,
-        document_date: d.voucher?.document_date,
-        voucher_code: d.voucher?.voucher_code,
-        ten_vttb: d.ten_vttb,
-        warehouse_name: d.voucher?.to_warehouse?.name || '',
-        supplier_name: d.voucher?.supplier_name || '',
-        quantity: d.quantity,
-        dongia_vat: d.dongia_vat,
-        thanh_tien: d.thanh_tien
-      }));
-
-      return NextResponse.json(formattedData);
-
-    } else {
-      // Truy vấn từ Equipment cho báo cáo chi tiết
-      const equipments = await prisma.equipment.findMany({
-        where: {
-          voucher_id: { not: null },
-          ...whereClause
-        },
-        include: {
-          voucher: {
-            select: {
-              voucher_code: true,
-              document_date: true,
-              supplier_name: true,
-              to_warehouse: {
-                select: { name: true }
-              }
+            if (endDate) {
+                const end = new Date(endDate);
+                end.setDate(end.getDate() + 1);
+                voucherFilter.document_date.lt = end;
             }
-          }
-        },
-        orderBy: {
-          voucher: {
-            document_date: 'desc'
-          }
         }
-      });
 
-      const formattedData = equipments.map((d: any) => ({
-        id: d.id,
-        document_date: d.voucher?.document_date,
-        voucher_code: d.voucher?.voucher_code,
-        ma_vttb: d.ma_vttb,
-        ten_vttb: d.ten_vttb,
-        serial: d.serial || '',
-        warehouse_name: d.voucher?.to_warehouse?.name || '',
-        supplier_name: d.voucher?.supplier_name || '',
-        quantity: d.quantity,
-        dongia_vat: d.dongia_vat,
-        thanh_tien: (d.dongia_vat || 0) * (d.quantity || 1)
-      }));
+        if (!ctx.isEquipmentManager) {
+            voucherFilter.to_warehouse = {
+                department_id: ctx.ma_khoa || '__NO_DEPARTMENT__',
+            };
+        } else if (warehouseId && warehouseId !== 'ALL') {
+            voucherFilter.to_warehouse_id = warehouseId;
+        }
 
-      return NextResponse.json(formattedData);
+        if (reportType === 'summary') {
+            const whereDetail: Prisma.InventoryVoucherDetailWhereInput = {
+                voucher: voucherFilter,
+                ...(search
+                    ? {
+                          OR: [
+                              { ten_vttb: { contains: search, mode: 'insensitive' } },
+                              { voucher: { supplier_name: { contains: search, mode: 'insensitive' } } },
+                              { voucher: { voucher_code: { contains: search, mode: 'insensitive' } } },
+                          ],
+                      }
+                    : {}),
+            };
+
+            const details = await prisma.inventoryVoucherDetail.findMany({
+                where: whereDetail,
+                include: {
+                    voucher: {
+                        select: {
+                            voucher_code: true,
+                            document_date: true,
+                            supplier_name: true,
+                            to_warehouse: { select: { name: true } },
+                        },
+                    },
+                },
+                orderBy: { voucher: { document_date: 'desc' } },
+                take: 2000,
+            });
+
+            return NextResponse.json(
+                details.map((d) => ({
+                    id: d.id,
+                    document_date: d.voucher?.document_date,
+                    voucher_code: d.voucher?.voucher_code,
+                    ten_vttb: d.ten_vttb,
+                    warehouse_name: d.voucher?.to_warehouse?.name || '',
+                    supplier_name: d.voucher?.supplier_name || '',
+                    quantity: d.quantity,
+                    dongia_vat: d.dongia_vat,
+                    thanh_tien: d.thanh_tien,
+                }))
+            );
+        }
+
+        const whereEq: Prisma.EquipmentWhereInput = {
+            is_deleted: false,
+            voucher_id: { not: null },
+            voucher: voucherFilter,
+            ...(search
+                ? {
+                      OR: [
+                          { ten_vttb: { contains: search, mode: 'insensitive' } },
+                          { ma_vttb: { contains: search, mode: 'insensitive' } },
+                          { serial: { contains: search, mode: 'insensitive' } },
+                          { voucher: { supplier_name: { contains: search, mode: 'insensitive' } } },
+                      ],
+                  }
+                : {}),
+        };
+
+        const equipments = await prisma.equipment.findMany({
+            where: whereEq,
+            include: {
+                voucher: {
+                    select: {
+                        voucher_code: true,
+                        document_date: true,
+                        supplier_name: true,
+                        to_warehouse: { select: { name: true } },
+                    },
+                },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 2000,
+        });
+
+        return NextResponse.json(
+            equipments.map((d) => ({
+                id: d.id,
+                document_date: d.voucher?.document_date,
+                voucher_code: d.voucher?.voucher_code,
+                ma_vttb: d.ma_vttb,
+                ten_vttb: d.ten_vttb,
+                serial: d.serial || '',
+                warehouse_name: d.voucher?.to_warehouse?.name || '',
+                supplier_name: d.voucher?.supplier_name || '',
+                quantity: d.quantity,
+                dongia_vat: d.dongia_vat,
+                thanh_tien: (d.dongia_vat || 0) * (d.quantity || 1),
+            }))
+        );
+    } catch (error) {
+        console.error('Error generating import report:', error);
+        return NextResponse.json({ error: 'Lỗi tải báo cáo nhập kho' }, { status: 500 });
     }
-
-  } catch (error) {
-    console.error("Error fetching import report:", error);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
-  }
 }

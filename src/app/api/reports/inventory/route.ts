@@ -1,77 +1,97 @@
-import { NextResponse } from "next/server";
-import prisma from "@/lib/prisma";
+import { NextResponse } from 'next/server';
+import { getEquipmentAuthContext, requireAuthResponse } from '@/lib/equipment-management/auth';
+import { queryWarehouseNXTReport } from '@/lib/equipment-management/ledger';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  try {
-    const { searchParams } = new URL(req.url);
-    const startDateParam = searchParams.get('startDate');
-    const endDateParam = searchParams.get('endDate');
+    try {
+        const ctx = await getEquipmentAuthContext(req);
+        const authErr = requireAuthResponse(ctx);
+        if (authErr) return authErr;
 
-    if (!startDateParam || !endDateParam) {
-      return NextResponse.json({ error: "Missing startDate or endDate" }, { status: 400 });
+        const { searchParams } = new URL(req.url);
+        const startDateParam = searchParams.get('startDate');
+        const endDateParam = searchParams.get('endDate');
+        const fiscalYearParam = searchParams.get('fiscalYear');
+        const warehouseId = searchParams.get('warehouse_id');
+        const departmentId = searchParams.get('department_id');
+        const assetDomain = searchParams.get('asset_domain');
+        const search = searchParams.get('search');
+        const groupByWarehouse = searchParams.get('groupByWarehouse') !== 'false';
+        const includeMeta = searchParams.get('includeMeta') === 'true';
+        const pageParam = searchParams.get('page');
+        const pageSizeParam = searchParams.get('pageSize');
+
+        const startDate = startDateParam ? new Date(startDateParam) : null;
+        const endDate = endDateParam ? new Date(endDateParam) : null;
+        if (endDate) {
+            endDate.setHours(23, 59, 59, 999);
+        }
+
+        const fiscalYear =
+            Number(fiscalYearParam) ||
+            (startDate ? startDate.getFullYear() : new Date().getFullYear());
+
+        const effectiveDeptId = !ctx.isEquipmentManager
+            ? ctx.ma_khoa || '__NO_DEPARTMENT__'
+            : departmentId;
+
+        const { rows, isYearLocked } = await queryWarehouseNXTReport({
+            fiscalYear,
+            startDate,
+            endDate,
+            warehouseId,
+            departmentId: effectiveDeptId,
+            assetDomain,
+            search,
+            groupByWarehouse,
+        });
+
+        if (!includeMeta) {
+            return NextResponse.json(rows);
+        }
+
+        const summary = rows.reduce(
+            (acc, r) => {
+                acc.ton_dau += r.ton_dau;
+                acc.nhap_trong_ky += r.nhap_trong_ky;
+                acc.xuat_trong_ky += r.xuat_trong_ky;
+                acc.ton_cuoi += r.ton_cuoi;
+                acc.gia_tri_ton_cuoi += r.gia_tri_ton_cuoi;
+                return acc;
+            },
+            {
+                ton_dau: 0,
+                nhap_trong_ky: 0,
+                xuat_trong_ky: 0,
+                ton_cuoi: 0,
+                gia_tri_ton_cuoi: 0,
+            }
+        );
+
+        let items = rows;
+        const total = rows.length;
+        const page = pageParam ? Math.max(1, Number(pageParam) || 1) : 1;
+        const pageSize = pageSizeParam ? Math.min(200, Math.max(10, Number(pageSizeParam) || 50)) : total || 50;
+
+        if (pageParam) {
+            const startIdx = (page - 1) * pageSize;
+            items = rows.slice(startIdx, startIdx + pageSize);
+        }
+
+        return NextResponse.json({
+            fiscalYear,
+            isYearLocked,
+            items,
+            total,
+            page,
+            pageSize,
+            summary,
+        });
+    } catch (error) {
+        console.error('Error generating inventory report:', error);
+        const msg = error instanceof Error ? error.message : 'Lỗi tải báo cáo Nhập - Xuất - Tồn';
+        return NextResponse.json({ error: msg }, { status: 500 });
     }
-
-    const startDate = new Date(startDateParam);
-    const endDate = new Date(endDateParam);
-    // Include the entire end date day
-    endDate.setHours(23, 59, 59, 999);
-
-    // Fetch all APPROVED vouchers
-    const vouchers = await prisma.inventoryVoucher.findMany({
-      where: {
-        status: 'APPROVED',
-      },
-      include: {
-        details: true
-      }
-    });
-
-    // Grouping by ten_vttb (since ma_vttb can be auto-generated per item for THIET_BI)
-    // We will aggregate by ten_vttb as the primary key for the report.
-    const inventoryMap: Record<string, any> = {};
-
-    vouchers.forEach(voucher => {
-      const vDate = voucher.document_date ? new Date(voucher.document_date) : new Date(voucher.createdAt);
-      
-      const isBeforePeriod = vDate < startDate;
-      const isDuringPeriod = vDate >= startDate && vDate <= endDate;
-
-      voucher.details.forEach(detail => {
-        const key = detail.ten_vttb || 'Unknown';
-        if (!inventoryMap[key]) {
-          inventoryMap[key] = {
-            ten_vttb: key,
-            ton_dau: 0,
-            nhap_trong_ky: 0,
-            xuat_trong_ky: 0,
-            ton_cuoi: 0,
-            don_vi: 'Cái', // Tạm mặc định, nếu có lấy từ SystemCategory
-          };
-        }
-
-        const qty = detail.quantity || 1;
-
-        if (voucher.type === 'NHAP_KHO') {
-          if (isBeforePeriod) inventoryMap[key].ton_dau += qty;
-          else if (isDuringPeriod) inventoryMap[key].nhap_trong_ky += qty;
-        } else if (voucher.type === 'XUAT_KHO') {
-          if (isBeforePeriod) inventoryMap[key].ton_dau -= qty;
-          else if (isDuringPeriod) inventoryMap[key].xuat_trong_ky += qty;
-        }
-        // Xử lý LUAN_CHUYEN nếu tính tổng kho toàn BV thì Nhập và Xuất triệt tiêu nhau, không làm thay đổi tổng tồn BV.
-        // Nếu làm theo Kho (warehouse_id), thì logic sẽ phải tính filter theo Kho.
-        // Tạm thời báo cáo tổng hợp toàn viện.
-      });
-    });
-
-    const reportData = Object.values(inventoryMap).map(item => {
-      item.ton_cuoi = item.ton_dau + item.nhap_trong_ky - item.xuat_trong_ky;
-      return item;
-    });
-
-    return NextResponse.json(reportData);
-  } catch (error: any) {
-    console.error("Error generating inventory report:", error);
-    return NextResponse.json({ error: error.message || "Internal server error" }, { status: 500 });
-  }
 }
