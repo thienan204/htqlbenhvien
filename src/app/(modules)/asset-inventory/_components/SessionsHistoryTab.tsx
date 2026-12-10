@@ -83,6 +83,7 @@ interface SessionsHistoryTabProps {
     catalogs: CatalogOption[];
     focusedSessionId?: string | null;
     onClearFocus?: () => void;
+    onOpenDomainExport?: () => void;
     onRefresh: () => void;
 }
 
@@ -114,6 +115,7 @@ export default function SessionsHistoryTab({
     catalogs,
     focusedSessionId,
     onClearFocus,
+    onOpenDomainExport,
     onRefresh,
 }: SessionsHistoryTabProps) {
     const [drawerOpen, setDrawerOpen] = useState(false);
@@ -312,9 +314,19 @@ export default function SessionsHistoryTab({
         }
     };
 
-    const handleExportExcel = (sessionId: string, useStandard = exportUseStandard) => {
+    const handleExportExcel = (
+        sessionId: string,
+        useStandard = exportUseStandard,
+        targetDomain = domainFilter
+    ) => {
+        const params = new URLSearchParams({
+            use_standard_name: String(useStandard),
+        });
+        if (targetDomain && targetDomain !== 'ALL') {
+            params.set('asset_domain', targetDomain);
+        }
         window.open(
-            `${getBasePath()}/api/asset-inventory/sessions/${sessionId}/export?use_standard_name=${useStandard}`,
+            `${getBasePath()}/api/asset-inventory/sessions/${sessionId}/export?${params.toString()}`,
             '_blank'
         );
     };
@@ -497,7 +509,22 @@ export default function SessionsHistoryTab({
 
     return (
         <div className="space-y-4">
-            <Card size="small" title="Danh sách các kỳ Kiểm kê theo Khoa & Năm">
+            <Card
+                size="small"
+                title="Danh sách các kỳ Kiểm kê theo Khoa & Năm"
+                extra={
+                    onOpenDomainExport && (
+                        <Button
+                            size="small"
+                            icon={<DownloadOutlined />}
+                            className="border-emerald-600 text-emerald-700"
+                            onClick={onOpenDomainExport}
+                        >
+                            Xuất Excel theo Mảng (CNTT / VTYT / HC)
+                        </Button>
+                    )
+                }
+            >
                 <Table
                     size="small"
                     bordered

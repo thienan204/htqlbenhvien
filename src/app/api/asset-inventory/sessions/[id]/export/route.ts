@@ -13,6 +13,7 @@ export async function GET(
         const { id } = await params;
         const { searchParams } = new URL(req.url);
         const useStandardName = searchParams.get('use_standard_name') === 'true';
+        const assetDomainParam = searchParams.get('asset_domain');
 
         const session = await prisma.assetInventorySession.findUnique({
             where: { id },
@@ -53,10 +54,17 @@ export async function GET(
             inventory_date: session.inventory_date || session.updatedAt,
             team_name: session.team_name || session.team?.team_name || 'Đoàn kiểm kê',
             members: finalMembers,
-            items: session.items.map((it) => ({
-                ...it,
-                asset_domain: it.asset_domain as AssetDomain,
-            })),
+            items: session.items
+                .filter(
+                    (it) =>
+                        !assetDomainParam ||
+                        assetDomainParam === 'ALL' ||
+                        it.asset_domain === assetDomainParam
+                )
+                .map((it) => ({
+                    ...it,
+                    asset_domain: it.asset_domain as AssetDomain,
+                })),
             use_standard_name: useStandardName,
         });
 

@@ -24,6 +24,7 @@ import {
     AuditOutlined,
     BarChartOutlined,
     ClearOutlined,
+    DownloadOutlined,
     HistoryOutlined,
     PlusCircleOutlined,
     TeamOutlined,
@@ -41,6 +42,7 @@ import CatalogMergeTab from './_components/CatalogMergeTab';
 import TeamsManagerTab from './_components/TeamsManagerTab';
 import DepartmentProgressTab, { DepartmentProgressRow } from './_components/DepartmentProgressTab';
 import StagingWorkspaceTab from './_components/StagingWorkspaceTab';
+import DomainExcelExportModal from './_components/DomainExcelExportModal';
 
 const { Title, Text } = Typography;
 
@@ -78,6 +80,7 @@ function AssetInventoryPageInner() {
     const [genMaKhoa, setGenMaKhoa] = useState<string>('');
     const [genPrefillKk, setGenPrefillKk] = useState<boolean>(true);
     const [genOverwrite, setGenOverwrite] = useState<boolean>(false);
+    const [domainExportModalOpen, setDomainExportModalOpen] = useState<boolean>(false);
 
     const fetchContext = async () => {
         setLoadingContext(true);
@@ -259,6 +262,7 @@ function AssetInventoryPageInner() {
                     catalogs={catalogs}
                     focusedSessionId={focusedSessionId}
                     onClearFocus={() => setFocusedSessionId(null)}
+                    onOpenDomainExport={() => setDomainExportModalOpen(true)}
                     onRefresh={handleRefreshAll}
                 />
             ),
@@ -394,6 +398,14 @@ function AssetInventoryPageInner() {
                                 onChange={setSelectedDept}
                             />
                         </Space>
+
+                        <Button
+                            icon={<DownloadOutlined />}
+                            className="border-emerald-600 text-emerald-700"
+                            onClick={() => setDomainExportModalOpen(true)}
+                        >
+                            Xuất Excel theo Mảng (42 Khoa)
+                        </Button>
 
                         <Button
                             type="primary"
@@ -539,6 +551,16 @@ function AssetInventoryPageInner() {
                     </div>
                 </Form>
             </Modal>
+
+            <DomainExcelExportModal
+                open={domainExportModalOpen}
+                defaultYear={selectedYear}
+                defaultDept={selectedDept}
+                isAdmin={isAdmin}
+                availableYears={availableYears}
+                departments={departments}
+                onClose={() => setDomainExportModalOpen(false)}
+            />
         </div>
     );
 }

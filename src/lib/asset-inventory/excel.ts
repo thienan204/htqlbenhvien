@@ -756,9 +756,26 @@ export async function parseInventoryExcelBuffer(
     };
 }
 
-export async function exportInventoryExcelBuffer(input: ExportInventorySessionInput): Promise<Buffer> {
-    const workbook = new ExcelJS.Workbook();
-    const ws = workbook.addWorksheet('Biên Bản');
+function makeUniqueSheetName(raw: string, usedNames: Set<string>): string {
+    const cleaned = (raw || 'Sheet')
+        .replace(/[\\/?*[\]:]/g, '_')
+        .trim()
+        .slice(0, 28) || 'Sheet';
+    let candidate = cleaned;
+    let idx = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+        candidate = `${cleaned.slice(0, 25)}_${idx++}`;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return candidate;
+}
+
+export function appendInventorySessionSheet(
+    workbook: ExcelJS.Workbook,
+    sheetName: string,
+    input: ExportInventorySessionInput
+): ExcelJS.Worksheet {
+    const ws = workbook.addWorksheet(sheetName);
 
     const colWidths = [
         10.4, 26, 8.3, 7.4, 12.6, 13.7,
@@ -1047,6 +1064,369 @@ export async function exportInventoryExcelBuffer(input: ExportInventorySessionIn
     ws.getCell(currentRow, 12).value = '(Ký, họ tên)';
     ws.getCell(currentRow, 12).font = { ...baseFont, italic: true };
     ws.getCell(currentRow, 12).alignment = { horizontal: 'center' };
+
+    return ws;
+}
+
+export async function exportInventoryExcelBuffer(input: ExportInventorySessionInput): Promise<Buffer> {
+    const workbook = new ExcelJS.Workbook();
+    appendInventorySessionSheet(workbook, 'Biên Bản', input);
+    const out = await workbook.xlsx.writeBuffer();
+    return Buffer.from(out);
+}
+
+export interface ExportMultiDeptDomainInput {
+    inventory_year: number;
+    asset_domain: AssetDomain | 'ALL';
+    batch_code?: string;
+    use_standard_name?: boolean;
+    split_by_dept?: boolean;
+    sessions: Array<ExportInventorySessionInput & { ma_khoa: string }>;
+}
+
+const DOMAIN_DISPLAY_LABEL: Record<string, string> = {
+    ALL: 'Tất cả mảng (HC + CNTT + VTYT)',
+    CNTT: 'Thiết bị Công nghệ Thông tin (CNTT)',
+    VTYT: 'Vật tư - Thiết bị Y tế (VTYT)',
+    HANH_CHINH: 'Thiết bị Hành chính / CCDC',
+    KHAC: 'Tài sản khác',
+};
+
+export async function exportInventoryByDomainExcelBuffer(
+    input: ExportMultiDeptDomainInput
+): Promise<Buffer> {
+    const workbook = new ExcelJS.Workbook();
+    const baseFont: Partial<ExcelJS.Font> = { name: 'Times New Roman', size: 11 };
+    const thinBorder: Partial<ExcelJS.Borders> = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'thin' },
+        right: { style: 'thin' },
+    };
+
+    const domainLabel = DOMAIN_DISPLAY_LABEL[input.asset_domain] || input.asset_domain;
+
+    // 1. Sheet Tổng hợp Toàn viện
+    const wsAll = workbook.addWorksheet('Tổng hợp Toàn viện');
+    wsAll.columns = [
+        { width: 7 },   // STT
+        { width: 12 },  // Mã khoa
+        { width: 28 },  // Khoa / Phòng
+        { width: 16 },  // Phân loại
+        { width: 22 },  // Nhóm biên bản
+        { width: 32 },  // Tên TSCĐ gốc
+        { width: 32 },  // Tên chuẩn hóa
+        { width: 14 },  // Model
+        { width: 16 },  // SN
+        { width: 18 },  // Hãng - Năm SX
+        { width: 20 },  // Nơi sử dụng
+        { width: 10 },  // KT SL
+        { width: 15 },  // KT Nguyên giá
+        { width: 15 },  // KT GTCL
+        { width: 10 },  // KK SL
+        { width: 15 },  // KK Nguyên giá
+        { width: 15 },  // KK GTCL
+        { width: 10 },  // CL SL
+        { width: 22 },  // Ghi chú
+        { width: 16 },  // Đã có QĐ
+    ];
+
+    wsAll.mergeCells('A1:T1');
+    wsAll.getCell('A1').value = `BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN — BÁO CÁO KIỂM KÊ NĂM ${input.inventory_year}`;
+    wsAll.getCell('A1').font = { ...baseFont, bold: true, size: 14 };
+    wsAll.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    wsAll.mergeCells('A2:T2');
+    wsAll.getCell('A2').value = `Mảng tài sản: ${domainLabel} | Đợt: ${input.batch_code || 'MAIN'} | Tổng số khoa có dữ liệu: ${input.sessions.length}`;
+    wsAll.getCell('A2').font = { ...baseFont, italic: true, size: 11 };
+    wsAll.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const headersAll = [
+        'STT',
+        'Mã khoa',
+        'Khoa / Phòng',
+        'Phân loại',
+        'Nhóm biên bản',
+        'Tên TSCĐ (Gốc)',
+        'Tên Chuẩn hóa',
+        'Model',
+        'SN / Serial',
+        'Hãng - Năm SX',
+        'Nơi sử dụng',
+        'KT: SL',
+        'KT: Nguyên giá',
+        'KT: GT còn lại',
+        'KK: SL',
+        'KK: Nguyên giá',
+        'KK: GT còn lại',
+        'Chênh lệch SL',
+        'Ghi chú',
+        'Đã có QĐ',
+    ];
+
+    const headerRow = wsAll.getRow(4);
+    headerRow.height = 28;
+    headersAll.forEach((h, i) => {
+        const cell = headerRow.getCell(i + 1);
+        cell.value = h;
+        cell.font = { ...baseFont, bold: true, color: { argb: 'FF1E293B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cell.border = thinBorder;
+    });
+
+    let rIdx = 5;
+    let seq = 1;
+    let sumKtSl = 0, sumKtNg = 0, sumKtGt = 0;
+    let sumKkSl = 0, sumKkNg = 0, sumKkGt = 0;
+    let sumClSl = 0;
+
+    interface DeptStatRow {
+        ma_khoa: string;
+        ten_khoa: string;
+        itemCount: number;
+        ktSl: number;
+        kkSl: number;
+        clSl: number;
+        kkNg: number;
+    }
+    const deptStats: DeptStatRow[] = [];
+
+    interface StdStatRow {
+        name: string;
+        domain: AssetDomain;
+        depts: Set<string>;
+        ktSl: number;
+        kkSl: number;
+        kkNg: number;
+    }
+    const stdMap = new Map<string, StdStatRow>();
+
+    input.sessions.forEach((sess) => {
+        let dItemCount = 0, dKtSl = 0, dKkSl = 0, dClSl = 0, dKkNg = 0;
+
+        sess.items.forEach((it) => {
+            const stdName = it.catalog?.standard_name || '';
+            const exportName =
+                input.use_standard_name && stdName ? stdName : it.ten_tscd;
+
+            const row = wsAll.getRow(rIdx++);
+            row.getCell(1).value = seq++;
+            row.getCell(2).value = sess.ma_khoa;
+            row.getCell(3).value = sess.department_name;
+            row.getCell(4).value = DOMAIN_DISPLAY_LABEL[it.asset_domain] || it.asset_domain;
+            row.getCell(5).value = it.group_name || '';
+            row.getCell(6).value = exportName;
+            row.getCell(7).value = stdName;
+            row.getCell(8).value = it.model || '';
+            row.getCell(9).value = it.serial_number || '';
+            row.getCell(10).value = it.hang_nam_sx || '';
+            row.getCell(11).value = it.noi_su_dung || '';
+            row.getCell(12).value = it.kt_so_luong || 0;
+            row.getCell(13).value = it.kt_nguyen_gia || 0;
+            row.getCell(14).value = it.kt_gia_tri_con_lai || 0;
+            row.getCell(15).value = it.kk_so_luong || 0;
+            row.getCell(16).value = it.kk_nguyen_gia || 0;
+            row.getCell(17).value = it.kk_gia_tri_con_lai || 0;
+            row.getCell(18).value = it.cl_so_luong || 0;
+            row.getCell(19).value = it.ghi_chu || '';
+            row.getCell(20).value = it.co_qd_giao_quan_ly || '';
+
+            for (let c = 1; c <= 20; c++) {
+                const cell = row.getCell(c);
+                cell.font = baseFont;
+                cell.border = thinBorder;
+                if (c === 1 || c === 2) {
+                    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+                } else if (c >= 12 && c <= 18) {
+                    cell.alignment = { horizontal: 'right', vertical: 'middle' };
+                    cell.numFmt = '#,##0';
+                } else {
+                    cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+                }
+            }
+
+            const ktSl = it.kt_so_luong || 0;
+            const ktNg = it.kt_nguyen_gia || 0;
+            const ktGt = it.kt_gia_tri_con_lai || 0;
+            const kkSl = it.kk_so_luong || 0;
+            const kkNg = it.kk_nguyen_gia || 0;
+            const kkGt = it.kk_gia_tri_con_lai || 0;
+            const clSl = it.cl_so_luong || 0;
+
+            sumKtSl += ktSl; sumKtNg += ktNg; sumKtGt += ktGt;
+            sumKkSl += kkSl; sumKkNg += kkNg; sumKkGt += kkGt;
+            sumClSl += clSl;
+
+            dItemCount++; dKtSl += ktSl; dKkSl += kkSl; dClSl += clSl; dKkNg += kkNg;
+
+            const groupKeyName = stdName || it.ten_tscd;
+            const mapKey = `${it.asset_domain}::${normalizeVietnameseText(groupKeyName)}`;
+            const curStd = stdMap.get(mapKey) || {
+                name: groupKeyName,
+                domain: it.asset_domain,
+                depts: new Set<string>(),
+                ktSl: 0,
+                kkSl: 0,
+                kkNg: 0,
+            };
+            curStd.depts.add(sess.department_name);
+            curStd.ktSl += ktSl;
+            curStd.kkSl += kkSl;
+            curStd.kkNg += kkNg;
+            stdMap.set(mapKey, curStd);
+        });
+
+        deptStats.push({
+            ma_khoa: sess.ma_khoa,
+            ten_khoa: sess.department_name,
+            itemCount: dItemCount,
+            ktSl: dKtSl,
+            kkSl: dKkSl,
+            clSl: dClSl,
+            kkNg: dKkNg,
+        });
+    });
+
+    const totalRowAll = wsAll.getRow(rIdx);
+    totalRowAll.getCell(3).value = 'TỔNG CỘNG TOÀN VIỆN';
+    totalRowAll.getCell(12).value = sumKtSl;
+    totalRowAll.getCell(13).value = sumKtNg;
+    totalRowAll.getCell(14).value = sumKtGt;
+    totalRowAll.getCell(15).value = sumKkSl;
+    totalRowAll.getCell(16).value = sumKkNg;
+    totalRowAll.getCell(17).value = sumKkGt;
+    totalRowAll.getCell(18).value = sumClSl;
+    for (let c = 1; c <= 20; c++) {
+        const cell = totalRowAll.getCell(c);
+        cell.font = { ...baseFont, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+        cell.border = thinBorder;
+        if (c >= 12 && c <= 18) {
+            cell.alignment = { horizontal: 'right', vertical: 'middle' };
+            cell.numFmt = '#,##0';
+        }
+    }
+
+    // 2. Sheet Thống kê theo Khoa
+    const wsDept = workbook.addWorksheet('Thống kê theo Khoa');
+    wsDept.columns = [
+        { width: 7 }, { width: 14 }, { width: 32 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 18 },
+    ];
+    wsDept.mergeCells('A1:H1');
+    wsDept.getCell('A1').value = `THỐNG KÊ THEO KHOA / PHÒNG — NĂM ${input.inventory_year} (${domainLabel})`;
+    wsDept.getCell('A1').font = { ...baseFont, bold: true, size: 13 };
+    wsDept.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const deptHeaders = ['STT', 'Mã khoa', 'Khoa / Phòng', 'Số đầu mục', 'KT: Tổng SL', 'KK: Tổng SL', 'Chênh lệch SL', 'KK: Tổng Nguyên giá'];
+    const dhRow = wsDept.getRow(3);
+    dhRow.height = 24;
+    deptHeaders.forEach((h, i) => {
+        const cell = dhRow.getCell(i + 1);
+        cell.value = h;
+        cell.font = { ...baseFont, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cell.border = thinBorder;
+    });
+
+    let dr = 4;
+    deptStats.forEach((d, idx) => {
+        const row = wsDept.getRow(dr++);
+        row.getCell(1).value = idx + 1;
+        row.getCell(2).value = d.ma_khoa;
+        row.getCell(3).value = d.ten_khoa;
+        row.getCell(4).value = d.itemCount;
+        row.getCell(5).value = d.ktSl;
+        row.getCell(6).value = d.kkSl;
+        row.getCell(7).value = d.clSl;
+        row.getCell(8).value = d.kkNg;
+        for (let c = 1; c <= 8; c++) {
+            const cell = row.getCell(c);
+            cell.font = baseFont;
+            cell.border = thinBorder;
+            if (c <= 2) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+            else if (c >= 4) {
+                cell.alignment = { horizontal: 'right', vertical: 'middle' };
+                cell.numFmt = '#,##0';
+            }
+        }
+    });
+
+    const deptTotalRow = wsDept.getRow(dr);
+    deptTotalRow.getCell(3).value = 'TỔNG CỘNG';
+    deptTotalRow.getCell(4).value = deptStats.reduce((s, d) => s + d.itemCount, 0);
+    deptTotalRow.getCell(5).value = sumKtSl;
+    deptTotalRow.getCell(6).value = sumKkSl;
+    deptTotalRow.getCell(7).value = sumClSl;
+    deptTotalRow.getCell(8).value = sumKkNg;
+    for (let c = 1; c <= 8; c++) {
+        const cell = deptTotalRow.getCell(c);
+        cell.font = { ...baseFont, bold: true };
+        cell.border = thinBorder;
+        if (c >= 4) {
+            cell.alignment = { horizontal: 'right', vertical: 'middle' };
+            cell.numFmt = '#,##0';
+        }
+    }
+
+    // 3. Sheet Gom theo Danh mục chuẩn
+    const wsStd = workbook.addWorksheet('Gom theo Tên thiết bị');
+    wsStd.columns = [
+        { width: 7 }, { width: 38 }, { width: 18 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 18 }, { width: 40 },
+    ];
+    wsStd.mergeCells('A1:H1');
+    wsStd.getCell('A1').value = `TỔNG HỢP THEO TÊN THIẾT BỊ CHUẨN — NĂM ${input.inventory_year} (${domainLabel})`;
+    wsStd.getCell('A1').font = { ...baseFont, bold: true, size: 13 };
+    wsStd.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const stdHeaders = ['STT', 'Tên thiết bị / Danh mục chuẩn', 'Phân loại', 'Số Khoa có', 'KT: Tổng SL', 'KK: Tổng SL', 'KK: Nguyên giá', 'Các Khoa / Phòng'];
+    const shRow = wsStd.getRow(3);
+    shRow.height = 24;
+    stdHeaders.forEach((h, i) => {
+        const cell = shRow.getCell(i + 1);
+        cell.value = h;
+        cell.font = { ...baseFont, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cell.border = thinBorder;
+    });
+
+    const sortedStd = Array.from(stdMap.values()).sort((a, b) => b.kkSl - a.kkSl);
+    let sr = 4;
+    sortedStd.forEach((st, idx) => {
+        const row = wsStd.getRow(sr++);
+        row.getCell(1).value = idx + 1;
+        row.getCell(2).value = st.name;
+        row.getCell(3).value = DOMAIN_DISPLAY_LABEL[st.domain] || st.domain;
+        row.getCell(4).value = st.depts.size;
+        row.getCell(5).value = st.ktSl;
+        row.getCell(6).value = st.kkSl;
+        row.getCell(7).value = st.kkNg;
+        row.getCell(8).value = Array.from(st.depts).join(', ');
+        for (let c = 1; c <= 8; c++) {
+            const cell = row.getCell(c);
+            cell.font = baseFont;
+            cell.border = thinBorder;
+            if (c === 1) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+            else if (c >= 4 && c <= 7) {
+                cell.alignment = { horizontal: 'right', vertical: 'middle' };
+                cell.numFmt = '#,##0';
+            } else {
+                cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+            }
+        }
+    });
+
+    // 4. Tùy chọn: Tách mỗi Khoa 1 Sheet theo đúng mẫu Biên Bản
+    if (input.split_by_dept) {
+        const usedSheetNames = new Set(workbook.worksheets.map((w) => w.name.toLowerCase()));
+        input.sessions.forEach((sess) => {
+            if (sess.items.length === 0) return;
+            const sName = makeUniqueSheetName(sess.department_name || sess.ma_khoa, usedSheetNames);
+            appendInventorySessionSheet(workbook, sName, sess);
+        });
+    }
 
     const out = await workbook.xlsx.writeBuffer();
     return Buffer.from(out);
