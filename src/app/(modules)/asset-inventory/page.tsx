@@ -126,7 +126,7 @@ function AssetInventoryPageInner() {
         setLoadingSessions(true);
         try {
             const params = new URLSearchParams();
-            params.set('year', String(selectedYear));
+            params.set('year', selectedYear === 0 ? 'ALL' : String(selectedYear));
             if (selectedDept && selectedDept !== 'ALL') {
                 params.set('ma_khoa', selectedDept);
             }
@@ -206,6 +206,7 @@ function AssetInventoryPageInner() {
     };
 
     // Tính KPI tổng hợp trên tập biên bản đang xem
+    const effectiveYear = selectedYear > 0 ? selectedYear : 2026;
     const totalSummary = sessions.reduce(
         (acc, s) => {
             acc.items += s.summary.item_count;
@@ -230,14 +231,20 @@ function AssetInventoryPageInner() {
             ),
             children: (
                 <UploadAndFormTab
-                    selectedYear={selectedYear}
+                    selectedYear={effectiveYear}
                     selectedDept={selectedDept}
                     isAdmin={isAdmin}
                     departments={departments}
                     staffList={staffList}
                     teams={teams}
                     catalogs={catalogs}
-                    onSavedSuccess={(savedId) => {
+                    onSavedSuccess={(savedId, savedYear) => {
+                        if (savedYear && !availableYears.includes(savedYear)) {
+                            setAvailableYears((prev) => [savedYear, ...prev].sort((a, b) => b - a));
+                        }
+                        if (selectedYear !== 0 && savedYear && savedYear !== selectedYear) {
+                            setSelectedYear(savedYear);
+                        }
                         handleRefreshAll();
                         setFocusedSessionId(savedId);
                         setActiveTab('sessions');
@@ -260,6 +267,7 @@ function AssetInventoryPageInner() {
                     loading={loadingSessions}
                     isAdmin={isAdmin}
                     catalogs={catalogs}
+                    teams={teams}
                     focusedSessionId={focusedSessionId}
                     onClearFocus={() => setFocusedSessionId(null)}
                     onOpenDomainExport={() => setDomainExportModalOpen(true)}
@@ -277,7 +285,7 @@ function AssetInventoryPageInner() {
             ),
             children: (
                 <StagingWorkspaceTab
-                    selectedYear={selectedYear}
+                    selectedYear={effectiveYear}
                     selectedDept={selectedDept}
                     isAdmin={isAdmin}
                     departments={departments}
@@ -296,7 +304,7 @@ function AssetInventoryPageInner() {
             ),
             children: (
                 <CatalogMergeTab
-                    selectedYear={selectedYear}
+                    selectedYear={effectiveYear}
                     isAdmin={isAdmin}
                     onMerged={handleRefreshAll}
                 />
@@ -312,7 +320,7 @@ function AssetInventoryPageInner() {
             ),
             children: (
                 <TeamsManagerTab
-                    selectedYear={selectedYear}
+                    selectedYear={effectiveYear}
                     isAdmin={isAdmin}
                     departments={departments}
                     staffList={staffList}
@@ -333,7 +341,7 @@ function AssetInventoryPageInner() {
                       ),
                       children: (
                           <DepartmentProgressTab
-                              selectedYear={selectedYear}
+                              selectedYear={effectiveYear}
                               isAdmin={isAdmin}
                               departmentProgress={departmentProgress}
                               loading={loadingSessions}
@@ -374,8 +382,11 @@ function AssetInventoryPageInner() {
                             <Text strong>Năm:</Text>
                             <Select
                                 value={selectedYear}
-                                className="w-28"
-                                options={availableYears.map((y) => ({ value: y, label: `Năm ${y}` }))}
+                                className="w-36"
+                                options={[
+                                    { value: 0, label: 'Tất cả các năm' },
+                                    ...availableYears.map((y) => ({ value: y, label: `Năm ${y}` })),
+                                ]}
                                 onChange={setSelectedYear}
                             />
                         </Space>
@@ -554,7 +565,7 @@ function AssetInventoryPageInner() {
 
             <DomainExcelExportModal
                 open={domainExportModalOpen}
-                defaultYear={selectedYear}
+                defaultYear={effectiveYear}
                 defaultDept={selectedDept}
                 isAdmin={isAdmin}
                 availableYears={availableYears}

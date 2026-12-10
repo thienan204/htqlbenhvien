@@ -87,7 +87,7 @@ interface UploadAndFormTabProps {
     staffList: StaffOption[];
     teams: TeamOption[];
     catalogs: CatalogOption[];
-    onSavedSuccess: (savedSessionId: string) => void;
+    onSavedSuccess: (savedSessionId: string, savedYear: number) => void;
     onCatalogCreated: () => void;
 }
 
@@ -173,8 +173,10 @@ export default function UploadAndFormTab({
     }, [selectedDept]);
 
     useEffect(() => {
-        setYear(selectedYear);
-        setBatchName(`Kiểm kê tài sản năm ${selectedYear}`);
+        if (selectedYear && selectedYear > 0) {
+            setYear(selectedYear);
+            setBatchName(`Kiểm kê tài sản năm ${selectedYear}`);
+        }
     }, [selectedYear]);
 
     // Phím Esc thoát toàn màn hình
@@ -352,10 +354,29 @@ export default function UploadAndFormTab({
             setInventoryTime(data.inventory_time || '');
             setFileName(data.file_name || file.name);
 
-            if (data.inventory_year) {
-                setYear(data.inventory_year);
-                setBatchName(`Kiểm kê tài sản năm ${data.inventory_year}`);
+            const fileYearMatch = file.name.match(/(20\d{2})/);
+            const fileNameYear = fileYearMatch ? Number(fileYearMatch[1]) : null;
+            const parsedYear = data.inventory_year ? Number(data.inventory_year) : null;
+            const activeTargetYear = selectedYear > 0 ? selectedYear : new Date().getFullYear();
+
+            let resolvedYear = activeTargetYear;
+            const extraWarnings: string[] = [];
+            if (fileNameYear && parsedYear && fileNameYear !== parsedYear) {
+                resolvedYear = fileNameYear;
+                extraWarnings.push(
+                    `Trong file ghi Thời điểm kiểm kê năm ${parsedYear} nhưng tên file ghi năm ${fileNameYear}. Hệ thống giữ năm kiểm kê là ${resolvedYear} (có thể sửa ở ô Năm kiểm kê).`
+                );
+            } else if (parsedYear && parsedYear !== activeTargetYear && selectedYear > 0) {
+                resolvedYear = activeTargetYear;
+                extraWarnings.push(
+                    `Trong file ghi Thời điểm kiểm kê năm ${parsedYear} khác với năm đang chọn (${activeTargetYear}). Hệ thống tạm giữ năm ${activeTargetYear} để khớp danh sách Đoàn kiểm kê — có thể chỉnh lại ở ô "Năm kiểm kê".`
+                );
+            } else if (parsedYear) {
+                resolvedYear = parsedYear;
             }
+
+            setYear(resolvedYear);
+            setBatchName(`Kiểm kê tài sản năm ${resolvedYear}`);
 
             if (isAdmin && data.matched_ma_khoa) {
                 setMaKhoa(data.matched_ma_khoa);
@@ -384,7 +405,7 @@ export default function UploadAndFormTab({
                 }))
             );
             setCheckedKeys([]);
-            setWarnings(data.warnings || []);
+            setWarnings([...extraWarnings, ...(data.warnings || [])]);
             message.success(`Đã đọc ${data.items?.length || 0} dòng tài sản từ file "${file.name}"`);
         } catch (error) {
             console.error(error);
@@ -559,7 +580,7 @@ export default function UploadAndFormTab({
             clearLocalDraft(true);
             setIsFullscreen(false);
             message.success('Đã lưu biên bản kiểm kê vào cơ sở dữ liệu thành công!');
-            onSavedSuccess(data.id);
+            onSavedSuccess(data.id, year);
         } catch (error) {
             console.error(error);
             message.error('Lỗi kết nối máy chủ khi lưu');
@@ -621,6 +642,31 @@ export default function UploadAndFormTab({
     });
 
     const teamsInYear = teams.filter((t) => t.inventory_year === year);
+    const otherYearTeams = teams.filter((t) => t.inventory_year !== year);
+    const teamSelectOptions = [
+        ...(teamsInYear.length > 0
+            ? [
+                  {
+                      label: `Đoàn kiểm kê năm ${year}`,
+                      options: teamsInYear.map((t) => ({
+                          value: t.id,
+                          label: `${t.team_name}${t.decision_number ? ` (QĐ: ${t.decision_number})` : ''} (${t.members?.length || 0} TV)`,
+                      })),
+                  },
+              ]
+            : []),
+        ...(otherYearTeams.length > 0
+            ? [
+                  {
+                      label: 'Đoàn kiểm kê các năm khác',
+                      options: otherYearTeams.map((t) => ({
+                          value: t.id,
+                          label: `[Năm ${t.inventory_year}] ${t.team_name}${t.decision_number ? ` (QĐ: ${t.decision_number})` : ''} (${t.members?.length || 0} TV)`,
+                      })),
+                  },
+              ]
+            : []),
+    ];
 
     const itemColumns = [
         {
@@ -1061,15 +1107,12 @@ export default function UploadAndFormTab({
                                             showSearch
                                             optionFilterProp="label"
                                             placeholder={
-                                                teamsInYear.length > 0
-                                                    ? `Chọn Đoàn năm ${year}...`
-                                                    : `Chưa khai báo đoàn năm ${year}`
+                                                teams.length > 0
+                                                    ? `Chọn Đoàn kiểm kê...`
+                                                    : 'Chưa khai báo đoàn kiểm kê nào'
                                             }
                                             value={teamId}
-                                            options={teamsInYear.map((t) => ({
-                                                value: t.id,
-                                                label: `${t.team_name}${t.decision_number ? ` (QĐ: ${t.decision_number})` : ''} (${t.members?.length || 0} TV)`,
-                                            }))}
+                                            options={teamSelectOptions}
                                             onChange={(val) => applyTeamTemplate(val)}
                                         />
                                     </Form.Item>

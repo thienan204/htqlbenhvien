@@ -685,8 +685,21 @@ export async function parseInventoryExcelBuffer(
             continue;
         }
 
-        // Nhận diện dòng tiêu đề nhóm (VD: "Loại I: Thiết bị Y tế...", "Loại II: Công cụ dụng cụ")
-        if (ten_tscd && !stt && !model && !serial_number && !noi_su_dung && !hasAnyNumbers && !ghi_chu) {
+        // Nhận diện dòng tiêu đề nhóm (VD: "Loại I: ...", hoặc hàng merge ngang lặp cùng 1 chuỗi như "I. Tài sản cố định:")
+        const normSttText = normalizeVietnameseText(stt);
+        const normNameText = normalizeVietnameseText(ten_tscd);
+        const isMergedGroupBanner =
+            Boolean(normNameText) &&
+            !hasAnyNumbers &&
+            (normSttText === normNameText ||
+                normalizeVietnameseText(model) === normNameText ||
+                normalizeVietnameseText(serial_number) === normNameText ||
+                normalizeVietnameseText(noi_su_dung) === normNameText);
+
+        if (
+            isMergedGroupBanner ||
+            (ten_tscd && !stt && !model && !serial_number && !noi_su_dung && !hasAnyNumbers && !ghi_chu)
+        ) {
             currentGroupName = ten_tscd;
             lastItemStt = '';
             lastItemName = '';

@@ -106,9 +106,31 @@ export async function PUT(
             );
         }
 
+        const nextYear =
+            body.inventory_year !== undefined ? Number(body.inventory_year) : existing.inventory_year;
+
+        if (nextYear !== existing.inventory_year) {
+            const conflict = await prisma.assetInventorySession.findFirst({
+                where: {
+                    id: { not: id },
+                    ma_khoa: existing.ma_khoa,
+                    inventory_year: nextYear,
+                    batch_code: existing.batch_code,
+                },
+                select: { id: true },
+            });
+            if (conflict) {
+                return NextResponse.json(
+                    { error: `Khoa đã có biên bản đợt ${existing.batch_code} trong năm ${nextYear}.` },
+                    { status: 400 }
+                );
+            }
+        }
+
         const updated = await prisma.assetInventorySession.update({
             where: { id },
             data: {
+                inventory_year: body.inventory_year !== undefined ? nextYear : undefined,
                 batch_name: body.batch_name !== undefined ? body.batch_name : undefined,
                 team_id: body.team_id !== undefined ? body.team_id : undefined,
                 team_name: body.team_name !== undefined ? body.team_name : undefined,

@@ -44,7 +44,7 @@ import {
     InventoryItemDTO,
 } from '@/lib/asset-inventory/types';
 import { getBasePath } from '@/utils/config';
-import type { CatalogOption } from './UploadAndFormTab';
+import type { CatalogOption, TeamOption } from './UploadAndFormTab';
 
 const { Text } = Typography;
 
@@ -81,6 +81,7 @@ interface SessionsHistoryTabProps {
     loading: boolean;
     isAdmin: boolean;
     catalogs: CatalogOption[];
+    teams?: TeamOption[];
     focusedSessionId?: string | null;
     onClearFocus?: () => void;
     onOpenDomainExport?: () => void;
@@ -113,6 +114,7 @@ export default function SessionsHistoryTab({
     loading,
     isAdmin,
     catalogs,
+    teams = [],
     focusedSessionId,
     onClearFocus,
     onOpenDomainExport,
@@ -145,6 +147,13 @@ export default function SessionsHistoryTab({
     const [selectedSyncIds, setSelectedSyncIds] = useState<string[]>([]);
     const [splitQrMap, setSplitQrMap] = useState<Record<string, boolean>>({});
     const [syncLoading, setSyncLoading] = useState(false);
+
+    // Đổi Năm / Đoàn kiểm kê cho biên bản
+    const [metaModalSession, setMetaModalSession] = useState<SessionSummaryDTO | null>(null);
+    const [metaYear, setMetaYear] = useState<number>(2026);
+    const [metaTeamId, setMetaTeamId] = useState<string | undefined>(undefined);
+    const [metaBatchName, setMetaBatchName] = useState<string>('');
+    const [metaSaving, setMetaSaving] = useState(false);
 
     const openSessionDetail = async (sessionId: string) => {
         setDrawerOpen(true);
@@ -272,6 +281,42 @@ export default function SessionsHistoryTab({
             message.error('Lỗi kết nối khi tự động lưu');
         } finally {
             setSavingCount((c) => Math.max(0, c - 1));
+        }
+    };
+
+    const handleSaveSessionMeta = async () => {
+        if (!metaModalSession) return;
+        setMetaSaving(true);
+        try {
+            const chosenTeam = teams.find((t) => t.id === metaTeamId);
+            const payload: Record<string, unknown> = {
+                inventory_year: metaYear,
+                batch_name: metaBatchName.trim() || `Kiểm kê tài sản năm ${metaYear}`,
+            };
+            if (chosenTeam) {
+                payload.team_id = chosenTeam.id;
+                payload.team_name = chosenTeam.team_name;
+                payload.members = chosenTeam.members || [];
+            } else if (!metaTeamId) {
+                payload.team_id = null;
+            }
+            const res = await fetch(`/api/asset-inventory/sessions/${metaModalSession.id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                message.error(data.error || 'Không thể cập nhật Năm / Đoàn kiểm kê');
+                return;
+            }
+            message.success(`Đã cập nhật biên bản về năm ${metaYear}${chosenTeam ? ` (${chosenTeam.team_name})` : ''}`);
+            setMetaModalSession(null);
+            onRefresh();
+        } catch {
+            message.error('Lỗi kết nối khi cập nhật biên bản');
+        } finally {
+            setMetaSaving(false);
         }
     };
 
@@ -676,6 +721,21 @@ export default function SessionsHistoryTab({
                                                     icon={rec.is_locked ? <UnlockOutlined /> : <LockOutlined />}
                                                 />
                                             </Popconfirm>
+                                        </Tooltip>
+                                    )}
+                                    {!rec.is_locked && (
+                                        <Tooltip title="Đổi Năm kiểm kê / Gán lại Đoàn">
+                                            <Button
+                                                size="small"
+                                                icon={<EditOutlined />}
+                                                onClick={() => {
+                                                    setMetaModalSession(rec);
+                                                    setMetaYear(rec.inventory_year);
+                                                    setMetaBatchName(rec.batch_name || `Kiểm kê tài sản năm ${rec.inventory_year}`);
+                                                    const matchedT = teams.find((t) => t.team_name === rec.team_name);
+                                                    setMetaTeamId(matchedT?.id);
+                                                }}
+                                            />
                                         </Tooltip>
                                     )}
                                     {!rec.is_locked && (
@@ -1331,6 +1391,45 @@ export default function SessionsHistoryTab({
                         },
                     ]}
                 />
+            </Modal>
+
+            <Modal
+                title={`Đổi Năm / Gán Đoàn kiểm kê — ${metaModalSession?.department?.ten_khoa || metaModalSession?.ma_khoa || ''}`}
+                open={Boolean(metaModalSession)}
+                onCancel={() => setMetaModalSession(null)}
+                onOk={handleSaveSessionMeta}
+                confirmLoading={metaSaving}
+                okText="Lưu thay đổi"
+                cancelText="Hủy"
+            >
+                <Form layout="vertical">
+                    <Form.Item label="Năm kiểm kê" required>
+                        <InputNumber
+                            className="w-full"
+                            min={2020}
+                            max={2099}
+                            value={metaYear}
+                            onChange={(v) => setMetaYear(v || 2026)}
+                        />
+                    </Form.Item>
+                    <Form.Item label="Tên đợt / biên bản">
+                        <Input value={metaBatchName} onChange={(e) => setMetaBatchName(e.target.value)} />
+                    </Form.Item>
+                    <Form.Item label="Gán Đoàn kiểm kê">
+                        <Select
+                            allowClear
+                            showSearch
+                            optionFilterProp="label"
+                            placeholder="Chọn Đoàn kiểm kê..."
+                            value={metaTeamId}
+                            onChange={(val) => setMetaTeamId(val)}
+                            options={teams.map((t) => ({
+                                value: t.id,
+                                label: `[Năm ${t.inventory_year}] ${t.team_name}${t.decision_number ? ` (QĐ: ${t.decision_number})` : ''} (${t.members?.length || 0} TV)`,
+                            }))}
+                        />
+                    </Form.Item>
+                </Form>
             </Modal>
         </div>
     );
