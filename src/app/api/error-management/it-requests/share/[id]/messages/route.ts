@@ -236,3 +236,4 @@ export async function POST(
         return NextResponse.json({ error: 'Lỗi máy chủ khi gửi tin nhắn' }, { status: 500 });
     }
 }
+

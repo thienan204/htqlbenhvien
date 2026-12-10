@@ -38,7 +38,10 @@ import type { UploadProps } from 'antd';
 import {
     ASSET_DOMAIN_OPTIONS,
     AssetDomain,
+    type ColumnMappingIndices,
+    type ExcelColumnCandidate,
     InventoryItemDTO,
+    type InventoryMappableField,
     TeamMemberDTO,
 } from '@/lib/asset-inventory/types';
 
@@ -148,6 +151,15 @@ export default function UploadAndFormTab({
     const [quickCatName, setQuickCatName] = useState('');
     const [quickCatDomain, setQuickCatDomain] = useState<AssetDomain>('CNTT');
     const [quickCatTargetRowKey, setQuickCatTargetRowKey] = useState<string | null>(null);
+
+    const [lastUploadedFile, setLastUploadedFile] = useState<File | null>(null);
+    const [parsedSheetName, setParsedSheetName] = useState<string>('');
+    const [availableSheets, setAvailableSheets] = useState<string[]>([]);
+    const [detectedColumns, setDetectedColumns] = useState<ExcelColumnCandidate[]>([]);
+    const [columnMapping, setColumnMapping] = useState<ColumnMappingIndices>({});
+    const [draftMapping, setDraftMapping] = useState<ColumnMappingIndices>({});
+    const [draftSheet, setDraftSheet] = useState<string>('');
+    const [mappingModalOpen, setMappingModalOpen] = useState(false);
 
     const getDraftStorageKey = useCallback(
         (targetYear: number, targetDept: string) => `${DRAFT_KEY_PREFIX}_${targetYear}_${targetDept || 'DEFAULT'}`,
@@ -300,13 +312,23 @@ export default function UploadAndFormTab({
         message.success(`Đã chọn ${found.team_name} (${found.members?.length || 0} thành viên)`);
     };
 
-    const handleUploadFile = async (file: File) => {
+    const handleUploadFile = async (
+        file: File,
+        reparseOptions?: { sheetName?: string; columnOverrides?: ColumnMappingIndices }
+    ) => {
         setParsing(true);
         setWarnings([]);
         setDraftRestored(false);
+        setLastUploadedFile(file);
         try {
             const fd = new FormData();
             fd.append('file', file);
+            if (reparseOptions?.sheetName) {
+                fd.append('sheetName', reparseOptions.sheetName);
+            }
+            if (reparseOptions?.columnOverrides) {
+                fd.append('columnOverrides', JSON.stringify(reparseOptions.columnOverrides));
+            }
             const res = await fetch('/api/asset-inventory/parse', {
                 method: 'POST',
                 body: fd,
@@ -316,6 +338,13 @@ export default function UploadAndFormTab({
                 message.error(data.error || 'Không thể đọc file Excel');
                 return;
             }
+
+            setParsedSheetName(data.sheet_name || '');
+            setAvailableSheets(data.available_sheets || []);
+            setDetectedColumns(data.detected_columns || []);
+            setColumnMapping(data.column_mapping || {});
+            setDraftSheet(data.sheet_name || '');
+            setDraftMapping(data.column_mapping || {});
 
             setSourceType('EXCEL_UPLOAD');
             setUnitName(data.unit_name || 'Bệnh viện đa khoa tỉnh Lạng Sơn');
@@ -924,8 +953,30 @@ export default function UploadAndFormTab({
                             <Alert
                                 type="info"
                                 showIcon
-                                title={`Đang mở file: ${fileName}`}
-                                description={departmentLabel ? `Bộ phận trong file: ${departmentLabel}` : undefined}
+                                title={`Đang mở file: ${fileName}${parsedSheetName ? ` (Sheet: ${parsedSheetName})` : ''}`}
+                                description={
+                                    <div className="space-y-1.5">
+                                        {departmentLabel && (
+                                            <div>Bộ phận trong file: <strong>{departmentLabel}</strong></div>
+                                        )}
+                                        {detectedColumns.length > 0 && (
+                                            <div>
+                                                <Button
+                                                    size="small"
+                                                    type="link"
+                                                    className="px-0"
+                                                    onClick={() => {
+                                                        setDraftSheet(parsedSheetName);
+                                                        setDraftMapping(columnMapping);
+                                                        setMappingModalOpen(true);
+                                                    }}
+                                                >
+                                                    Kiểm tra / Sửa Map cột Excel ({Object.values(columnMapping).filter(Boolean).length} cột)
+                                                </Button>
+                                            </div>
+                                        )}
+                                    </div>
+                                }
                             />
                         )}
                     </Col>
@@ -1368,6 +1419,96 @@ export default function UploadAndFormTab({
                         Danh mục này sẽ dùng chung cho cả 42 khoa phòng khi chuẩn hóa và đồng bộ sang Quản lý thiết bị.
                     </Text>
                 </Form>
+            </Modal>
+
+            <Modal
+                title="Kiểm tra & Tùy chỉnh Map cột file Excel kiểm kê"
+                open={mappingModalOpen}
+                width={760}
+                onCancel={() => setMappingModalOpen(false)}
+                onOk={async () => {
+                    if (!lastUploadedFile) {
+                        message.warning('Vui lòng chọn lại file Excel trước khi áp dụng Map cột');
+                        return;
+                    }
+                    setMappingModalOpen(false);
+                    await handleUploadFile(lastUploadedFile, {
+                        sheetName: draftSheet || undefined,
+                        columnOverrides: draftMapping,
+                    });
+                }}
+                okText="Áp dụng & Đọc lại file"
+                cancelText="Đóng"
+            >
+                <div className="space-y-3">
+                    {availableSheets.length > 0 && (
+                        <div className="flex items-center gap-3">
+                            <Text strong className="w-36">Sheet dữ liệu:</Text>
+                            <Select
+                                className="flex-1"
+                                value={draftSheet || undefined}
+                                onChange={(val) => setDraftSheet(val)}
+                                options={availableSheets.map((s) => ({ value: s, label: s }))}
+                            />
+                        </div>
+                    )}
+                    <Table< { field: InventoryMappableField; label: string; required?: boolean } >
+                        size="small"
+                        bordered
+                        pagination={false}
+                        rowKey="field"
+                        dataSource={[
+                            { field: 'stt', label: 'STT', required: true },
+                            { field: 'ten_tscd', label: 'Tên TSCĐ / Thiết bị / CCDC', required: true },
+                            { field: 'model', label: 'Model / Ký hiệu' },
+                            { field: 'serial_number', label: 'SN / Số Serial' },
+                            { field: 'hang_nam_sx', label: 'Hãng SX - Năm SX' },
+                            { field: 'noi_su_dung', label: 'Nơi sử dụng / Phòng đặt' },
+                            { field: 'kt_so_luong', label: 'Theo sổ Kế toán — Số lượng' },
+                            { field: 'kt_nguyen_gia', label: 'Theo sổ Kế toán — Nguyên giá' },
+                            { field: 'kt_gia_tri_con_lai', label: 'Theo sổ Kế toán — Giá trị còn lại' },
+                            { field: 'kk_so_luong', label: 'Theo sổ Kiểm kê — Số lượng' },
+                            { field: 'kk_nguyen_gia', label: 'Theo sổ Kiểm kê — Nguyên giá' },
+                            { field: 'kk_gia_tri_con_lai', label: 'Theo sổ Kiểm kê — Giá trị còn lại' },
+                            { field: 'ghi_chu', label: 'Ghi chú' },
+                            { field: 'co_qd_giao_quan_ly', label: 'Đã có QĐ giao quản lý hay chưa' },
+                        ]}
+                        columns={[
+                            {
+                                title: 'Trường dữ liệu hệ thống',
+                                dataIndex: 'label',
+                                render: (txt: string, r) => (
+                                    <span>
+                                        {txt} {r.required && <Tag color="red">Bắt buộc</Tag>}
+                                    </span>
+                                ),
+                            },
+                            {
+                                title: 'Cột tương ứng trong file Excel',
+                                width: 380,
+                                render: (_, r) => (
+                                    <Select
+                                        allowClear
+                                        size="small"
+                                        className="w-full"
+                                        placeholder="Không lấy cột này"
+                                        value={draftMapping[r.field]}
+                                        onChange={(val) =>
+                                            setDraftMapping((prev) => ({
+                                                ...prev,
+                                                [r.field]: val,
+                                            }))
+                                        }
+                                        options={detectedColumns.map((col) => ({
+                                            value: col.colIndex,
+                                            label: `Cột ${col.colLetter}: ${col.headerLabel}${col.sampleValues.length > 0 ? ` (VD: ${col.sampleValues[0]})` : ''}`,
+                                        }))}
+                                    />
+                                ),
+                            },
+                        ]}
+                    />
+                </div>
             </Modal>
         </div>
     );

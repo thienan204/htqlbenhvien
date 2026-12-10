@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
     Alert,
     Button,
@@ -86,6 +86,27 @@ interface SessionsHistoryTabProps {
     onRefresh: () => void;
 }
 
+interface SessionDetailItem extends InventoryItemDTO {
+    catalog?: {
+        id: string;
+        code: string;
+        standard_name: string;
+        asset_domain: AssetDomain;
+    } | null;
+}
+
+interface SessionDetailData {
+    id: string;
+    ma_khoa: string;
+    inventory_year: number;
+    team_name?: string | null;
+    inventory_time?: string | null;
+    is_locked: boolean;
+    locked_by?: string | null;
+    department?: { ma_khoa: string; ten_khoa: string } | null;
+    items: SessionDetailItem[];
+}
+
 export default function SessionsHistoryTab({
     sessions,
     loading,
@@ -97,13 +118,18 @@ export default function SessionsHistoryTab({
 }: SessionsHistoryTabProps) {
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [detailLoading, setDetailLoading] = useState(false);
-    const [activeSession, setActiveSession] = useState<any>(null);
+    const [activeSession, setActiveSession] = useState<SessionDetailData | null>(null);
     const [domainFilter, setDomainFilter] = useState<string>('ALL');
     const [searchText, setSearchText] = useState<string>('');
     const [exportUseStandard, setExportUseStandard] = useState<boolean>(false);
     const [isDrawerFullscreen, setIsDrawerFullscreen] = useState<boolean>(false);
     const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
     const [detailCheckFilter, setDetailCheckFilter] = useState<'ALL' | 'CHECKED' | 'UNCHECKED'>('ALL');
+    const [savingCount, setSavingCount] = useState<number>(0);
+    const [lastInlineSavedAt, setLastInlineSavedAt] = useState<string | null>(null);
+    const serverItemsSnapshotRef = useRef<Map<string, Record<string, unknown>>>(new Map());
+    const latestItemsRef = useRef<Map<string, InventoryItemDTO>>(new Map());
+    const hasInlineEditsRef = useRef<boolean>(false);
 
     // Item Edit/Create Modal
     const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -113,7 +139,7 @@ export default function SessionsHistoryTab({
 
     // Sync to Equipment Modal (Cách A)
     const [syncModalOpen, setSyncModalOpen] = useState(false);
-    const [syncingSession, setSyncingSession] = useState<any>(null);
+    const [syncingSession, setSyncingSession] = useState<SessionDetailData | null>(null);
     const [selectedSyncIds, setSelectedSyncIds] = useState<string[]>([]);
     const [splitQrMap, setSplitQrMap] = useState<Record<string, boolean>>({});
     const [syncLoading, setSyncLoading] = useState(false);
@@ -130,13 +156,25 @@ export default function SessionsHistoryTab({
                 return;
             }
             setActiveSession(data);
+            const snap = new Map<string, Record<string, unknown>>();
+            const latest = new Map<string, InventoryItemDTO>();
+            (data.items || []).forEach((it: InventoryItemDTO) => {
+                if (it.id) {
+                    snap.set(it.id, { ...it });
+                    latest.set(it.id, { ...it });
+                }
+            });
+            serverItemsSnapshotRef.current = snap;
+            latestItemsRef.current = latest;
+            hasInlineEditsRef.current = false;
+            setLastInlineSavedAt(null);
             try {
                 const raw = localStorage.getItem(`asset_inventory_session_check_${sessionId}`);
                 setCheckedItemIds(raw ? JSON.parse(raw) : []);
             } catch {
                 setCheckedItemIds([]);
             }
-        } catch (e) {
+        } catch {
             message.error('Lỗi kết nối khi tải chi tiết biên bản');
         } finally {
             setDetailLoading(false);
@@ -150,6 +188,90 @@ export default function SessionsHistoryTab({
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [focusedSessionId]);
+
+    const updateLocalItemPatch = (itemId: string, patch: Partial<InventoryItemDTO>) => {
+        const curLatest = latestItemsRef.current.get(itemId);
+        if (curLatest) {
+            const mergedLatest = { ...curLatest, ...patch };
+            mergedLatest.cl_so_luong = (Number(mergedLatest.kk_so_luong) || 0) - (Number(mergedLatest.kt_so_luong) || 0);
+            mergedLatest.cl_nguyen_gia = (Number(mergedLatest.kk_nguyen_gia) || 0) - (Number(mergedLatest.kt_nguyen_gia) || 0);
+            mergedLatest.cl_gia_tri_con_lai =
+                (Number(mergedLatest.kk_gia_tri_con_lai) || 0) - (Number(mergedLatest.kt_gia_tri_con_lai) || 0);
+            latestItemsRef.current.set(itemId, mergedLatest);
+        }
+        setActiveSession((prev) => {
+            if (!prev || !Array.isArray(prev.items)) return prev;
+            return {
+                ...prev,
+                items: prev.items.map((it) => {
+                    if (it.id !== itemId) return it;
+                    const merged: SessionDetailItem = { ...it, ...patch };
+                    merged.cl_so_luong = (Number(merged.kk_so_luong) || 0) - (Number(merged.kt_so_luong) || 0);
+                    merged.cl_nguyen_gia = (Number(merged.kk_nguyen_gia) || 0) - (Number(merged.kt_nguyen_gia) || 0);
+                    merged.cl_gia_tri_con_lai =
+                        (Number(merged.kk_gia_tri_con_lai) || 0) - (Number(merged.kt_gia_tri_con_lai) || 0);
+                    latestItemsRef.current.set(itemId, merged);
+                    return merged;
+                }),
+            };
+        });
+    };
+
+    const persistInlineItem = async (
+        itemId: string,
+        fieldsToCheck: Array<keyof InventoryItemDTO>,
+        immediatePatch?: Partial<InventoryItemDTO>
+    ) => {
+        if (!activeSession || activeSession.is_locked) return;
+        const currentItem =
+            latestItemsRef.current.get(itemId) ||
+            (activeSession.items || []).find((it: InventoryItemDTO) => it.id === itemId);
+        if (!currentItem) return;
+
+        const targetItem = immediatePatch ? { ...currentItem, ...immediatePatch } : currentItem;
+        const prevSnap = serverItemsSnapshotRef.current.get(itemId) || {};
+
+        const payload: Record<string, unknown> = {};
+        let changed = false;
+        for (const f of fieldsToCheck) {
+            const nextVal = targetItem[f] ?? null;
+            const prevVal = prevSnap[f] ?? null;
+            if (nextVal !== prevVal) {
+                payload[f] = targetItem[f];
+                changed = true;
+            }
+        }
+        if (!changed) return;
+
+        setSavingCount((c) => c + 1);
+        try {
+            const res = await fetch(`/api/asset-inventory/items/${itemId}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const updated = await res.json();
+            if (!res.ok) {
+                message.error(updated.error || 'Không lưu được thay đổi');
+                return;
+            }
+            serverItemsSnapshotRef.current.set(itemId, { ...updated });
+            latestItemsRef.current.set(itemId, { ...updated });
+            hasInlineEditsRef.current = true;
+            setLastInlineSavedAt(new Date().toLocaleTimeString('vi-VN'));
+            setActiveSession((prev) => {
+                if (!prev || !Array.isArray(prev.items)) return prev;
+                return {
+                    ...prev,
+                    items: prev.items.map((it) => (it.id === itemId ? updated : it)),
+                };
+            });
+        } catch {
+            message.error('Lỗi kết nối khi tự động lưu');
+        } finally {
+            setSavingCount((c) => Math.max(0, c - 1));
+        }
+    };
 
     const handleLockToggle = async (session: SessionSummaryDTO) => {
         const action = session.is_locked ? 'UNLOCK' : 'LOCK';
@@ -169,7 +291,7 @@ export default function SessionsHistoryTab({
             if (activeSession?.id === session.id) {
                 openSessionDetail(session.id);
             }
-        } catch (e) {
+        } catch {
             message.error('Lỗi kết nối');
         }
     };
@@ -185,7 +307,7 @@ export default function SessionsHistoryTab({
             message.success('Đã xóa biên bản kiểm kê');
             if (activeSession?.id === sessionId) setDrawerOpen(false);
             onRefresh();
-        } catch (e) {
+        } catch {
             message.error('Lỗi kết nối');
         }
     };
@@ -244,7 +366,7 @@ export default function SessionsHistoryTab({
             setItemModalOpen(false);
             await openSessionDetail(activeSession.id);
             onRefresh();
-        } catch (e) {
+        } catch {
             // validation error handled by Form
         } finally {
             setItemSaving(false);
@@ -263,7 +385,7 @@ export default function SessionsHistoryTab({
             message.success('Đã xóa dòng tài sản');
             await openSessionDetail(activeSession.id);
             onRefresh();
-        } catch (e) {
+        } catch {
             message.error('Lỗi kết nối');
         }
     };
@@ -285,7 +407,7 @@ export default function SessionsHistoryTab({
             setSelectedSyncIds(syncable.map((it: InventoryItemDTO) => it.id!));
             setSplitQrMap(initSplit);
             setSyncModalOpen(true);
-        } catch (e) {
+        } catch {
             message.error('Lỗi kết nối khi chuẩn bị đồng bộ');
         }
     };
@@ -316,7 +438,7 @@ export default function SessionsHistoryTab({
             if (activeSession?.id === syncingSession.id) {
                 openSessionDetail(syncingSession.id);
             }
-        } catch (e) {
+        } catch {
             message.error('Lỗi kết nối khi đồng bộ');
         } finally {
             setSyncLoading(false);
@@ -358,7 +480,7 @@ export default function SessionsHistoryTab({
         });
     };
 
-    const detailItems: InventoryItemDTO[] = (activeSession?.items || []).filter((it: InventoryItemDTO) => {
+    const detailItems: SessionDetailItem[] = (activeSession?.items || []).filter((it) => {
         const matchDomain = domainFilter === 'ALL' || it.asset_domain === domainFilter;
         const q = searchText.trim().toLowerCase();
         const matchSearch =
@@ -366,7 +488,7 @@ export default function SessionsHistoryTab({
             it.ten_tscd?.toLowerCase().includes(q) ||
             it.model?.toLowerCase().includes(q) ||
             it.serial_number?.toLowerCase().includes(q) ||
-            (it as any).catalog?.standard_name?.toLowerCase().includes(q);
+            it.catalog?.standard_name?.toLowerCase().includes(q);
         const isChecked = !!it.id && checkedItemIds.includes(it.id);
         const matchCheck =
             detailCheckFilter === 'ALL' || (detailCheckFilter === 'CHECKED' ? isChecked : !isChecked);
@@ -556,6 +678,10 @@ export default function SessionsHistoryTab({
                 onClose={() => {
                     setDrawerOpen(false);
                     setIsDrawerFullscreen(false);
+                    if (hasInlineEditsRef.current) {
+                        hasInlineEditsRef.current = false;
+                        onRefresh();
+                    }
                 }}
                 size={isDrawerFullscreen ? '100%' : '92%'}
                 extra={
@@ -616,6 +742,17 @@ export default function SessionsHistoryTab({
                         <Tag icon={<CheckCircleOutlined />} color="success">
                             Đã kiểm tra (Local): {checkedItemIds.length}/{activeSession?.items?.length || 0}
                         </Tag>
+                        {!activeSession?.is_locked && savingCount > 0 && (
+                            <Tag color="processing">Đang lưu...</Tag>
+                        )}
+                        {!activeSession?.is_locked && savingCount === 0 && lastInlineSavedAt && (
+                            <Tag color="cyan">Đã tự lưu DB lúc {lastInlineSavedAt}</Tag>
+                        )}
+                        {!activeSession?.is_locked && (
+                            <Text type="secondary" className="text-xs">
+                                (Bấm thẳng vào ô để sửa — tự lưu khi rời ô)
+                            </Text>
+                        )}
                         <Text type="secondary">{activeSession?.inventory_time}</Text>
                     </Space>
                     <Space wrap>
@@ -652,12 +789,12 @@ export default function SessionsHistoryTab({
                     rowKey="id"
                     rowClassName={(rec) => (rec.id && checkedItemIds.includes(rec.id) ? 'bg-emerald-50' : '')}
                     dataSource={detailItems}
-                    scroll={{ x: 1650, y: isDrawerFullscreen ? 'calc(100vh - 220px)' : undefined }}
+                    scroll={{ x: 1900, y: isDrawerFullscreen ? 'calc(100vh - 220px)' : undefined }}
                     pagination={{ pageSize: 50, showSizeChanger: true }}
                     columns={[
                         {
                             title: 'Đã KT',
-                            width: 60,
+                            width: 58,
                             fixed: 'left' as const,
                             align: 'center' as const,
                             render: (_, rec) => (
@@ -667,51 +804,246 @@ export default function SessionsHistoryTab({
                                 />
                             ),
                         },
-                        { title: 'STT', width: 55, fixed: 'left' as const, align: 'center', render: (_, __, i) => i + 1 },
+                        { title: 'STT', width: 52, fixed: 'left' as const, align: 'center', render: (_, __, i) => i + 1 },
                         {
                             title: 'Phân loại',
                             dataIndex: 'asset_domain',
-                            width: 130,
-                            render: (d: AssetDomain) => {
-                                const meta = ASSET_DOMAIN_META[d] || ASSET_DOMAIN_META.KHAC;
-                                return <Tag color={meta.color}>{meta.shortLabel}</Tag>;
+                            width: 155,
+                            render: (d: AssetDomain, rec: InventoryItemDTO) => {
+                                if (activeSession?.is_locked || !rec.id) {
+                                    const meta = ASSET_DOMAIN_META[d] || ASSET_DOMAIN_META.KHAC;
+                                    return <Tag color={meta.color}>{meta.shortLabel}</Tag>;
+                                }
+                                return (
+                                    <Select
+                                        size="small"
+                                        className="w-full"
+                                        value={d}
+                                        options={ASSET_DOMAIN_OPTIONS}
+                                        onChange={(val) => {
+                                            updateLocalItemPatch(rec.id!, { asset_domain: val });
+                                            persistInlineItem(rec.id!, ['asset_domain'], { asset_domain: val });
+                                        }}
+                                    />
+                                );
                             },
                         },
-                        { title: 'Nhóm', dataIndex: 'group_name', width: 150 },
                         {
-                            title: 'Tên TSCĐ (Gốc)',
-                            dataIndex: 'ten_tscd',
-                            width: 210,
-                            render: (v, rec: any) => (
-                                <div>
-                                    <div className="font-medium">{v}</div>
-                                    {rec.catalog && (
-                                        <Tag color="cyan" className="mt-1 text-xs">
-                                            Chuẩn: {rec.catalog.standard_name}
-                                        </Tag>
-                                    )}
-                                </div>
-                            ),
+                            title: 'Nhóm',
+                            dataIndex: 'group_name',
+                            width: 155,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || '-'
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { group_name: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['group_name'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['group_name'])}
+                                    />
+                                ),
                         },
-                        { title: 'Model', dataIndex: 'model', width: 110 },
-                        { title: 'SN', dataIndex: 'serial_number', width: 110 },
-                        { title: 'Hãng/Năm SX', dataIndex: 'hang_nam_sx', width: 120 },
-                        { title: 'Nơi sử dụng', dataIndex: 'noi_su_dung', width: 120 },
-                        { title: 'KT: SL', dataIndex: 'kt_so_luong', width: 75, align: 'right' },
+                        {
+                            title: 'Tên TSCĐ (Gốc) & Chuẩn hóa',
+                            dataIndex: 'ten_tscd',
+                            width: 240,
+                            render: (v: string, rec: SessionDetailItem) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    <div>
+                                        <div className="font-medium">{v}</div>
+                                        {rec.catalog && (
+                                            <Tag color="cyan" className="mt-1 text-xs">
+                                                Chuẩn: {rec.catalog.standard_name}
+                                            </Tag>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="space-y-1">
+                                        <Input
+                                            size="small"
+                                            value={v || ''}
+                                            onChange={(e) => updateLocalItemPatch(rec.id!, { ten_tscd: e.target.value })}
+                                            onBlur={() => persistInlineItem(rec.id!, ['ten_tscd'])}
+                                            onPressEnter={() => persistInlineItem(rec.id!, ['ten_tscd'])}
+                                        />
+                                        <Select
+                                            size="small"
+                                            allowClear
+                                            showSearch
+                                            optionFilterProp="label"
+                                            placeholder="Gán danh mục chuẩn..."
+                                            className="w-full"
+                                            value={rec.catalog_id || undefined}
+                                            options={catalogs.map((c) => ({
+                                                value: c.id,
+                                                label: `Chuẩn: ${c.standard_name}`,
+                                            }))}
+                                            onChange={(val) => {
+                                                const cat = catalogs.find((c) => c.id === val);
+                                                const patch: Partial<InventoryItemDTO> = {
+                                                    catalog_id: val || null,
+                                                    ...(cat ? { asset_domain: cat.asset_domain } : {}),
+                                                };
+                                                updateLocalItemPatch(rec.id!, patch);
+                                                persistInlineItem(
+                                                    rec.id!,
+                                                    cat ? ['catalog_id', 'asset_domain'] : ['catalog_id'],
+                                                    patch
+                                                );
+                                            }}
+                                        />
+                                    </div>
+                                ),
+                        },
+                        {
+                            title: 'Model',
+                            dataIndex: 'model',
+                            width: 120,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || ''
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        placeholder="Model..."
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { model: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['model'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['model'])}
+                                    />
+                                ),
+                        },
+                        {
+                            title: 'SN',
+                            dataIndex: 'serial_number',
+                            width: 130,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || ''
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        placeholder="Serial..."
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { serial_number: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['serial_number'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['serial_number'])}
+                                    />
+                                ),
+                        },
+                        {
+                            title: 'Hãng/Năm SX',
+                            dataIndex: 'hang_nam_sx',
+                            width: 135,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || ''
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        placeholder="Hãng - Năm..."
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { hang_nam_sx: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['hang_nam_sx'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['hang_nam_sx'])}
+                                    />
+                                ),
+                        },
+                        {
+                            title: 'Nơi sử dụng',
+                            dataIndex: 'noi_su_dung',
+                            width: 145,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || ''
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        placeholder="Phòng / vị trí..."
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { noi_su_dung: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['noi_su_dung'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['noi_su_dung'])}
+                                    />
+                                ),
+                        },
+                        {
+                            title: 'KT: SL',
+                            dataIndex: 'kt_so_luong',
+                            width: 85,
+                            align: 'right' as const,
+                            render: (v: number, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v ?? 0
+                                ) : (
+                                    <InputNumber
+                                        size="small"
+                                        min={0}
+                                        className="w-full"
+                                        value={v}
+                                        onChange={(val) => updateLocalItemPatch(rec.id!, { kt_so_luong: Number(val) || 0 })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['kt_so_luong'])}
+                                    />
+                                ),
+                        },
                         {
                             title: 'KT: Nguyên giá',
                             dataIndex: 'kt_nguyen_gia',
-                            width: 120,
-                            align: 'right',
-                            render: (v: number) => (v || 0).toLocaleString('vi-VN'),
+                            width: 130,
+                            align: 'right' as const,
+                            render: (v: number, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    (v || 0).toLocaleString('vi-VN')
+                                ) : (
+                                    <InputNumber
+                                        size="small"
+                                        min={0}
+                                        className="w-full"
+                                        value={v}
+                                        onChange={(val) => updateLocalItemPatch(rec.id!, { kt_nguyen_gia: Number(val) || 0 })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['kt_nguyen_gia'])}
+                                    />
+                                ),
                         },
-                        { title: 'KK: SL', dataIndex: 'kk_so_luong', width: 75, align: 'right', render: (v) => <strong>{v}</strong> },
+                        {
+                            title: 'KK: SL',
+                            dataIndex: 'kk_so_luong',
+                            width: 85,
+                            align: 'right' as const,
+                            render: (v: number, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    <strong>{v ?? 0}</strong>
+                                ) : (
+                                    <InputNumber
+                                        size="small"
+                                        min={0}
+                                        className="w-full font-semibold"
+                                        value={v}
+                                        onChange={(val) => updateLocalItemPatch(rec.id!, { kk_so_luong: Number(val) || 0 })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['kk_so_luong'])}
+                                    />
+                                ),
+                        },
                         {
                             title: 'KK: Nguyên giá',
                             dataIndex: 'kk_nguyen_gia',
-                            width: 120,
-                            align: 'right',
-                            render: (v: number) => (v || 0).toLocaleString('vi-VN'),
+                            width: 130,
+                            align: 'right' as const,
+                            render: (v: number, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    (v || 0).toLocaleString('vi-VN')
+                                ) : (
+                                    <InputNumber
+                                        size="small"
+                                        min={0}
+                                        className="w-full"
+                                        value={v}
+                                        onChange={(val) => updateLocalItemPatch(rec.id!, { kk_nguyen_gia: Number(val) || 0 })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['kk_nguyen_gia'])}
+                                    />
+                                ),
                         },
                         {
                             title: 'Chênh lệch SL',
@@ -720,8 +1052,42 @@ export default function SessionsHistoryTab({
                             align: 'center',
                             render: (v: number) => <Tag color={v === 0 ? 'default' : v > 0 ? 'green' : 'red'}>{v}</Tag>,
                         },
-                        { title: 'Ghi chú', dataIndex: 'ghi_chu', width: 150 },
-                        { title: 'QĐ giao', dataIndex: 'co_qd_giao_quan_ly', width: 100 },
+                        {
+                            title: 'Ghi chú',
+                            dataIndex: 'ghi_chu',
+                            width: 160,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || ''
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        placeholder="Ghi chú..."
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { ghi_chu: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['ghi_chu'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['ghi_chu'])}
+                                    />
+                                ),
+                        },
+                        {
+                            title: 'QĐ giao',
+                            dataIndex: 'co_qd_giao_quan_ly',
+                            width: 115,
+                            render: (v: string, rec: InventoryItemDTO) =>
+                                activeSession?.is_locked || !rec.id ? (
+                                    v || ''
+                                ) : (
+                                    <Input
+                                        size="small"
+                                        value={v || ''}
+                                        placeholder="Số QĐ..."
+                                        onChange={(e) => updateLocalItemPatch(rec.id!, { co_qd_giao_quan_ly: e.target.value })}
+                                        onBlur={() => persistInlineItem(rec.id!, ['co_qd_giao_quan_ly'])}
+                                        onPressEnter={() => persistInlineItem(rec.id!, ['co_qd_giao_quan_ly'])}
+                                    />
+                                ),
+                        },
                         {
                             title: 'TT Đồng bộ',
                             width: 110,
@@ -740,7 +1106,7 @@ export default function SessionsHistoryTab({
                                       width: 100,
                                       fixed: 'right' as const,
                                       align: 'center' as const,
-                                      render: (_: any, rec: InventoryItemDTO) => (
+                                      render: (_: unknown, rec: SessionDetailItem) => (
                                           <Space size="small">
                                               <Button
                                                   type="text"
@@ -894,7 +1260,7 @@ export default function SessionsHistoryTab({
                     columns={[
                         {
                             title: 'Tên thiết bị đồng bộ',
-                            render: (_, rec: any) => (
+                            render: (_: unknown, rec: SessionDetailItem) => (
                                 <div>
                                     <strong>{rec.catalog?.standard_name || rec.ten_tscd}</strong>
                                     {rec.catalog && (

@@ -14,6 +14,39 @@ export const ASSET_DOMAIN_OPTIONS: Array<{ value: AssetDomain; label: string }> 
     { value: 'KHAC', label: 'Tài sản khác' },
 ];
 
+export type InventoryMappableField =
+    | 'stt'
+    | 'ten_tscd'
+    | 'model'
+    | 'serial_number'
+    | 'hang_nam_sx'
+    | 'noi_su_dung'
+    | 'kt_so_luong'
+    | 'kt_nguyen_gia'
+    | 'kt_gia_tri_con_lai'
+    | 'kk_so_luong'
+    | 'kk_nguyen_gia'
+    | 'kk_gia_tri_con_lai'
+    | 'cl_so_luong'
+    | 'cl_nguyen_gia'
+    | 'cl_gia_tri_con_lai'
+    | 'ghi_chu'
+    | 'co_qd_giao_quan_ly';
+
+export type ColumnMappingIndices = Partial<Record<InventoryMappableField, number>>;
+
+export interface ExcelColumnCandidate {
+    colIndex: number;
+    colLetter: string;
+    headerLabel: string;
+    sampleValues: string[];
+}
+
+export interface ParseExcelOptions {
+    sheetName?: string;
+    columnOverrides?: ColumnMappingIndices;
+}
+
 export interface TeamMemberDTO {
     id?: string;
     staff_id?: string | null;
@@ -66,6 +99,10 @@ export interface ParsedInventoryExcelDTO {
     members: TeamMemberDTO[];
     items: InventoryItemDTO[];
     warnings: string[];
+    sheet_name?: string;
+    available_sheets?: string[];
+    column_mapping?: ColumnMappingIndices;
+    detected_columns?: ExcelColumnCandidate[];
 }
 
 export interface ExportInventorySessionInput {
@@ -79,4 +116,3 @@ export interface ExportInventorySessionInput {
     items: Array<InventoryItemDTO & { catalog?: { standard_name: string } | null }>;
     use_standard_name?: boolean;
 }
-

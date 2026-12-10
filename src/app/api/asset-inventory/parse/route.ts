@@ -1,18 +1,33 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { normalizeVietnameseText, parseInventoryExcelBuffer } from '@/lib/asset-inventory/excel';
+import type { AssetDomain, ColumnMappingIndices } from '@/lib/asset-inventory/types';
 
 export async function POST(req: Request) {
     try {
         const formData = await req.formData();
         const file = formData.get('file') as File | null;
+        const sheetNameRaw = formData.get('sheetName');
+        const overridesRaw = formData.get('columnOverrides');
 
         if (!file) {
-            return NextResponse.json({ error: 'Vui lòng chọn file Excel (.xlsx)' }, { status: 400 });
+            return NextResponse.json({ error: 'Vui lòng chọn file Excel (.xlsx / .xls)' }, { status: 400 });
+        }
+
+        let columnOverrides: ColumnMappingIndices | undefined;
+        if (typeof overridesRaw === 'string' && overridesRaw.trim()) {
+            try {
+                columnOverrides = JSON.parse(overridesRaw) as ColumnMappingIndices;
+            } catch {
+                // ignore malformed overrides
+            }
         }
 
         const arrayBuffer = await file.arrayBuffer();
-        const parsed = await parseInventoryExcelBuffer(Buffer.from(arrayBuffer));
+        const parsed = await parseInventoryExcelBuffer(Buffer.from(arrayBuffer), {
+            sheetName: typeof sheetNameRaw === 'string' && sheetNameRaw.trim() ? sheetNameRaw.trim() : undefined,
+            columnOverrides,
+        });
 
         const [departments, catalogs, teams] = await Promise.all([
             prisma.department.findMany({
@@ -56,7 +71,7 @@ export async function POST(req: Request) {
                 : undefined);
 
         // Tự động ánh xạ Danh mục chuẩn thông qua aliases & standard_name
-        const aliasLookup = new Map<string, { id: string; standard_name: string; asset_domain: any }>();
+        const aliasLookup = new Map<string, { id: string; standard_name: string; asset_domain: string }>();
         catalogs.forEach((cat) => {
             aliasLookup.set(normalizeVietnameseText(cat.standard_name), {
                 id: cat.id,
@@ -91,7 +106,7 @@ export async function POST(req: Request) {
                     ...item,
                     catalog_id: matchedCat.id,
                     catalog_name: matchedCat.standard_name,
-                    asset_domain: matchedCat.asset_domain,
+                    asset_domain: matchedCat.asset_domain as AssetDomain,
                 };
             }
             return item;
@@ -105,10 +120,11 @@ export async function POST(req: Request) {
             matched_team: matchedTeam || null,
             items: enrichedItems,
         });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Error parsing inventory excel:', error);
+        const msg = error instanceof Error ? error.message : 'Không thể đọc file Excel kiểm kê';
         return NextResponse.json(
-            { error: error?.message || 'Không thể đọc file Excel kiểm kê' },
+            { error: msg },
             { status: 400 }
         );
     }

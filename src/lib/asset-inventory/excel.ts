@@ -1,15 +1,20 @@
 import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 import {
     AssetDomain,
+    ColumnMappingIndices,
+    ExcelColumnCandidate,
     ExportInventorySessionInput,
     InventoryItemDTO,
+    InventoryMappableField,
     ParsedInventoryExcelDTO,
+    ParseExcelOptions,
     TeamMemberDTO,
 } from './types';
 
-function cellToText(cell: ExcelJS.Cell): string {
+function getCellText(cell: ExcelJS.Cell): string {
     if (!cell || cell.value === null || cell.value === undefined) return '';
-    const val: any = cell.value;
+    const val: unknown = cell.value;
 
     if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
         return String(val).trim();
@@ -18,28 +23,50 @@ function cellToText(cell: ExcelJS.Cell): string {
         return val.toLocaleDateString('vi-VN');
     }
     if (typeof val === 'object') {
-        if ('richText' in val && Array.isArray(val.richText)) {
-            return val.richText.map((rt: any) => rt.text || '').join('').trim();
+        const obj = val as { richText?: Array<{ text?: string }>; result?: unknown; text?: unknown };
+        if (Array.isArray(obj.richText)) {
+            return obj.richText.map((rt) => rt.text || '').join('').trim();
         }
-        if ('result' in val && val.result !== undefined && val.result !== null) {
-            return String(val.result).trim();
+        if (obj.result !== undefined && obj.result !== null) {
+            return String(obj.result).trim();
         }
-        if ('text' in val && val.text !== undefined) {
-            return String(val.text).trim();
+        if (obj.text !== undefined) {
+            return String(obj.text).trim();
         }
     }
     return String(cell.text || '').trim();
 }
 
+function cellToText(cell: ExcelJS.Cell): string {
+    if (!cell) return '';
+    const direct = getCellText(cell);
+    if (direct) return direct;
+    if (cell.isMerged && cell.master && cell.master.address !== cell.address) {
+        return getCellText(cell.master);
+    }
+    return '';
+}
+
+function colIndexToLetter(index: number): string {
+    let n = index;
+    let res = '';
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        res = String.fromCharCode(65 + rem) + res;
+        n = Math.floor((n - 1) / 26);
+    }
+    return res || 'A';
+}
+
 function cellToNumber(cell: ExcelJS.Cell): number {
     if (!cell || cell.value === null || cell.value === undefined) return 0;
-    const val: any = cell.value;
+    const val: unknown = cell.value;
 
     if (typeof val === 'number') {
         return Number.isFinite(val) ? val : 0;
     }
-    if (typeof val === 'object' && 'result' in val) {
-        const res = Number(val.result);
+    if (typeof val === 'object' && val !== null && 'result' in val) {
+        const res = Number((val as { result?: unknown }).result);
         return Number.isFinite(res) ? res : 0;
     }
     const raw = cellToText(cell).replace(/\s+/g, '').replace(/,/g, '');
@@ -190,21 +217,278 @@ function parseMemberRow(row: ExcelJS.Row): TeamMemberDTO | null {
     };
 }
 
-export async function parseInventoryExcelBuffer(
-    buffer: Buffer | ArrayBuffer
-): Promise<ParsedInventoryExcelDTO> {
+function isSttHeader(norm: string): boolean {
+    return norm === 'stt' || norm === 'tt' || norm === 'so tt' || norm === 'stt.' || norm === 'so thu tu';
+}
+
+function isNameHeader(norm: string): boolean {
+    if (!norm) return false;
+    const keywords = [
+        'ten tscd',
+        'ten tai san',
+        'ten thiet bi',
+        'ten trang thiet bi',
+        'ten ccdc',
+        'ten cong cu',
+        'ten dung cu',
+        'ten vat tu',
+        'ten hang',
+        'ten goi',
+        'noi dung',
+        'danh muc tai san',
+        'ten ts',
+    ];
+    if (keywords.some((k) => norm.includes(k))) return true;
+    return norm === 'tscd' || norm === 'ccdc' || norm === 'tscd, ccdc';
+}
+
+function findTableHeaderInWorksheet(
+    worksheet: ExcelJS.Worksheet
+): { headerRowNumber: number; sttCol: number; nameCol: number } | null {
+    const maxScanRow = Math.min(worksheet.rowCount || 200, 120);
+    const maxScanCol = Math.min(worksheet.columnCount || 20, 8);
+
+    for (let r = 1; r <= maxScanRow; r++) {
+        const row = worksheet.getRow(r);
+        for (let c = 1; c <= maxScanCol; c++) {
+            const cNorm = normalizeVietnameseText(cellToText(row.getCell(c)));
+            if (!isSttHeader(cNorm)) continue;
+
+            // Tìm cột Tên trong 3 cột kế tiếp trên cùng dòng hoặc dòng liền dưới (trường hợp merge dọc)
+            const nextRow = r + 1 <= maxScanRow ? worksheet.getRow(r + 1) : null;
+            for (let nc = c + 1; nc <= c + 3; nc++) {
+                const sameRowName = normalizeVietnameseText(cellToText(row.getCell(nc)));
+                if (isNameHeader(sameRowName)) {
+                    return { headerRowNumber: r, sttCol: c, nameCol: nc };
+                }
+                if (nextRow) {
+                    const nextRowName = normalizeVietnameseText(cellToText(nextRow.getCell(nc)));
+                    if (isNameHeader(nextRowName)) {
+                        return { headerRowNumber: r, sttCol: c, nameCol: nc };
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
+function detectColumnMapping(
+    worksheet: ExcelJS.Worksheet,
+    headerRowNumber: number,
+    headerEndRow: number,
+    sttCol: number,
+    nameCol: number
+): {
+    autoMap: ColumnMappingIndices;
+    candidates: ExcelColumnCandidate[];
+} {
+    const maxCol = Math.min(Math.max(worksheet.columnCount || 17, 17), 35);
+    const autoMap: ColumnMappingIndices = {
+        stt: sttCol,
+        ten_tscd: nameCol,
+    };
+
+    const unprefixedQtyCols: number[] = [];
+    const unprefixedPriceCols: number[] = [];
+    const unprefixedRemainCols: number[] = [];
+    const candidates: ExcelColumnCandidate[] = [];
+
+    for (let c = 1; c <= maxCol; c++) {
+        const labelParts: string[] = [];
+        for (let hr = headerRowNumber; hr <= headerEndRow; hr++) {
+            const txt = cellToText(worksheet.getRow(hr).getCell(c)).replace(/\s+/g, ' ').trim();
+            if (txt && !labelParts.some((p) => normalizeVietnameseText(p) === normalizeVietnameseText(txt))) {
+                labelParts.push(txt);
+            }
+        }
+
+        const headerLabel = labelParts.join(' / ');
+        const norm = normalizeVietnameseText(headerLabel);
+
+        // Lấy tối đa 3 giá trị mẫu bên dưới header để hiển thị cho người dùng dễ kiểm tra
+        const sampleValues: string[] = [];
+        for (let sr = headerEndRow + 1; sr <= Math.min((worksheet.rowCount || 0), headerEndRow + 8); sr++) {
+            const val = cellToText(worksheet.getRow(sr).getCell(c));
+            if (val && val.length <= 40 && !(val.length === 1 && /^[A-Z]$/i.test(val))) {
+                if (!sampleValues.includes(val)) sampleValues.push(val);
+            }
+            if (sampleValues.length >= 2) break;
+        }
+
+        if (headerLabel || sampleValues.length > 0) {
+            candidates.push({
+                colIndex: c,
+                colLetter: colIndexToLetter(c),
+                headerLabel: headerLabel || `(Cột ${colIndexToLetter(c)})`,
+                sampleValues,
+            });
+        }
+
+        if (c === sttCol || c === nameCol || !norm) continue;
+
+        const hasKt = norm.includes('ke toan') || norm.includes('so sach');
+        const hasKk = norm.includes('kiem ke') || norm.includes('so kiem') || norm.includes('thuc te');
+        const hasCl = norm.includes('chenh leh') || norm.includes('chenh lech');
+
+        const isQty = norm.includes('so luong') || norm === 'sl' || norm.endsWith(' sl');
+        const isOrigPrice = norm.includes('nguyen gia');
+        const isRemainVal = norm.includes('gia tri con lai') || norm.includes('gtcl') || norm.endsWith('con lai');
+
+        if (hasKt) {
+            if (isQty && !autoMap.kt_so_luong) autoMap.kt_so_luong = c;
+            else if (isOrigPrice && !autoMap.kt_nguyen_gia) autoMap.kt_nguyen_gia = c;
+            else if (isRemainVal && !autoMap.kt_gia_tri_con_lai) autoMap.kt_gia_tri_con_lai = c;
+            continue;
+        }
+        if (hasKk) {
+            if (isQty && !autoMap.kk_so_luong) autoMap.kk_so_luong = c;
+            else if (isOrigPrice && !autoMap.kk_nguyen_gia) autoMap.kk_nguyen_gia = c;
+            else if (isRemainVal && !autoMap.kk_gia_tri_con_lai) autoMap.kk_gia_tri_con_lai = c;
+            continue;
+        }
+        if (hasCl) {
+            if (isQty && !autoMap.cl_so_luong) autoMap.cl_so_luong = c;
+            else if (isOrigPrice && !autoMap.cl_nguyen_gia) autoMap.cl_nguyen_gia = c;
+            else if (isRemainVal && !autoMap.cl_gia_tri_con_lai) autoMap.cl_gia_tri_con_lai = c;
+            continue;
+        }
+
+        if (isQty) {
+            unprefixedQtyCols.push(c);
+            continue;
+        }
+        if (isOrigPrice) {
+            unprefixedPriceCols.push(c);
+            continue;
+        }
+        if (isRemainVal) {
+            unprefixedRemainCols.push(c);
+            continue;
+        }
+
+        if (
+            (norm.includes('model') || norm === 'mode' || norm.endsWith(' mode') || norm.includes('ky hieu')) &&
+            !autoMap.model
+        ) {
+            autoMap.model = c;
+        } else if (
+            (norm === 'sn' || norm.endsWith(' sn') || norm.includes('serial') || norm.includes('seri')) &&
+            !autoMap.serial_number
+        ) {
+            autoMap.serial_number = c;
+        } else if (
+            (norm.includes('hang sx') || norm.includes('nam sx') || norm.includes('hang - nam') || norm.includes('nuoc sx')) &&
+            !autoMap.hang_nam_sx
+        ) {
+            autoMap.hang_nam_sx = c;
+        } else if (
+            (norm.includes('noi su dung') || norm.includes('vi tri') || norm.includes('phong su dung')) &&
+            !autoMap.noi_su_dung
+        ) {
+            autoMap.noi_su_dung = c;
+        } else if ((norm.includes('ghi chu') || norm === 'note') && !autoMap.ghi_chu) {
+            autoMap.ghi_chu = c;
+        } else if (
+            (norm.includes('qd') || norm.includes('quyet dinh') || norm.includes('giao quan ly')) &&
+            !autoMap.co_qd_giao_quan_ly
+        ) {
+            autoMap.co_qd_giao_quan_ly = c;
+        }
+    }
+
+    // Fallback các cột Số lượng / Nguyên giá / Giá trị còn lại không ghi tiền tố nhóm
+    const qtyTargets: InventoryMappableField[] = ['kt_so_luong', 'kk_so_luong', 'cl_so_luong'];
+    for (const c of unprefixedQtyCols) {
+        const slot = qtyTargets.find((k) => !autoMap[k]);
+        if (slot) autoMap[slot] = c;
+    }
+    const priceTargets: InventoryMappableField[] = ['kt_nguyen_gia', 'kk_nguyen_gia', 'cl_nguyen_gia'];
+    for (const c of unprefixedPriceCols) {
+        const slot = priceTargets.find((k) => !autoMap[k]);
+        if (slot) autoMap[slot] = c;
+    }
+    const remainTargets: InventoryMappableField[] = ['kt_gia_tri_con_lai', 'kk_gia_tri_con_lai', 'cl_gia_tri_con_lai'];
+    for (const c of unprefixedRemainCols) {
+        const slot = remainTargets.find((k) => !autoMap[k]);
+        if (slot) autoMap[slot] = c;
+    }
+
+    return { autoMap, candidates };
+}
+
+async function loadWorkbookFlexible(buffer: Buffer | ArrayBuffer): Promise<ExcelJS.Workbook> {
+    const rawBuf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer as any);
+    try {
+        await workbook.xlsx.load(rawBuf as unknown as Parameters<ExcelJS.Xlsx['load']>[0]);
+        if (workbook.worksheets.length > 0) return workbook;
+    } catch {
+        // Fallback sang SheetJS cho định dạng .xls cũ hoặc xlsx đặc biệt
+    }
 
-    const worksheet =
-        workbook.getWorksheet('Biên Bản') ||
-        workbook.worksheets.find((ws) => normalizeVietnameseText(ws.name).includes('bien ban')) ||
-        workbook.worksheets[0];
+    const xlsWb = XLSX.read(rawBuf, { type: 'buffer' });
+    const convertedBuf = XLSX.write(xlsWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const fallbackWorkbook = new ExcelJS.Workbook();
+    await fallbackWorkbook.xlsx.load(convertedBuf as unknown as Parameters<ExcelJS.Xlsx['load']>[0]);
+    return fallbackWorkbook;
+}
 
-    if (!worksheet) {
+export async function parseInventoryExcelBuffer(
+    buffer: Buffer | ArrayBuffer,
+    options?: ParseExcelOptions
+): Promise<ParsedInventoryExcelDTO> {
+    const workbook = await loadWorkbookFlexible(buffer);
+
+    if (workbook.worksheets.length === 0) {
         throw new Error('Không tìm thấy sheet dữ liệu trong file Excel.');
     }
 
+    const availableSheets = workbook.worksheets
+        .filter((ws) => ws.state !== 'veryHidden')
+        .map((ws) => ws.name);
+
+    const prioritizedSheets: ExcelJS.Worksheet[] = [];
+    const seenSheet = new Set<string>();
+    const pushSheet = (ws?: ExcelJS.Worksheet) => {
+        if (ws && !seenSheet.has(ws.name)) {
+            seenSheet.add(ws.name);
+            prioritizedSheets.push(ws);
+        }
+    };
+
+    if (options?.sheetName) {
+        pushSheet(workbook.getWorksheet(options.sheetName));
+    }
+    pushSheet(workbook.getWorksheet('Biên Bản'));
+    workbook.worksheets.forEach((ws) => {
+        const n = normalizeVietnameseText(ws.name);
+        if (n.includes('bien ban') || n.includes('sua lai') || n.includes('kiem ke') || n.includes('kk')) {
+            pushSheet(ws);
+        }
+    });
+    workbook.worksheets.filter((ws) => ws.state === 'visible').forEach(pushSheet);
+    workbook.worksheets.forEach(pushSheet);
+
+    let worksheet: ExcelJS.Worksheet | undefined;
+    let foundHeader: { headerRowNumber: number; sttCol: number; nameCol: number } | null = null;
+
+    for (const ws of prioritizedSheets) {
+        const found = findTableHeaderInWorksheet(ws);
+        if (found) {
+            worksheet = ws;
+            foundHeader = found;
+            break;
+        }
+    }
+
+    if (!worksheet || !foundHeader) {
+        throw new Error(
+            `Không tìm thấy bảng dữ liệu kiểm kê (thiếu dòng tiêu đề cột "STT" và "Tên TSCĐ/Tài sản/CCDC"). Đã kiểm tra các sheet: ${availableSheets.join(', ')}`
+        );
+    }
+
+    const { headerRowNumber, sttCol, nameCol } = foundHeader;
     const warnings: string[] = [];
     let unit_name = 'Bệnh viện đa khoa tỉnh Lạng Sơn';
     let department_label = '';
@@ -213,17 +497,15 @@ export async function parseInventoryExcelBuffer(
     let team_name = '';
     const members: TeamMemberDTO[] = [];
 
-    let headerRowNumber = -1;
     let committeeStartRow = -1;
-
     const maxRow = worksheet.rowCount || 200;
 
-    for (let r = 1; r <= Math.min(maxRow, 50); r++) {
+    // Đọc thông tin phần đầu biên bản phía trên dòng header
+    for (let r = 1; r < headerRowNumber; r++) {
         const row = worksheet.getRow(r);
-        const c1 = cellToText(row.getCell(1));
-        const c2 = cellToText(row.getCell(2));
+        const c1 = cellToText(row.getCell(sttCol));
+        const c2 = cellToText(row.getCell(nameCol));
         const c1Norm = normalizeVietnameseText(c1);
-        const c2Norm = normalizeVietnameseText(c2);
 
         if (c1Norm.startsWith('don vi')) {
             const extracted = c1.replace(/^Đơn\s*vị\s*:?\s*/i, '').trim();
@@ -235,7 +517,6 @@ export async function parseInventoryExcelBuffer(
             const deptFromB = c2.replace(/^(Bộ\s*phận|Khoa\/?Phòng)\s*:?\s*/i, '').trim();
 
             if (deptFromA && deptFromB && normalizeVietnameseText(deptFromA) !== normalizeVietnameseText(deptFromB)) {
-                // Trong file mẫu, ô B2 ghi đè lên ô A2
                 department_label = deptFromB;
                 warnings.push(
                     `Phát hiện 2 tên bộ phận ở dòng ${r} ("${deptFromA}" và "${deptFromB}"), hệ thống tạm chọn "${deptFromB}". Vui lòng kiểm tra lại đúng Khoa/Phòng trước khi lưu.`
@@ -260,22 +541,13 @@ export async function parseInventoryExcelBuffer(
                 .trim();
             committeeStartRow = r + 1;
         }
-
-        if (c1Norm === 'stt' && (c2Norm.includes('ten tscd') || c2Norm.includes('ten tai san') || c2Norm.includes('ten thiet bi'))) {
-            headerRowNumber = r;
-            break;
-        }
-    }
-
-    if (headerRowNumber === -1) {
-        throw new Error('Không tìm thấy bảng dữ liệu kiểm kê (thiếu dòng tiêu đề cột "STT" và "Tên TSCĐ").');
     }
 
     // Đọc danh sách thành viên đoàn kiểm kê
     if (committeeStartRow > 0) {
         for (let r = committeeStartRow; r < headerRowNumber; r++) {
             const row = worksheet.getRow(r);
-            const c1Norm = normalizeVietnameseText(cellToText(row.getCell(1)));
+            const c1Norm = normalizeVietnameseText(cellToText(row.getCell(sttCol)));
             if (c1Norm.includes('da kiem ke')) break;
             const parsedMember = parseMemberRow(row);
             if (parsedMember) {
@@ -284,57 +556,107 @@ export async function parseInventoryExcelBuffer(
         }
     }
 
-    // Tìm dòng bắt đầu dữ liệu (bỏ qua dòng sub-header và dòng ký hiệu A, B, C... 1, 2, 3...)
-    let dataStartRow = headerRowNumber + 1;
-    for (let r = headerRowNumber + 1; r <= Math.min(headerRowNumber + 4, maxRow); r++) {
+    // Xác định phạm vi tầng tiêu đề (1, 2 hoặc 3 dòng tiêu đề merge) và dòng bắt đầu dữ liệu
+    let headerEndRow = headerRowNumber;
+    for (let r = headerRowNumber + 1; r <= Math.min(headerRowNumber + 3, maxRow); r++) {
         const row = worksheet.getRow(r);
-        const c1 = cellToText(row.getCell(1));
-        const c2 = cellToText(row.getCell(2));
-        const c3 = cellToText(row.getCell(3));
-        const c7 = cellToText(row.getCell(7));
-        const c1Norm = normalizeVietnameseText(c1);
-        const c2Norm = normalizeVietnameseText(c2);
+        const sText = cellToText(row.getCell(sttCol));
+        const nText = cellToText(row.getCell(nameCol));
 
-        if (c1 === 'A' && c2 === 'B') {
-            dataStartRow = r + 1;
+        // Dừng ngay khi gặp dòng chỉ mục chữ cái (A | B | C...) hoặc dữ liệu đầu tiên
+        if (/^[A-Z]$/i.test(sText) && /^[A-Z]$/i.test(nText)) {
             break;
         }
+        if (/^\d+$/.test(sText)) {
+            break;
+        }
+
+        // Kiểm tra xem dòng này có chứa tiêu đề phụ không (Model/SN/Số lượng/Nguyên giá...)
+        const rowJoined = [];
+        for (let c = 1; c <= Math.min(worksheet.columnCount || 17, 25); c++) {
+            const t = normalizeVietnameseText(cellToText(row.getCell(c)));
+            if (t) rowJoined.push(t);
+        }
+        const joinedStr = rowJoined.join(' ');
         if (
-            c3 === 'Model' ||
-            c7 === 'Số lượng' ||
-            c1Norm === 'stt' ||
-            c2Norm.includes('ten tscd')
+            joinedStr.includes('model') ||
+            joinedStr.includes('mode') ||
+            joinedStr.includes('so luong') ||
+            joinedStr.includes('nguyen gia') ||
+            joinedStr.includes('con lai') ||
+            joinedStr.includes('hang sx') ||
+            joinedStr.includes('serial') ||
+            joinedStr === 'sn' ||
+            joinedStr.includes(' sn ') ||
+            joinedStr.includes('stt') ||
+            joinedStr.includes('ten tscd')
         ) {
-            dataStartRow = r + 1;
+            headerEndRow = r;
+        } else {
+            break;
         }
     }
 
+    let dataStartRow = headerEndRow + 1;
+    if (dataStartRow <= maxRow) {
+        const maybeGuideRow = worksheet.getRow(dataStartRow);
+        const g1 = cellToText(maybeGuideRow.getCell(sttCol));
+        const g2 = cellToText(maybeGuideRow.getCell(nameCol));
+        if (/^[A-Z]$/i.test(g1) && /^[A-Z]$/i.test(g2)) {
+            dataStartRow++;
+        }
+    }
+
+    const { autoMap, candidates } = detectColumnMapping(
+        worksheet,
+        headerRowNumber,
+        headerEndRow,
+        sttCol,
+        nameCol
+    );
+
+    const colMap: ColumnMappingIndices = {
+        ...autoMap,
+        ...(options?.columnOverrides || {}),
+    };
+
+    if (!colMap.kk_so_luong && colMap.kt_so_luong) {
+        warnings.push(
+            'Không phát hiện cột Số lượng Kiểm kê riêng hoặc chưa có cột Kiểm kê; hệ thống chỉ đọc được Số lượng theo sổ Kế toán.'
+        );
+    }
+
+    const readText = (row: ExcelJS.Row, col?: number) => (col ? cellToText(row.getCell(col)) : '');
+    const readNum = (row: ExcelJS.Row, col?: number) => (col ? cellToNumber(row.getCell(col)) : 0);
+
     const items: InventoryItemDTO[] = [];
     let currentGroupName = 'CHƯA PHÂN NHÓM';
+    let lastItemStt = '';
+    let lastItemName = '';
 
     for (let r = dataStartRow; r <= maxRow; r++) {
         const row = worksheet.getRow(r);
-        const stt = cellToText(row.getCell(1));
-        const ten_tscd = cellToText(row.getCell(2));
-        const model = cellToText(row.getCell(3));
-        const serial_number = cellToText(row.getCell(4));
-        const hang_nam_sx = cellToText(row.getCell(5));
-        const noi_su_dung = cellToText(row.getCell(6));
+        let stt = readText(row, colMap.stt);
+        let ten_tscd = readText(row, colMap.ten_tscd);
+        const model = readText(row, colMap.model);
+        const serial_number = readText(row, colMap.serial_number);
+        const hang_nam_sx = readText(row, colMap.hang_nam_sx);
+        const noi_su_dung = readText(row, colMap.noi_su_dung);
 
-        const kt_so_luong = cellToNumber(row.getCell(7));
-        const kt_nguyen_gia = cellToNumber(row.getCell(8));
-        const kt_gia_tri_con_lai = cellToNumber(row.getCell(9));
+        const kt_so_luong = readNum(row, colMap.kt_so_luong);
+        const kt_nguyen_gia = readNum(row, colMap.kt_nguyen_gia);
+        const kt_gia_tri_con_lai = readNum(row, colMap.kt_gia_tri_con_lai);
 
-        const kk_so_luong = cellToNumber(row.getCell(10));
-        const kk_nguyen_gia = cellToNumber(row.getCell(11));
-        const kk_gia_tri_con_lai = cellToNumber(row.getCell(12));
+        const kk_so_luong = readNum(row, colMap.kk_so_luong);
+        const kk_nguyen_gia = readNum(row, colMap.kk_nguyen_gia);
+        const kk_gia_tri_con_lai = readNum(row, colMap.kk_gia_tri_con_lai);
 
-        let cl_so_luong = cellToNumber(row.getCell(13));
-        let cl_nguyen_gia = cellToNumber(row.getCell(14));
-        let cl_gia_tri_con_lai = cellToNumber(row.getCell(15));
+        let cl_so_luong = readNum(row, colMap.cl_so_luong);
+        let cl_nguyen_gia = readNum(row, colMap.cl_nguyen_gia);
+        let cl_gia_tri_con_lai = readNum(row, colMap.cl_gia_tri_con_lai);
 
-        const ghi_chu = cellToText(row.getCell(16));
-        const co_qd_giao_quan_ly = cellToText(row.getCell(17));
+        const ghi_chu = readText(row, colMap.ghi_chu);
+        const co_qd_giao_quan_ly = readText(row, colMap.co_qd_giao_quan_ly);
 
         const tenNorm = normalizeVietnameseText(ten_tscd);
         const sttNorm = normalizeVietnameseText(stt);
@@ -345,18 +667,11 @@ export async function parseInventoryExcelBuffer(
             tenNorm === 'tong cong' ||
             sttNorm === 'cong' ||
             sttNorm === 'tong cong' ||
-            sttNorm.includes('doan kiem ke') ||
-            normalizeVietnameseText(cellToText(row.getCell(11))).includes('lang son')
+            sttNorm.includes('doan kiem ke')
         ) {
             break;
         }
 
-        // Bỏ qua dòng hoàn toàn trống
-        if (!stt && !ten_tscd && !model && !serial_number && kk_so_luong === 0 && kt_so_luong === 0) {
-            continue;
-        }
-
-        // Nhận diện dòng tiêu đề nhóm (VD: "CÔNG CỤ, DỤNG CỤ", "THIẾT BỊ VĂN PHÒNG")
         const hasAnyNumbers =
             kt_so_luong !== 0 ||
             kt_nguyen_gia !== 0 ||
@@ -365,20 +680,37 @@ export async function parseInventoryExcelBuffer(
             kk_nguyen_gia !== 0 ||
             kk_gia_tri_con_lai !== 0;
 
+        // Bỏ qua dòng hoàn toàn trống
+        if (!stt && !ten_tscd && !model && !serial_number && !noi_su_dung && !hasAnyNumbers && !ghi_chu) {
+            continue;
+        }
+
+        // Nhận diện dòng tiêu đề nhóm (VD: "Loại I: Thiết bị Y tế...", "Loại II: Công cụ dụng cụ")
         if (ten_tscd && !stt && !model && !serial_number && !noi_su_dung && !hasAnyNumbers && !ghi_chu) {
             currentGroupName = ten_tscd;
+            lastItemStt = '';
+            lastItemName = '';
             continue;
+        }
+
+        // Hỗ trợ dòng con của ô gộp dọc nếu Excel không lặp lại STT/Tên TSCĐ
+        if (!ten_tscd && (noi_su_dung || hasAnyNumbers || model || serial_number) && lastItemName) {
+            ten_tscd = lastItemName;
+            if (!stt) stt = lastItemStt;
         }
 
         if (!ten_tscd) continue;
 
-        if (cl_so_luong === 0 && kk_so_luong !== kt_so_luong) {
+        lastItemStt = stt || lastItemStt;
+        lastItemName = ten_tscd;
+
+        if (!colMap.cl_so_luong || (cl_so_luong === 0 && kk_so_luong !== kt_so_luong)) {
             cl_so_luong = kk_so_luong - kt_so_luong;
         }
-        if (cl_nguyen_gia === 0 && kk_nguyen_gia !== kt_nguyen_gia) {
+        if (!colMap.cl_nguyen_gia || (cl_nguyen_gia === 0 && kk_nguyen_gia !== kt_nguyen_gia)) {
             cl_nguyen_gia = kk_nguyen_gia - kt_nguyen_gia;
         }
-        if (cl_gia_tri_con_lai === 0 && kk_gia_tri_con_lai !== kt_gia_tri_con_lai) {
+        if (!colMap.cl_gia_tri_con_lai || (cl_gia_tri_con_lai === 0 && kk_gia_tri_con_lai !== kt_gia_tri_con_lai)) {
             cl_gia_tri_con_lai = kk_gia_tri_con_lai - kt_gia_tri_con_lai;
         }
 
@@ -417,6 +749,10 @@ export async function parseInventoryExcelBuffer(
         members,
         items,
         warnings,
+        sheet_name: worksheet.name,
+        available_sheets: availableSheets,
+        column_mapping: colMap,
+        detected_columns: candidates,
     };
 }
 
