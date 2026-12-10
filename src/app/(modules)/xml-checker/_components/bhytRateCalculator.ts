@@ -629,6 +629,423 @@ export function auditNhanThuocTheoHenForRecord(record: HosoRecord): NhanThuocThe
     };
 }
 
+export interface BaseSalaryScheduleItem {
+    id: string;
+    effectiveFrom: string; // YYYYMMDD
+    amount: number;
+    note?: string;
+}
+
+export const DEFAULT_BASE_SALARY_SCHEDULES: BaseSalaryScheduleItem[] = [
+    {
+        id: 'lcb_2026_07',
+        effectiveFrom: '20260701',
+        amount: 2520000,
+        note: 'Mức lương cơ sở 2.520.000đ (từ 01/07/2026)',
+    },
+    {
+        id: 'lcb_2024_07',
+        effectiveFrom: '20240701',
+        amount: 2340000,
+        note: 'Mức lương cơ sở 2.340.000đ (từ 01/07/2024)',
+    },
+];
+
+export function normalizeSalaryEffectiveDate(raw?: string | null): string {
+    if (!raw) return '';
+    const clean = String(raw).trim();
+    const ymd = clean.match(/^(\d{4})[-/]?(\d{2})[-/]?(\d{2})/);
+    if (ymd) return `${ymd[1]}${ymd[2]}${ymd[3]}`;
+    const dmy = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (dmy) return `${dmy[3]}${dmy[2].padStart(2, '0')}${dmy[1].padStart(2, '0')}`;
+    const digits = clean.replace(/\D/g, '');
+    return digits.length >= 8 ? digits.substring(0, 8) : '';
+}
+
+export function resolveBaseSalaryForDate(
+    ngayVao?: string | null,
+    schedules: BaseSalaryScheduleItem[] = DEFAULT_BASE_SALARY_SCHEDULES
+): { amount: number; threshold15: number; effectiveFrom: string; note?: string } {
+    const valid = (Array.isArray(schedules) ? schedules : [])
+        .map(s => ({
+            ...s,
+            effectiveFrom: normalizeSalaryEffectiveDate(s.effectiveFrom),
+            amount: Number(s.amount) || 0,
+        }))
+        .filter(s => s.effectiveFrom.length === 8 && s.amount > 0)
+        .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
+
+    if (valid.length === 0) {
+        return {
+            amount: 2520000,
+            threshold15: 378000,
+            effectiveFrom: '20260701',
+            note: 'Mặc định 2.520.000đ',
+        };
+    }
+
+    const ngayVao8 = normalizeSalaryEffectiveDate(ngayVao);
+    let chosen = valid[0];
+    if (ngayVao8) {
+        const matched = valid.find(s => s.effectiveFrom <= ngayVao8);
+        chosen = matched || valid[valid.length - 1];
+    }
+
+    return {
+        amount: chosen.amount,
+        threshold15: Math.round(chosen.amount * 0.15),
+        effectiveFrom: chosen.effectiveFrom,
+        note: chosen.note,
+    };
+}
+
+function loadBaseSalarySchedulesFromStorage(): BaseSalaryScheduleItem[] {
+    if (typeof window === 'undefined') return DEFAULT_BASE_SALARY_SCHEDULES;
+    try {
+        const raw = window.localStorage.getItem('xml_checker_doituong_kcb_pl5_options_v1');
+        if (!raw) return DEFAULT_BASE_SALARY_SCHEDULES;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.baseSalarySchedules) && parsed.baseSalarySchedules.length > 0) {
+            return parsed.baseSalarySchedules;
+        }
+    } catch {
+        // Ignore storage errors
+    }
+    return DEFAULT_BASE_SALARY_SCHEDULES;
+}
+
+export interface Pl5MucHuongLineViolation {
+    xmlType: 'XML2' | 'XML3';
+    index: number;
+    field: 'MUC_HUONG' | 'T_BHTT';
+    code: string;
+    name: string;
+    actualMucHuong: number | null;
+    expectedMucHuong: number;
+    tyleBh: number | null;
+    tyleDv: number | null;
+    message: string;
+}
+
+export interface Pl5MucHuongEvaluationResult {
+    violated: boolean;
+    totalTongChiBh: number;
+    hasTotalCostData: boolean;
+    baseSalaryAmount: number;
+    threshold15: number;
+    salaryEffectiveFrom: string;
+    isUnder15Percent: boolean;
+    mucHuongBh: number | null;
+    mucHuongTheRaw: number;
+    expectedMucHuongList: number[];
+    actualTyleBhList: string[];
+    actualTyleDvList: string[];
+    actualMucHuongList: string[];
+    violations: Pl5MucHuongLineViolation[];
+    summaryMessage: string;
+}
+
+const OUTPATIENT_CODES_FOR_MH = new Set(['01', '02', '05', '08']);
+const INPATIENT_CODES_FOR_MH = new Set(['03', '04', '09']);
+const OUT_OF_REG_CODES = new Set(['1.13', '1.14', '1.18', '3.1', '9']);
+
+/**
+ * Đánh giá mức hưởng (MUC_HUONG) theo công thức QĐ 3276/QĐ-BYT (ngày 17/10/2025):
+ * MUC_HUONG = (MUC_HUONG_BH / 100) * (MUC_HUONG_THE / 100) * 100 (%)
+ * Hỗ trợ ngưỡng < 15% mức lương cơ sở áp theo NGAY_VAO và miễn cùng chi trả (NGAY_MIEN_CCT).
+ */
+export function evaluatePl5MucHuongForRecord(
+    record: HosoRecord,
+    schedules: BaseSalaryScheduleItem[] = DEFAULT_BASE_SALARY_SCHEDULES,
+    overrideMaDoiTuong?: string,
+    overrideMaLoaiKcb?: string
+): Pl5MucHuongEvaluationResult {
+    const summary: any = record.summary || {};
+    const maDoiTuong = (overrideMaDoiTuong ?? String(summary.MA_DOITUONG_KCB || summary.MA_DOI_TUONG_KCB || summary.MA_DOITUONG || '')).trim();
+    const rawLoaiKcb = (overrideMaLoaiKcb ?? String(summary.MA_LOAI_KCB || '')).trim();
+    const maLoaiKcb = rawLoaiKcb.length === 1 && /^\d$/.test(rawLoaiKcb) ? `0${rawLoaiKcb}` : rawLoaiKcb;
+    const ngayVaoStr = String(summary.NGAY_VAO || '').trim();
+    const ngayVao8 = ngayVaoStr.replace(/\D/g, '').substring(0, 8);
+    const ngayMienCct = String(summary.NGAY_MIEN_CCT || '').trim();
+    const totalBhtt = Number(summary.T_BHTT) || 0;
+
+    const salaryInfo = resolveBaseSalaryForDate(ngayVaoStr, schedules);
+
+    const xml2Group = record.groups?.find(g => g.type === 'XML2');
+    const xml3Group = record.groups?.find(g => g.type === 'XML3');
+    const xml2Items = getXmlDataList(xml2Group);
+    const xml3Items = getXmlDataList(xml3Group);
+
+    // Xác định tổng chi phí KCB BHYT lần khám (T_TONGCHI_BH hoặc tổng THANH_TIEN_BH XML2+XML3)
+    let totalTongChiBh = 0;
+    let hasTotalCostData = false;
+    if (summary.T_TONGCHI_BH !== undefined && summary.T_TONGCHI_BH !== null && String(summary.T_TONGCHI_BH).trim() !== '') {
+        const parsed = Number(summary.T_TONGCHI_BH);
+        if (!isNaN(parsed)) {
+            totalTongChiBh = parsed;
+            hasTotalCostData = true;
+        }
+    }
+    if (!hasTotalCostData) {
+        let sumBh = 0;
+        let foundCost = false;
+        const accumulate = (items: any[]) => {
+            if (!Array.isArray(items)) return;
+            for (const it of items) {
+                const rawVal = it.THANH_TIEN_BH ?? it.THANH_TIEN;
+                if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+                    const n = Number(rawVal);
+                    if (!isNaN(n)) {
+                        sumBh += n;
+                        foundCost = true;
+                    }
+                }
+            }
+        };
+        accumulate(xml2Items);
+        accumulate(xml3Items);
+        if (foundCost) {
+            totalTongChiBh = sumBh;
+            hasTotalCostData = true;
+        } else if (summary.T_TONGCHI_BV !== undefined && summary.T_TONGCHI_BV !== null && String(summary.T_TONGCHI_BV).trim() !== '') {
+            const parsedBv = Number(summary.T_TONGCHI_BV);
+            if (!isNaN(parsedBv)) {
+                totalTongChiBh = parsedBv;
+                hasTotalCostData = true;
+            }
+        }
+    }
+
+    const isUnder15Percent = hasTotalCostData && totalTongChiBh >= 0 && totalTongChiBh < salaryInfo.threshold15;
+
+    // Thu thập danh sách giá trị TYLE_TT_BH, TYLE_TT_DV, MUC_HUONG thực tế trên XML2/XML3
+    const tyleBhSet = new Set<string>();
+    const tyleDvSet = new Set<string>();
+    const mucHuongSet = new Set<string>();
+    const collectStats = (items: any[], isXml3: boolean) => {
+        if (!Array.isArray(items)) return;
+        for (const it of items) {
+            if (it.TYLE_TT_BH !== undefined && it.TYLE_TT_BH !== null && String(it.TYLE_TT_BH).trim() !== '') {
+                tyleBhSet.add(`${String(it.TYLE_TT_BH).trim()}%`);
+            }
+            if (isXml3 && it.TYLE_TT_DV !== undefined && it.TYLE_TT_DV !== null && String(it.TYLE_TT_DV).trim() !== '') {
+                tyleDvSet.add(`${String(it.TYLE_TT_DV).trim()}%`);
+            }
+            if (it.MUC_HUONG !== undefined && it.MUC_HUONG !== null && String(it.MUC_HUONG).trim() !== '') {
+                mucHuongSet.add(`${String(it.MUC_HUONG).trim()}%`);
+            }
+        }
+    };
+    collectStats(xml2Items, false);
+    collectStats(xml3Items, true);
+
+    // Xác định MUC_HUONG_THE gốc từ ký tự thứ 3 thẻ BHYT
+    const cards = parseBhytCards(summary);
+    const firstCardRawRate = cards.length > 0 ? (getStandardRateFromCard(cards[0].cardCode) ?? 100) : 100;
+
+    // Xác định MUC_HUONG_BH theo Phụ lục 5 QĐ-BYT 2025 & mốc thời gian
+    let mucHuongBh: number | null = 100;
+    let policyLabel = `Đối tượng ${maDoiTuong || '--'}`;
+    if (maDoiTuong === '9') {
+        mucHuongBh = 0;
+        policyLabel = 'Đối tượng 9 (không KCB BHYT) mức hưởng 0%';
+    } else if (maDoiTuong === '1.13' || maDoiTuong === '1.14' || maDoiTuong === '1.18') {
+        if (ngayVao8 >= '20250101' && ngayVao8 <= '20260630') {
+            mucHuongBh = 0;
+            policyLabel = `Đối tượng ${maDoiTuong} giai đoạn 01/01/2025–30/06/2026 (MUC_HUONG_BH = 0%)`;
+        } else if (ngayVao8 >= '20260701') {
+            mucHuongBh = 50;
+            policyLabel = `Đối tượng ${maDoiTuong} từ 01/07/2026 (MUC_HUONG_BH = 50%)`;
+        } else {
+            mucHuongBh = null;
+        }
+    } else if (maDoiTuong === '3.1') {
+        if (INPATIENT_CODES_FOR_MH.has(maLoaiKcb)) {
+            mucHuongBh = 40;
+            policyLabel = 'Đối tượng 3.1 nội trú (MUC_HUONG_BH = 40%)';
+        } else if (OUTPATIENT_CODES_FOR_MH.has(maLoaiKcb)) {
+            mucHuongBh = 0;
+            policyLabel = 'Đối tượng 3.1 ngoại trú (MUC_HUONG_BH = 0%)';
+        } else {
+            mucHuongBh = null;
+        }
+    }
+
+    const isOutOfReg = OUT_OF_REG_CODES.has(maDoiTuong);
+    const expectedSet = new Set<number>();
+    const violations: Pl5MucHuongLineViolation[] = [];
+
+    if (mucHuongBh !== null) {
+        const computeExpectedForCard = (rawCardRate: number, ngayYl: string): number => {
+            if (mucHuongBh === 0) return 0;
+            let effectiveThe = rawCardRate;
+            if (maDoiTuong === '1.2') {
+                effectiveThe = 100;
+            } else if (!isOutOfReg) {
+                if (isUnder15Percent || (ngayMienCct && ngayYl && isAfterOrEqualMienCct(ngayYl, ngayMienCct))) {
+                    effectiveThe = 100;
+                }
+            } else {
+                // Theo QĐ 3276: trái tuyến khoản 4 Điều 22 có tổng chi phí < 15% lương cơ sở thì MUC_HUONG_THE mặc định = 100
+                if (isUnder15Percent && (maDoiTuong === '1.13' || maDoiTuong === '1.14' || maDoiTuong === '1.18')) {
+                    effectiveThe = 100;
+                }
+            }
+            return Number((((mucHuongBh ?? 100) * effectiveThe) / 100).toFixed(2));
+        };
+
+        expectedSet.add(computeExpectedForCard(firstCardRawRate, ngayVaoStr));
+
+        const scanItems = (items: any[], xmlType: 'XML2' | 'XML3') => {
+            if (!Array.isArray(items)) return;
+            items.forEach((item, index) => {
+                const rawTyleBh = item.TYLE_TT_BH !== undefined && item.TYLE_TT_BH !== null && String(item.TYLE_TT_BH).trim() !== ''
+                    ? Number(item.TYLE_TT_BH)
+                    : null;
+                const rawTyleDv = xmlType === 'XML3' && item.TYLE_TT_DV !== undefined && item.TYLE_TT_DV !== null && String(item.TYLE_TT_DV).trim() !== ''
+                    ? Number(item.TYLE_TT_DV)
+                    : null;
+                const rawMucHuong = item.MUC_HUONG !== undefined && item.MUC_HUONG !== null && String(item.MUC_HUONG).trim() !== ''
+                    ? Number(item.MUC_HUONG)
+                    : null;
+                const phamVi = String(item.PHAM_VI || '').trim();
+                const lineBhtt = Number(item.T_BHTT) || 0;
+                const rawThanhTienBh = item.THANH_TIEN_BH !== undefined && item.THANH_TIEN_BH !== null && String(item.THANH_TIEN_BH).trim() !== ''
+                    ? Number(item.THANH_TIEN_BH)
+                    : null;
+
+                // Bỏ qua dòng ngoài phạm vi BHYT / tự túc (TYLE_TT_BH = 0, PHAM_VI = 2, hoặc TYLE_TT_DV = 0)
+                if ((rawTyleBh !== null && !isNaN(rawTyleBh) && rawTyleBh === 0) || phamVi === '2') return;
+                if (rawTyleDv !== null && !isNaN(rawTyleDv) && rawTyleDv === 0) return;
+
+                const ngayYl = String(item.NGAY_YL || '').trim();
+                const ylDate = ngayYl.substring(0, 8);
+                let rawCardThe = firstCardRawRate;
+                if (cards.length > 0 && ylDate) {
+                    const matched = cards.find(c => (!c.tu || ylDate >= c.tu) && (!c.den || ylDate <= c.den));
+                    if (matched) {
+                        rawCardThe = getStandardRateFromCard(matched.cardCode) ?? firstCardRawRate;
+                    }
+                }
+
+                const expectedMh = computeExpectedForCard(rawCardThe, ngayYl);
+                expectedSet.add(expectedMh);
+
+                const code = String(item.MA_THUOC || item.MA_DICH_VU || item.MA_VAT_TU || '').trim();
+                const name = String(item.TEN_THUOC || item.TEN_DICH_VU || item.TEN_VAT_TU || 'Chi phí').trim();
+
+                if (expectedMh === 0) {
+                    const hasPositiveMh = rawMucHuong !== null && !isNaN(rawMucHuong) && rawMucHuong > 0.01;
+                    if (hasPositiveMh || lineBhtt > 0) {
+                        violations.push({
+                            xmlType,
+                            index,
+                            field: hasPositiveMh ? 'MUC_HUONG' : 'T_BHTT',
+                            code,
+                            name,
+                            actualMucHuong: rawMucHuong,
+                            expectedMucHuong: 0,
+                            tyleBh: rawTyleBh,
+                            tyleDv: rawTyleDv,
+                            message: `${xmlType}: [${code}] ${name} đang kê MUC_HUONG=${rawMucHuong ?? '--'}%, T_BHTT=${lineBhtt.toLocaleString('vi-VN')}đ (kỳ vọng MUC_HUONG=0%; TYLE_TT_BH=${rawTyleBh ?? '--'}%${xmlType === 'XML3' ? `, TYLE_TT_DV=${rawTyleDv ?? '--'}%` : ''}).`,
+                        });
+                    }
+                    return;
+                }
+
+                // Bỏ qua dòng có THANH_TIEN_BH = 0 rõ ràng
+                if (rawThanhTienBh !== null && !isNaN(rawThanhTienBh) && rawThanhTienBh === 0) return;
+
+                if (rawMucHuong !== null && !isNaN(rawMucHuong)) {
+                    if (Math.abs(rawMucHuong - expectedMh) > 0.01) {
+                        violations.push({
+                            xmlType,
+                            index,
+                            field: 'MUC_HUONG',
+                            code,
+                            name,
+                            actualMucHuong: rawMucHuong,
+                            expectedMucHuong: expectedMh,
+                            tyleBh: rawTyleBh,
+                            tyleDv: rawTyleDv,
+                            message: `${xmlType}: [${code}] ${name} có MUC_HUONG=${rawMucHuong}% (chuẩn QĐ3276 là ${expectedMh}% = BH ${mucHuongBh}% × Thẻ ${isUnder15Percent && isOutOfReg ? '100%(<15% LCB)' : `${rawCardThe}%`}; TYLE_TT_BH=${rawTyleBh ?? '--'}%${xmlType === 'XML3' ? `, TYLE_TT_DV=${rawTyleDv ?? '--'}%` : ''}).`,
+                        });
+                    }
+                } else if (isOutOfReg && rawThanhTienBh !== null && !isNaN(rawThanhTienBh) && rawThanhTienBh > 0) {
+                    // Fallback nếu XML cũ không có thẻ MUC_HUONG: suy ra từ T_BHTT / THANH_TIEN_BH
+                    const implied = Number(((lineBhtt / rawThanhTienBh) * 100).toFixed(2));
+                    if (Math.abs(implied - expectedMh) > 1.5) {
+                        violations.push({
+                            xmlType,
+                            index,
+                            field: 'MUC_HUONG',
+                            code,
+                            name,
+                            actualMucHuong: implied,
+                            expectedMucHuong: expectedMh,
+                            tyleBh: rawTyleBh,
+                            tyleDv: rawTyleDv,
+                            message: `${xmlType}: [${code}] ${name} (không có thẻ MUC_HUONG, tính theo T_BHTT/THANH_TIEN_BH ≈ ${implied}%, chuẩn ${expectedMh}%).`,
+                        });
+                    }
+                }
+            });
+        };
+
+        scanItems(xml2Items, 'XML2');
+        scanItems(xml3Items, 'XML3');
+
+        // Nếu expected = 0% mà XML1 có T_BHTT > 0 dù không quét được dòng XML2/XML3 nào
+        if (mucHuongBh === 0 && totalBhtt > 0 && violations.length === 0) {
+            return {
+                violated: true,
+                totalTongChiBh,
+                hasTotalCostData,
+                baseSalaryAmount: salaryInfo.amount,
+                threshold15: salaryInfo.threshold15,
+                salaryEffectiveFrom: salaryInfo.effectiveFrom,
+                isUnder15Percent,
+                mucHuongBh,
+                mucHuongTheRaw: firstCardRawRate,
+                expectedMucHuongList: Array.from(expectedSet),
+                actualTyleBhList: Array.from(tyleBhSet),
+                actualTyleDvList: Array.from(tyleDvSet),
+                actualMucHuongList: Array.from(mucHuongSet),
+                violations: [],
+                summaryMessage: `${policyLabel}, nhưng hồ sơ có T_BHTT = ${totalBhtt.toLocaleString('vi-VN')}đ.`,
+            };
+        }
+    }
+
+    const expectedMucHuongList = Array.from(expectedSet).sort((a, b) => a - b);
+    const actualTyleBhList = Array.from(tyleBhSet);
+    const actualTyleDvList = Array.from(tyleDvSet);
+    const actualMucHuongList = Array.from(mucHuongSet);
+
+    const preview = violations.slice(0, 3).map(v => v.message).join(' ; ');
+    const summaryMessage = violations.length > 0
+        ? `${policyLabel}${isUnder15Percent ? ` (Tổng chi BH ${totalTongChiBh.toLocaleString('vi-VN')}đ < 15% LCB ${salaryInfo.threshold15.toLocaleString('vi-VN')}đ)` : ''}: phát hiện ${violations.length} dòng sai MUC_HUONG — ${preview}`
+        : '';
+
+    return {
+        violated: violations.length > 0,
+        totalTongChiBh,
+        hasTotalCostData,
+        baseSalaryAmount: salaryInfo.amount,
+        threshold15: salaryInfo.threshold15,
+        salaryEffectiveFrom: salaryInfo.effectiveFrom,
+        isUnder15Percent,
+        mucHuongBh,
+        mucHuongTheRaw: firstCardRawRate,
+        expectedMucHuongList,
+        actualTyleBhList,
+        actualTyleDvList,
+        actualMucHuongList,
+        violations,
+        summaryMessage,
+    };
+}
+
 export interface DoiTuong113AuditResult {
     isError: boolean;
     summaryMessage: string;
@@ -637,6 +1054,7 @@ export interface DoiTuong113AuditResult {
     violations: Array<{
         xmlType: 'XML2' | 'XML3';
         index: number;
+        field?: string;
         code: string;
         name: string;
         actualRate: number;
@@ -645,114 +1063,58 @@ export interface DoiTuong113AuditResult {
 }
 
 /**
- * Kiểm toán tỷ lệ thanh toán BHYT của đối tượng 1.13
- * Căn cứ: Quy định phân nhóm đối tượng KCB BHYT:
- * Đối tượng MA_DOITUONG_KCB = 1.13 chỉ được quỹ BHYT thanh toán 50% (TYLE_TT_BH = 50).
- * Bắt lỗi xuất toán khi có dòng kê khai TYLE_TT_BH >= 80% (hoặc khác 50%).
+ * Kiểm toán mức hưởng BHYT (MUC_HUONG) của đối tượng 1.13 theo QĐ 3276/QĐ-BYT:
+ * MUC_HUONG = (MUC_HUONG_BH / 100) * (MUC_HUONG_THE / 100), trong đó từ 01/07/2026 MUC_HUONG_BH = 50%
+ * (VD: thẻ 100% -> 50%, thẻ 95% -> 47.5%, thẻ 80% -> 40%; nếu tổng chi < 15% lương cơ sở -> 50%).
  */
 export function auditDoiTuong113RateForRecord(record: HosoRecord): DoiTuong113AuditResult {
     const summary = record.summary || {};
-    const maDoiTuongKcb = String(summary.MA_DOITUONG_KCB || summary.MA_DOITUONG || '').trim();
-    const isRecordDoiTuong113 = maDoiTuongKcb === '1.13';
-
-    const violations: Array<{
-        xmlType: 'XML2' | 'XML3';
-        index: number;
-        code: string;
-        name: string;
-        actualRate: number;
-        message: string;
-    }> = [];
-
-    // 1. Quét XML2 (Thuốc)
-    const xml2Group = record.groups?.find(g => g.type === 'XML2');
-    const xml2Items = getXmlDataList(xml2Group);
-    if (Array.isArray(xml2Items)) {
-        xml2Items.forEach((item, idx) => {
-            const itemDoiTuong = String(item.MA_DOITUONG_KCB || item.MA_DOITUONG || '').trim();
-            const applies = isRecordDoiTuong113 || itemDoiTuong === '1.13';
-            if (!applies) return;
-
-            const rawTyleBh = item.TYLE_TT_BH !== undefined && item.TYLE_TT_BH !== null && String(item.TYLE_TT_BH).trim() !== ''
-                ? Number(item.TYLE_TT_BH)
-                : null;
-            const rawTyleDv = item.TYLE_TT_DV !== undefined && item.TYLE_TT_DV !== null && String(item.TYLE_TT_DV).trim() !== ''
-                ? Number(item.TYLE_TT_DV)
-                : 100;
-
-            if (rawTyleBh === null || isNaN(rawTyleBh) || rawTyleBh === 0) return;
-            if (!isNaN(rawTyleDv) && rawTyleDv < 100) return;
-
-            if (rawTyleBh >= 80 || rawTyleBh > 50) {
-                const code = String(item.MA_THUOC || '').trim();
-                const name = String(item.TEN_THUOC || 'Thuốc').trim();
-                violations.push({
-                    xmlType: 'XML2',
-                    index: idx,
-                    code,
-                    name,
-                    actualRate: rawTyleBh,
-                    message: `Đối tượng KCB 1.13 chỉ được thanh toán BHYT 50%: Thuốc [${code}] ${name} đang kê khai TYLE_TT_BH = ${rawTyleBh}% (sai quy định khi >= 80%).`
-                });
-            }
-        });
-    }
-
-    // 2. Quét XML3 (DVKT & Vật tư)
-    const xml3Group = record.groups?.find(g => g.type === 'XML3');
-    const xml3Items = getXmlDataList(xml3Group);
-    if (Array.isArray(xml3Items)) {
-        xml3Items.forEach((item, idx) => {
-            const itemDoiTuong = String(item.MA_DOITUONG_KCB || item.MA_DOITUONG || '').trim();
-            const applies = isRecordDoiTuong113 || itemDoiTuong === '1.13';
-            if (!applies) return;
-
-            const rawTyleBh = item.TYLE_TT_BH !== undefined && item.TYLE_TT_BH !== null && String(item.TYLE_TT_BH).trim() !== ''
-                ? Number(item.TYLE_TT_BH)
-                : null;
-            const rawTyleDv = item.TYLE_TT_DV !== undefined && item.TYLE_TT_DV !== null && String(item.TYLE_TT_DV).trim() !== ''
-                ? Number(item.TYLE_TT_DV)
-                : 100;
-
-            if (rawTyleBh === null || isNaN(rawTyleBh) || rawTyleBh === 0) return;
-            if (!isNaN(rawTyleDv) && rawTyleDv < 100) return;
-
-            if (rawTyleBh >= 80 || rawTyleBh > 50) {
-                const code = String(item.MA_DICH_VU || item.MA_VAT_TU || '').trim();
-                const name = String(item.TEN_DICH_VU || item.TEN_VAT_TU || 'Dịch vụ').trim();
-                violations.push({
-                    xmlType: 'XML3',
-                    index: idx,
-                    code,
-                    name,
-                    actualRate: rawTyleBh,
-                    message: `Đối tượng KCB 1.13 chỉ được thanh toán BHYT 50%: Dịch vụ [${code}] ${name} đang kê khai TYLE_TT_BH = ${rawTyleBh}% (sai quy định khi >= 80%).`
-                });
-            }
-        });
-    }
-
-    if (violations.length === 0) {
+    const maDoiTuongKcb = String(summary.MA_DOITUONG_KCB || summary.MA_DOI_TUONG_KCB || summary.MA_DOITUONG || '').trim();
+    if (maDoiTuongKcb !== '1.13') {
         return {
             isError: false,
             summaryMessage: '',
             detailedReason: '',
             violationCount: 0,
-            violations: []
+            violations: [],
         };
     }
 
-    const rates = Array.from(new Set(violations.map(v => v.actualRate))).sort((a, b) => a - b);
-    const rateStr = rates.map(r => `${r}%`).join(', ');
-    const summaryMessage = `Đối tượng KCB 1.13 chỉ được thanh toán BHYT 50%, nhưng có ${violations.length} dòng kê khai tỷ lệ >= 80%`;
-    const detailedReason = `Căn cứ quy định mức hưởng đối tượng KCB 1.13: Quỹ BHYT thanh toán tối đa 50%. Thực tế hồ sơ kê khai ${violations.length} dòng thuốc/DVKT với tỷ lệ ${rateStr} (≥ 80%) là sai mức hưởng.`;
+    const schedules = loadBaseSalarySchedulesFromStorage();
+    const evalRes = evaluatePl5MucHuongForRecord(record, schedules, '1.13');
+
+    if (!evalRes.violated) {
+        return {
+            isError: false,
+            summaryMessage: '',
+            detailedReason: '',
+            violationCount: 0,
+            violations: [],
+        };
+    }
+
+    const mappedViolations = evalRes.violations.map(v => ({
+        xmlType: v.xmlType,
+        index: v.index,
+        field: v.field,
+        code: v.code,
+        name: v.name,
+        actualRate: v.actualMucHuong ?? 0,
+        message: v.message,
+    }));
+
+    const expectedStr = evalRes.expectedMucHuongList.map(r => `${r}%`).join(', ') || '50%';
+    const actualRates = Array.from(new Set(mappedViolations.map(v => v.actualRate))).sort((a, b) => a - b);
+    const actualStr = actualRates.map(r => `${r}%`).join(', ');
+    const summaryMessage = `Đối tượng 1.13 sai MUC_HUONG (chuẩn QĐ 3276: ${expectedStr}, phát hiện ${mappedViolations.length} dòng đang kê ${actualStr || 'sai'})`;
+    const detailedReason = evalRes.summaryMessage || summaryMessage;
 
     return {
         isError: true,
         summaryMessage,
         detailedReason,
-        violationCount: violations.length,
-        violations
+        violationCount: mappedViolations.length,
+        violations: mappedViolations,
     };
 }
 

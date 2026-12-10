@@ -9,6 +9,7 @@ import {
     Checkbox,
     Col,
     Collapse,
+    DatePicker,
     Divider,
     Input,
     InputNumber,
@@ -28,10 +29,12 @@ import {
     AuditOutlined,
     BookOutlined,
     CheckCircleOutlined,
+    DeleteOutlined,
     ExclamationCircleOutlined,
     EyeOutlined,
     FileExcelOutlined,
     IdcardOutlined,
+    PlusOutlined,
     ReloadOutlined,
     SearchOutlined,
     SettingOutlined,
@@ -43,6 +46,8 @@ import dayjs from 'dayjs';
 import { ExtendedHosoRecord } from '@/lib/xml';
 import {
     auditDoiTuongKcbBatch,
+    BaseSalaryScheduleItem,
+    DEFAULT_BASE_SALARY_SCHEDULES,
     DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
     DOITUONG_KCB_ERROR_META,
     DoiTuongKcbAuditOptions,
@@ -52,7 +57,9 @@ import {
     DoiTuongKcbRecordAudit,
     HOSPITAL_PROFILE_OPTIONS,
     HospitalLevelProfile,
+    normalizeSalaryEffectiveDate,
     PL5_DOITUONG_CATALOG,
+    resolveBaseSalaryForDate,
 } from './doiTuongKcbCalculator';
 
 const { Text } = Typography;
@@ -223,7 +230,55 @@ export default function DoiTuongKcbAuditModal({
     };
 
     const handleResetOptions = () => {
-        onOptionsChange({ ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS });
+        onOptionsChange({
+            ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
+            baseSalarySchedules: DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s })),
+        });
+    };
+
+    const salarySchedules: BaseSalaryScheduleItem[] = useMemo(() => {
+        const list = Array.isArray(options.baseSalarySchedules) && options.baseSalarySchedules.length > 0
+            ? options.baseSalarySchedules
+            : DEFAULT_BASE_SALARY_SCHEDULES;
+        return list;
+    }, [options.baseSalarySchedules]);
+
+    const latestSalaryInfo = useMemo(
+        () => resolveBaseSalaryForDate(undefined, salarySchedules),
+        [salarySchedules]
+    );
+
+    const handleUpdateSchedule = (id: string, patch: Partial<BaseSalaryScheduleItem>) => {
+        const next = salarySchedules.map(item => (item.id === id ? { ...item, ...patch } : item));
+        updateOption('baseSalarySchedules', next);
+    };
+
+    const handleAddSchedule = () => {
+        const next: BaseSalaryScheduleItem[] = [
+            {
+                id: `lcb_${Date.now()}`,
+                effectiveFrom: dayjs().format('YYYYMMDD'),
+                amount: 2520000,
+                note: 'Mốc lương cơ bản mới',
+            },
+            ...salarySchedules,
+        ];
+        updateOption('baseSalarySchedules', next);
+    };
+
+    const handleDeleteSchedule = (id: string) => {
+        if (salarySchedules.length <= 1) return;
+        updateOption(
+            'baseSalarySchedules',
+            salarySchedules.filter(item => item.id !== id)
+        );
+    };
+
+    const handleResetSchedules = () => {
+        updateOption(
+            'baseSalarySchedules',
+            DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s }))
+        );
     };
 
     const handleExportExcel = async () => {
@@ -266,6 +321,11 @@ export default function DoiTuongKcbAuditModal({
                 { header: 'GIAY_CHUYEN_TUYEN', key: 'giayChuyenTuyen', width: 20 },
                 { header: 'Bệnh chính (XML1)', key: 'maBenhChinh', width: 15 },
                 { header: 'Bệnh Phụ lục II TT01', key: 'pl2Info', width: 28 },
+                { header: 'TYLE_TT_BH (XML2/3)', key: 'tyleTtBh', width: 18 },
+                { header: 'TYLE_TT_DV (XML3)', key: 'tyleTtDv', width: 16 },
+                { header: 'MUC_HUONG (Thực tế)', key: 'actualMucHuong', width: 18 },
+                { header: 'MUC_HUONG (Chuẩn QĐ3276)', key: 'expectedMucHuong', width: 22 },
+                { header: 'Tổng chi BH / 15% LCB', key: 'costVs15', width: 24 },
                 { header: 'Mã ĐT đang kê', key: 'maDoiTuongKcb', width: 14 },
                 { header: 'Đề xuất chuẩn PL5', key: 'suggestedCode', width: 16 },
                 { header: 'Chi tiết lỗi & Căn cứ', key: 'summaryReason', width: 55 },
@@ -285,6 +345,11 @@ export default function DoiTuongKcbAuditModal({
                     giayChuyenTuyen: item.giayChuyenTuyen || '(Trống)',
                     maBenhChinh: item.maBenhChinh || '',
                     pl2Info: item.matchedPl2Diseases.map(d => `${d.code} (${d.name})`).join('; '),
+                    tyleTtBh: item.tyleTtBhValues.join('; ') || '--',
+                    tyleTtDv: item.tyleTtDvValues.join('; ') || '--',
+                    actualMucHuong: item.actualMucHuongValues.join('; ') || '--',
+                    expectedMucHuong: item.expectedMucHuongValues.map(v => `${v}%`).join('; ') || '--',
+                    costVs15: `${item.totalTongChiBh.toLocaleString('vi-VN')}đ / 15%: ${item.appliedThreshold15.toLocaleString('vi-VN')}đ${item.isUnder15Percent ? ' (<15% LCB)' : ''}`,
                     maDoiTuongKcb: item.maDoiTuongKcb || '(Trống)',
                     suggestedCode: item.suggestedCode || '',
                     summaryReason: item.summaryReason || 'Hợp lệ',
@@ -459,6 +524,41 @@ export default function DoiTuongKcbAuditModal({
                     )}
                 </div>
             ),
+        },
+        {
+            title: 'Tỷ lệ & MUC_HUONG (XML2/3)',
+            key: 'rateMucHuong',
+            width: 225,
+            render: (_: unknown, r: DoiTuongKcbRecordAudit) => {
+                const hasRateErr = r.errorTypes.includes('WRONG_BENEFIT_RATE');
+                const mhStr = r.actualMucHuongValues.join(', ') || '--';
+                const expStr = r.expectedMucHuongValues.map(v => `${v}%`).join(', ') || '--';
+                const bhStr = r.tyleTtBhValues.join(', ') || '--';
+                const dvStr = r.tyleTtDvValues.join(', ') || '--';
+                return (
+                    <div className="text-[11px] space-y-0.5 leading-tight">
+                        <div>
+                            <span className="text-slate-400">MUC_HUONG: </span>
+                            <Tag color={hasRateErr ? 'red' : 'green'} className="font-mono font-bold m-0 mr-1">
+                                {mhStr}
+                            </Tag>
+                            <span className="text-slate-500">(Chuẩn: <b className="text-slate-700">{expStr}</b>)</span>
+                        </div>
+                        <div className="text-slate-500 font-mono">
+                            TYLE_TT_BH: <span className="text-slate-700">{bhStr}</span>
+                            {' | '}DV: <span className="text-slate-700">{dvStr}</span>
+                        </div>
+                        <div className="text-slate-500">
+                            Chi BH: <span className="font-mono text-slate-700">{r.totalTongChiBh.toLocaleString('vi-VN')}đ</span>
+                            {r.isUnder15Percent && (
+                                <Tag color="blue" className="m-0 ml-1 text-[10px] px-1 py-0 leading-tight">
+                                    &lt;15% LCB ({r.appliedThreshold15.toLocaleString('vi-VN')}đ)
+                                </Tag>
+                            )}
+                        </div>
+                    </div>
+                );
+            },
         },
         {
             title: 'Mã ĐT đang kê',
@@ -722,6 +822,9 @@ export default function DoiTuongKcbAuditModal({
                                 <Tag color="cyan" className="m-0 font-normal">
                                     PL II: {options.includeMaBenhKtForPl2 || options.includeMaBenhYhctForPl2 ? 'Bệnh chính + kèm/YHCT' : 'Chỉ MA_BENH_CHINH'}
                                 </Tag>
+                                <Tag color="green" className="m-0 font-normal">
+                                    LCB mới nhất: {latestSalaryInfo.amount.toLocaleString('vi-VN')}đ (15%: {latestSalaryInfo.threshold15.toLocaleString('vi-VN')}đ)
+                                </Tag>
                             </div>
                         ),
                         children: (
@@ -817,7 +920,7 @@ export default function DoiTuongKcbAuditModal({
                                                     checked={options.checkBenefitRate}
                                                     onChange={e => updateOption('checkBenefitRate', e.target.checked)}
                                                 >
-                                                    Kiểm tra mức hưởng 0%/50%/40%
+                                                    Kiểm tra MUC_HUONG (QĐ 3276)
                                                 </Checkbox>
                                                 <Checkbox
                                                     checked={options.checkDrugDelivery07}
@@ -846,6 +949,77 @@ export default function DoiTuongKcbAuditModal({
                                         </div>
                                     </Col>
                                 </Row>
+
+                                <div className="bg-white p-3 rounded border border-slate-200 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <span className="font-bold text-slate-700">
+                                                3. Khai báo Mức lương cơ bản theo ngày hiệu lực (tự động áp dụng theo NGAY_VAO khám bệnh)
+                                            </span>
+                                            <div className="text-[11px] text-slate-500">
+                                                Hệ thống so sánh NGAY_VAO của hồ sơ với các mốc ngày bên dưới để chọn mức lương cơ bản &amp; ngưỡng 15% tương ứng.
+                                            </div>
+                                        </div>
+                                        <Space size="small">
+                                            <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={handleAddSchedule}>
+                                                Thêm mốc lương CB
+                                            </Button>
+                                            <Button size="small" icon={<ReloadOutlined />} onClick={handleResetSchedules}>
+                                                Mặc định (2.520.000đ)
+                                            </Button>
+                                        </Space>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {salarySchedules.map(item => {
+                                            const normDate = normalizeSalaryEffectiveDate(item.effectiveFrom);
+                                            const threshold15 = Math.round((Number(item.amount) || 0) * 0.15);
+                                            return (
+                                                <div key={item.id} className="flex flex-wrap items-center gap-2 bg-slate-50 p-2 rounded border border-slate-200">
+                                                    <span className="text-slate-500">Áp dụng từ ngày:</span>
+                                                    <DatePicker
+                                                        size="small"
+                                                        format="DD/MM/YYYY"
+                                                        allowClear={false}
+                                                        value={normDate ? dayjs(normDate, 'YYYYMMDD') : undefined}
+                                                        onChange={d => {
+                                                            if (d) handleUpdateSchedule(item.id, { effectiveFrom: d.format('YYYYMMDD') });
+                                                        }}
+                                                        style={{ width: 130 }}
+                                                    />
+                                                    <span className="text-slate-500">Mức lương CB:</span>
+                                                    <InputNumber
+                                                        size="small"
+                                                        min={100000}
+                                                        step={10000}
+                                                        value={item.amount}
+                                                        onChange={v => handleUpdateSchedule(item.id, { amount: Number(v) || 0 })}
+                                                        formatter={val => `${val ?? ''}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
+                                                        parser={val => Number((val || '').replace(/,/g, ''))}
+                                                        style={{ width: 145 }}
+                                                        addonAfter="đ"
+                                                    />
+                                                    <Tag color="blue" className="m-0 font-mono">
+                                                        15% = {threshold15.toLocaleString('vi-VN')} đ
+                                                    </Tag>
+                                                    <Input
+                                                        size="small"
+                                                        placeholder="Ghi chú..."
+                                                        value={item.note || ''}
+                                                        onChange={e => handleUpdateSchedule(item.id, { note: e.target.value })}
+                                                        style={{ flex: 1, minWidth: 160 }}
+                                                    />
+                                                    <Button
+                                                        size="small"
+                                                        danger
+                                                        icon={<DeleteOutlined />}
+                                                        disabled={salarySchedules.length <= 1}
+                                                        onClick={() => handleDeleteSchedule(item.id)}
+                                                    />
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
                             </div>
                         ),
                     },
@@ -928,7 +1102,7 @@ export default function DoiTuongKcbAuditModal({
                                     rowKey={r => r.maLk}
                                     size="small"
                                     bordered
-                                    scroll={{ x: 1320, y: 420 }}
+                                    scroll={{ x: 1545, y: 420 }}
                                     pagination={{
                                         pageSize: 15,
                                         showSizeChanger: true,

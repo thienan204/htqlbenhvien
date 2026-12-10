@@ -300,7 +300,7 @@ export class ValidationEngine {
                                     ruleName: rule.name,
                                     type: rule.type,
                                     xmlType: v.xmlType,
-                                    field: 'TYLE_TT_BH',
+                                    field: v.field || 'MUC_HUONG',
                                     message: v.message,
                                     isError: rule.type === 'Xuất toán',
                                     index: v.index

@@ -1,9 +1,19 @@
-import { HosoRecord, getXmlDataList } from '@/lib/xml';
+import { HosoRecord } from '@/lib/xml';
 import {
     MA_LOAI_KCB_MAP,
     formatXmlDateDisplay,
 } from './bedDaysCalculator';
-import { auditNhanThuocTheoHenForRecord } from './bhytRateCalculator';
+import {
+    auditNhanThuocTheoHenForRecord,
+    BaseSalaryScheduleItem,
+    DEFAULT_BASE_SALARY_SCHEDULES,
+    evaluatePl5MucHuongForRecord,
+    normalizeSalaryEffectiveDate,
+    resolveBaseSalaryForDate,
+} from './bhytRateCalculator';
+
+export type { BaseSalaryScheduleItem };
+export { DEFAULT_BASE_SALARY_SCHEDULES, normalizeSalaryEffectiveDate, resolveBaseSalaryForDate };
 
 export type HospitalLevelProfile =
     | 'CO_BAN_50_70'
@@ -470,10 +480,10 @@ export const DOITUONG_KCB_ERROR_META: Record<DoiTuongKcbErrorType, DoiTuongKcbEr
     },
     WRONG_BENEFIT_RATE: {
         type: 'WRONG_BENEFIT_RATE',
-        shortLabel: 'Sai tỷ lệ hưởng BHYT',
-        label: 'Tỷ lệ thanh toán / số tiền BHTT trên XML không khớp mức hưởng quy định của mã đối tượng',
+        shortLabel: 'Sai MUC_HUONG BHYT',
+        label: 'Trường MUC_HUONG trên XML2/XML3 không khớp công thức QĐ 3276/QĐ-BYT (MUC_HUONG_BH × MUC_HUONG_THE)',
         tagColor: 'volcano',
-        ruleRef: 'Cột MUC_HUONG PL5 (Mốc 01/07/2026)',
+        ruleRef: 'Trường 22 MUC_HUONG QĐ 3276/QĐ-BYT & PL5',
     },
 };
 
@@ -494,6 +504,7 @@ export interface DoiTuongKcbAuditOptions {
     newbornMaxDays: number;
     checkDrugDelivery07: boolean;
     checkBenefitRate: boolean;
+    baseSalarySchedules: BaseSalaryScheduleItem[];
 }
 
 export const DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS: DoiTuongKcbAuditOptions = {
@@ -513,28 +524,47 @@ export const DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS: DoiTuongKcbAuditOptions = {
     newbornMaxDays: 28,
     checkDrugDelivery07: true,
     checkBenefitRate: true,
+    baseSalarySchedules: DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s })),
 };
 
 export const DOITUONG_AUDIT_OPTIONS_STORAGE_KEY = 'xml_checker_doituong_kcb_pl5_options_v1';
 
 export function loadDoiTuongAuditOptionsFromStorage(): DoiTuongKcbAuditOptions {
     if (typeof window === 'undefined') {
-        return { ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS };
+        return {
+            ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
+            baseSalarySchedules: DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s })),
+        };
     }
     try {
         const raw = window.localStorage.getItem(DOITUONG_AUDIT_OPTIONS_STORAGE_KEY);
-        if (!raw) return { ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS };
+        if (!raw) {
+            return {
+                ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
+                baseSalarySchedules: DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s })),
+            };
+        }
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') {
-            return { ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS };
+            return {
+                ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
+                baseSalarySchedules: DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s })),
+            };
         }
+        const schedules = Array.isArray(parsed.baseSalarySchedules) && parsed.baseSalarySchedules.length > 0
+            ? parsed.baseSalarySchedules
+            : DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s }));
         return {
             ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
             ...parsed,
             newbornMaxDays: Number(parsed.newbornMaxDays) > 0 ? Number(parsed.newbornMaxDays) : 28,
+            baseSalarySchedules: schedules,
         };
     } catch {
-        return { ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS };
+        return {
+            ...DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS,
+            baseSalarySchedules: DEFAULT_BASE_SALARY_SCHEDULES.map(s => ({ ...s })),
+        };
     }
 }
 
@@ -588,6 +618,14 @@ export interface DoiTuongKcbRecordAudit {
     matchedPl2Diseases: MatchedCatalogDisease[];
     matchedPl1Diseases: MatchedCatalogDisease[];
     totalBhtt: number;
+    totalTongChiBh: number;
+    appliedBaseSalary: number;
+    appliedThreshold15: number;
+    isUnder15Percent: boolean;
+    tyleTtBhValues: string[];
+    tyleTtDvValues: string[];
+    actualMucHuongValues: string[];
+    expectedMucHuongValues: number[];
     isError: boolean;
     errorTypes: DoiTuongKcbErrorType[];
     primaryErrorType: DoiTuongKcbErrorType | null;
@@ -762,104 +800,6 @@ function isEmptyPaperValue(raw: string): boolean {
     return clean === '-' || lower === 'null' || lower === 'undefined' || lower === 'none';
 }
 
-function checkRateComplianceForCode(
-    record: HosoRecord,
-    summary: Record<string, unknown>,
-    maDoiTuong: string,
-    maLoaiKcb: string,
-    ngayVao8: string
-): { violated: boolean; message: string } {
-    const isReducedOutpatient = maDoiTuong === '1.13' || maDoiTuong === '1.14' || maDoiTuong === '1.18';
-    const isCode31 = maDoiTuong === '3.1';
-    const isCode9 = maDoiTuong === '9';
-    if (!isReducedOutpatient && !isCode31 && !isCode9) {
-        return { violated: false, message: '' };
-    }
-
-    const totalBhtt = Number(summary?.T_BHTT) || 0;
-    const xml2Group = record.groups?.find(g => g.type === 'XML2');
-    const xml3Group = record.groups?.find(g => g.type === 'XML3');
-    const xml2Items = getXmlDataList(xml2Group);
-    const xml3Items = getXmlDataList(xml3Group);
-
-    let expectedRate: number | null = null;
-    let policyLabel = '';
-
-    if (isCode9) {
-        expectedRate = 0;
-        policyLabel = 'Đối tượng 9 (không KCB BHYT) mức hưởng 0%';
-    } else if (isReducedOutpatient) {
-        if (ngayVao8 >= '20250101' && ngayVao8 <= '20260630') {
-            expectedRate = 0;
-            policyLabel = `Đối tượng ${maDoiTuong} giai đoạn 01/01/2025–30/06/2026 mức hưởng 0%`;
-        } else if (ngayVao8 >= '20260701') {
-            expectedRate = 50;
-            policyLabel = `Đối tượng ${maDoiTuong} từ 01/07/2026 mức hưởng 50%`;
-        }
-    } else if (isCode31) {
-        if (INPATIENT_KCB_SET.has(maLoaiKcb)) {
-            expectedRate = 40;
-            policyLabel = 'Đối tượng 3.1 nội trú mức hưởng 40%';
-        } else if (OUTPATIENT_KCB_SET.has(maLoaiKcb)) {
-            expectedRate = 0;
-            policyLabel = 'Đối tượng 3.1 ngoại trú mức hưởng 0%';
-        }
-    }
-
-    if (expectedRate === null) return { violated: false, message: '' };
-
-    if (expectedRate === 0) {
-        const nonZeroLines: string[] = [];
-        const scanItems = (items: any[], src: string) => {
-            if (!Array.isArray(items)) return;
-            for (const item of items) {
-                const rate = Number(item.TYLE_TT_BH);
-                const lineBhtt = Number(item.T_BHTT) || 0;
-                if ((!isNaN(rate) && rate > 0) || lineBhtt > 0) {
-                    const name = String(item.TEN_THUOC || item.TEN_DICH_VU || item.TEN_VAT_TU || item.MA_DICH_VU || item.MA_THUOC || '').trim();
-                    nonZeroLines.push(`${src}: ${name || 'dòng'} (${isNaN(rate) ? `T_BHTT=${lineBhtt}` : `${rate}%`})`);
-                    if (nonZeroLines.length >= 3) break;
-                }
-            }
-        };
-        scanItems(xml2Items, 'XML2');
-        if (nonZeroLines.length < 3) scanItems(xml3Items, 'XML3');
-
-        if (totalBhtt > 0 || nonZeroLines.length > 0) {
-            return {
-                violated: true,
-                message: `${policyLabel}, nhưng hồ sơ có T_BHTT = ${totalBhtt.toLocaleString('vi-VN')}đ${nonZeroLines.length > 0 ? ` (${nonZeroLines.join('; ')})` : ''}.`,
-            };
-        }
-        return { violated: false, message: '' };
-    }
-
-    // Mức 50% (từ 01/07/2026) hoặc 40% (3.1 nội trú): phát hiện dòng TYLE_TT_BH > 0 nhưng khác mức chuẩn
-    const badLines: string[] = [];
-    const scanRate = (items: any[], src: string) => {
-        if (!Array.isArray(items)) return;
-        for (const item of items) {
-            if (item.TYLE_TT_BH === undefined || item.TYLE_TT_BH === null || String(item.TYLE_TT_BH).trim() === '') continue;
-            const rate = Number(item.TYLE_TT_BH);
-            if (!isNaN(rate) && rate > 0 && rate !== expectedRate) {
-                const name = String(item.TEN_THUOC || item.TEN_DICH_VU || item.TEN_VAT_TU || '').trim();
-                badLines.push(`${src}: ${name || 'dòng'} đang kê ${rate}%`);
-                if (badLines.length >= 3) break;
-            }
-        }
-    };
-    scanRate(xml2Items, 'XML2');
-    if (badLines.length < 3) scanRate(xml3Items, 'XML3');
-
-    if (badLines.length > 0) {
-        return {
-            violated: true,
-            message: `${policyLabel}, nhưng phát hiện dòng kê sai TYLE_TT_BH: ${badLines.join('; ')}.`,
-        };
-    }
-    return { violated: false, message: '' };
-}
-
 export function auditDoiTuongKcbForRecord(
     record: HosoRecord,
     pl2Source?: IcdCatalogSource,
@@ -930,6 +870,13 @@ export function auditDoiTuongKcbForRecord(
             ruleRef: errMeta.ruleRef,
         });
     };
+
+    const mucHuongEval = evaluatePl5MucHuongForRecord(
+        record,
+        options.baseSalarySchedules,
+        maDoiTuongKcb,
+        maLoaiKcb
+    );
 
     const isOutpatient = OUTPATIENT_KCB_SET.has(maLoaiKcb);
     const isInpatient = INPATIENT_KCB_SET.has(maLoaiKcb);
@@ -1127,13 +1074,9 @@ export function auditDoiTuongKcbForRecord(
             }
         }
 
-        // 10. Kiểm tra mức hưởng BHYT (TYLE_TT_BH / T_BHTT)
-        if (options.checkBenefitRate) {
-            const ngayVao8 = ngayVaoStr.replace(/\D/g, '').substring(0, 8);
-            const rateCheck = checkRateComplianceForCode(record, summary, maDoiTuongKcb, maLoaiKcb, ngayVao8);
-            if (rateCheck.violated) {
-                pushViolation('WRONG_BENEFIT_RATE', maDoiTuongKcb, rateCheck.message);
-            }
+        // 10. Kiểm tra mức hưởng BHYT dựa vào MUC_HUONG (theo công thức QĐ 3276/QĐ-BYT & mốc lương cơ bản theo NGAY_VAO)
+        if (options.checkBenefitRate && mucHuongEval.violated) {
+            pushViolation('WRONG_BENEFIT_RATE', maDoiTuongKcb, mucHuongEval.summaryMessage);
         }
     }
 
@@ -1167,6 +1110,14 @@ export function auditDoiTuongKcbForRecord(
         matchedPl2Diseases,
         matchedPl1Diseases,
         totalBhtt,
+        totalTongChiBh: mucHuongEval.totalTongChiBh,
+        appliedBaseSalary: mucHuongEval.baseSalaryAmount,
+        appliedThreshold15: mucHuongEval.threshold15,
+        isUnder15Percent: mucHuongEval.isUnder15Percent,
+        tyleTtBhValues: mucHuongEval.actualTyleBhList,
+        tyleTtDvValues: mucHuongEval.actualTyleDvList,
+        actualMucHuongValues: mucHuongEval.actualMucHuongList,
+        expectedMucHuongValues: mucHuongEval.expectedMucHuongList,
         isError: violations.length > 0,
         errorTypes,
         primaryErrorType,
