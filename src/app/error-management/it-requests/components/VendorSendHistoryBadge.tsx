@@ -4,11 +4,10 @@ import React from 'react';
 import { Popover, Tag } from 'antd';
 import { HistoryOutlined, ShareAltOutlined, ShopOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { Ticket } from '../types';
 import { getVendorSendHistory } from '../utils/shareUtils';
 
 interface VendorSendHistoryBadgeProps {
-    ticket: Ticket;
+    ticket: { id: string; dynamicFields?: Record<string, any> | null };
     className?: string;
 }
 

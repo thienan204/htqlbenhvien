@@ -1,0 +1,600 @@
+'use client';
+
+import React, { useMemo, useState, useEffect } from 'react';
+import { Card, Row, Col, Statistic, Table, Tabs, Tag, Button, Space, Tooltip, Empty, message } from 'antd';
+import {
+    LeftOutlined,
+    RightOutlined,
+    CheckCircleOutlined,
+    ClockCircleOutlined,
+    ShopOutlined,
+    AimOutlined,
+    CopyOutlined,
+    DownloadOutlined,
+    ReloadOutlined,
+    CalendarOutlined,
+    UserOutlined,
+} from '@ant-design/icons';
+import dayjs from 'dayjs';
+import { renderTextWithLinks } from '@/components/common/LinkifiedText';
+import { VendorExternalStatusTag } from './VendorExternalStatusTag';
+import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
+import {
+    BriefingTicketItem,
+    DepartmentItem,
+    StaffBriefingSeedUser,
+    StaffWeeklyReportSummary,
+    buildStaffBriefingText,
+    computeWeeklyBriefingSummaries,
+    exportWeeklyBriefingExcel,
+    getHospitalWeekRange,
+    getTicketResolvedTime,
+    isTicketVendorOverdue,
+} from '../utils/weeklyReportUtils';
+
+interface WeeklyBriefingReportPanelProps {
+    tickets: BriefingTicketItem[];
+    itUsers?: StaffBriefingSeedUser[];
+    departments?: DepartmentItem[];
+    shiftMorningStart?: string;
+    targetDepartment?: string;
+    loading?: boolean;
+    onRefresh?: () => void;
+    onSelectTicket?: (ticket: BriefingTicketItem) => void;
+    defaultStaffId?: string | null;
+}
+
+const INTERNAL_STATUS_MAP: Record<string, { label: string; color: string }> = {
+    PENDING: { label: 'Chờ xử lý', color: 'default' },
+    IN_PROGRESS: { label: 'Đang xử lý', color: 'processing' },
+    PAUSED: { label: 'Tạm dừng', color: 'purple' },
+    TRANSFERRING: { label: 'Chờ chuyển giao', color: 'cyan' },
+    WAITING_VENDOR: { label: 'Chờ đối tác', color: 'orange' },
+    RESOLVED: { label: 'Hoàn thành', color: 'success' },
+};
+
+export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps> = ({
+    tickets,
+    itUsers = [],
+    departments = [],
+    shiftMorningStart = '07:00',
+    targetDepartment = 'CNTT',
+    loading = false,
+    onRefresh,
+    onSelectTicket,
+    defaultStaffId = null,
+}) => {
+    const [weekOffset, setWeekOffset] = useState<number>(-1); // Mặc định: Tuần trước
+    const [selectedStaffId, setSelectedStaffId] = useState<string | null>(defaultStaffId);
+    const [activeDetailTab, setActiveDetailTab] = useState<string>('completed');
+
+    const weekRange = useMemo(
+        () => getHospitalWeekRange(weekOffset, shiftMorningStart),
+        [weekOffset, shiftMorningStart]
+    );
+
+    const deptMap = useMemo(
+        () => new Map(departments.map((d) => [d.ma_khoa, d.ten_khoa])),
+        [departments]
+    );
+
+    const staffSummaries = useMemo(
+        () => computeWeeklyBriefingSummaries(tickets, itUsers, weekRange),
+        [tickets, itUsers, weekRange]
+    );
+
+    useEffect(() => {
+        if (staffSummaries.length === 0) {
+            setSelectedStaffId(null);
+            return;
+        }
+        const exists = selectedStaffId && staffSummaries.some((s) => s.staffId === selectedStaffId);
+        if (!exists) {
+            const preferred = defaultStaffId && staffSummaries.find((s) => s.staffId === defaultStaffId);
+            setSelectedStaffId(preferred ? preferred.staffId : staffSummaries[0].staffId);
+        }
+    }, [staffSummaries, selectedStaffId, defaultStaffId]);
+
+    const selectedSummary: StaffWeeklyReportSummary | null = useMemo(() => {
+        if (!selectedStaffId) return staffSummaries[0] || null;
+        return staffSummaries.find((s) => s.staffId === selectedStaffId) || staffSummaries[0] || null;
+    }, [staffSummaries, selectedStaffId]);
+
+    const totals = useMemo(() => {
+        const completedSet = new Set<string>();
+        const unfinishedSet = new Set<string>();
+        const vendorSet = new Set<string>();
+        const vendorDoneSet = new Set<string>();
+        const vendorOverdueSet = new Set<string>();
+        const focusSet = new Set<string>();
+
+        staffSummaries.forEach((s) => {
+            s.completedInWeek.forEach((t) => completedSet.add(t.id));
+            s.unfinishedTasks.forEach((t) => unfinishedSet.add(t.id));
+            s.vendorTasks.forEach((t) => {
+                vendorSet.add(t.id);
+                if (t.status === 'WAITING_VENDOR' && isTicketVendorOverdue(t)) {
+                    vendorOverdueSet.add(t.id);
+                }
+            });
+            if (s.vendorDoneReportedCount > 0) {
+                s.vendorTasks
+                    .filter((t) => t.status === 'WAITING_VENDOR')
+                    .forEach((t) => {
+                        if (t.vendorStatus === 'VENDOR_DONE' || t.dynamicFields?.vendorStatus === 'VENDOR_DONE') {
+                            vendorDoneSet.add(t.id);
+                        }
+                    });
+            }
+            s.focusTasks.forEach((t) => focusSet.add(t.id));
+        });
+
+        return {
+            completed: completedSet.size,
+            unfinished: unfinishedSet.size,
+            vendor: vendorSet.size,
+            vendorDoneReported: vendorDoneSet.size,
+            vendorOverdue: vendorOverdueSet.size,
+            focus: focusSet.size,
+        };
+    }, [staffSummaries]);
+
+    const handleCopyStaffReport = () => {
+        if (!selectedSummary) return;
+        const text = buildStaffBriefingText(selectedSummary, weekRange, deptMap);
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            navigator.clipboard
+                .writeText(text)
+                .then(() => message.success(`Đã sao chép báo cáo tuần của ${selectedSummary.staffName}!`))
+                .catch(() => message.error('Không thể sao chép báo cáo'));
+        }
+    };
+
+    const handleExportExcel = () => {
+        if (staffSummaries.length === 0) {
+            message.warning('Không có dữ liệu trong tuần đã chọn để xuất Excel');
+            return;
+        }
+        exportWeeklyBriefingExcel(staffSummaries, weekRange, deptMap, targetDepartment);
+        message.success('Đã xuất file Excel báo cáo giao ban tuần!');
+    };
+
+    const summaryColumns = [
+        {
+            title: 'Nhân viên',
+            dataIndex: 'staffName',
+            key: 'staffName',
+            render: (_: unknown, record: StaffWeeklyReportSummary) => (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className={`font-semibold text-xs sm:text-sm ${record.staffId === selectedSummary?.staffId ? 'text-blue-700' : 'text-slate-800'}`}>
+                        {record.staffName}
+                    </span>
+                    {record.isLeader && <Tag color="purple" className="m-0 text-[10px] px-1.5 py-0">Lãnh đạo</Tag>}
+                    {record.isTeamLeader && <Tag color="blue" className="m-0 text-[10px] px-1.5 py-0">Tổ trưởng</Tag>}
+                </div>
+            ),
+        },
+        {
+            title: 'Hoàn thành',
+            key: 'completed',
+            align: 'center' as const,
+            width: 110,
+            render: (_: unknown, record: StaffWeeklyReportSummary) => (
+                <Tag color={record.completedInWeek.length > 0 ? 'success' : 'default'} className="m-0 font-bold text-xs px-2">
+                    ✅ {record.completedInWeek.length}
+                </Tag>
+            ),
+        },
+        {
+            title: 'Chưa xong',
+            key: 'unfinished',
+            align: 'center' as const,
+            width: 110,
+            render: (_: unknown, record: StaffWeeklyReportSummary) => (
+                <Tag color={record.unfinishedTasks.length > 0 ? 'error' : 'default'} className="m-0 font-bold text-xs px-2">
+                    ⏳ {record.unfinishedTasks.length}
+                </Tag>
+            ),
+        },
+        {
+            title: 'Gửi ngoài',
+            key: 'vendor',
+            align: 'center' as const,
+            width: 170,
+            render: (_: unknown, record: StaffWeeklyReportSummary) => (
+                <div className="flex items-center justify-center gap-1 flex-wrap">
+                    <Tag color={record.vendorTasks.length > 0 ? 'orange' : 'default'} className="m-0 font-bold text-xs px-2">
+                        🏢 {record.vendorTasks.length}
+                    </Tag>
+                    {record.vendorDoneReportedCount > 0 && (
+                        <Tooltip title="Đối tác báo đã xử lý xong, chờ BV nghiệm thu">
+                            <Tag color="success" className="m-0 text-[10px] px-1">
+                                ✅ {record.vendorDoneReportedCount} xong
+                            </Tag>
+                        </Tooltip>
+                    )}
+                    {record.vendorOverdueCount > 0 && (
+                        <Tooltip title="Việc gửi ngoài quá hạn hẹn trả">
+                            <Tag color="error" className="m-0 text-[10px] px-1">
+                                ⚠️ {record.vendorOverdueCount} trễ
+                            </Tag>
+                        </Tooltip>
+                    )}
+                </div>
+            ),
+        },
+        {
+            title: 'Tập trung',
+            key: 'focus',
+            align: 'center' as const,
+            width: 100,
+            render: (_: unknown, record: StaffWeeklyReportSummary) => (
+                <Tag color={record.focusTasks.length > 0 ? 'gold' : 'default'} className="m-0 font-semibold text-xs px-2">
+                    🎯 {record.focusTasks.length}
+                </Tag>
+            ),
+        },
+        {
+            title: 'TG TB',
+            dataIndex: 'avgProcessDisplay',
+            key: 'avgProcessDisplay',
+            align: 'right' as const,
+            width: 95,
+            render: (val: string) => <span className="text-xs text-slate-600 font-medium">{val}</span>,
+        },
+    ];
+
+    const buildDetailColumns = (mode: 'completed' | 'unfinished' | 'vendor' | 'focus') => [
+        {
+            title: 'Sự cố / Công việc',
+            key: 'issue',
+            width: 300,
+            render: (_: unknown, record: BriefingTicketItem) => (
+                <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                        <Tag color={record.category === 'HARDWARE' ? 'cyan' : 'blue'} className="m-0 text-[10px]">
+                            {record.category === 'HARDWARE' ? 'Phần cứng' : 'Phần mềm'}
+                        </Tag>
+                        {record.isFocusTask && (
+                            <Tag color="gold" className="m-0 text-[10px] font-semibold">🎯 Tập trung</Tag>
+                        )}
+                        {record.ma_ba && (
+                            <Tag color="geekblue" className="m-0 text-[10px] font-mono">{record.ma_ba}</Tag>
+                        )}
+                    </div>
+                    <div className="text-xs sm:text-sm font-medium text-slate-800 break-words [overflow-wrap:anywhere]">
+                        {renderTextWithLinks(record.ten_loi)}
+                    </div>
+                    {record.it_note && (
+                        <div className="text-[11px] text-slate-500 bg-slate-50 px-2 py-1 rounded border border-slate-100 break-words [overflow-wrap:anywhere]">
+                            <strong>CNTT:</strong> {renderTextWithLinks(record.it_note)}
+                        </div>
+                    )}
+                </div>
+            ),
+        },
+        {
+            title: 'Khoa/Phòng',
+            key: 'dept',
+            width: 160,
+            render: (_: unknown, record: BriefingTicketItem) => (
+                <span className="text-xs font-medium text-slate-700">
+                    {record.ten_khoa || deptMap.get(record.ma_khoa) || record.ma_khoa}
+                </span>
+            ),
+        },
+        ...(mode === 'vendor'
+            ? [
+                  {
+                      title: 'Đối tác & Phản hồi',
+                      key: 'vendor',
+                      width: 220,
+                      render: (_: unknown, record: BriefingTicketItem) => {
+                          const vResp =
+                              record.vendorResponse ||
+                              record.dynamicFields?.vendorResponse ||
+                              record.dynamicFields?.['Phản hồi của đối tác'];
+                          return (
+                              <div className="space-y-1 text-xs">
+                                  <div className="font-semibold text-amber-900">
+                                      🏢 {record.vendorName || 'Đối tác ngoài'}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                      <VendorExternalStatusTag ticket={record} compact />
+                                      <VendorSendHistoryBadge ticket={record} />
+                                  </div>
+                                  {record.vendorExpectedReturnAt && (
+                                      <div className={`text-[11px] ${isTicketVendorOverdue(record) ? 'text-red-600 font-bold' : 'text-slate-500'}`}>
+                                          Hạn: {dayjs(record.vendorExpectedReturnAt).format('DD/MM/YYYY')}
+                                      </div>
+                                  )}
+                                  {vResp && (
+                                      <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 break-words [overflow-wrap:anywhere]">
+                                          💬 {renderTextWithLinks(String(vResp))}
+                                      </div>
+                                  )}
+                              </div>
+                          );
+                      },
+                  },
+              ]
+            : []),
+        {
+            title: 'Trạng thái & Thời gian',
+            key: 'time',
+            width: 170,
+            render: (_: unknown, record: BriefingTicketItem) => {
+                const st = INTERNAL_STATUS_MAP[record.status] || { label: record.status, color: 'default' };
+                const resolvedAt = getTicketResolvedTime(record);
+                return (
+                    <div className="space-y-1 text-xs">
+                        <Tag color={st.color} className="m-0 font-semibold">{st.label}</Tag>
+                        <div className="text-[11px] text-slate-500">
+                            Tạo: {dayjs(record.createdAt).format('DD/MM/YY HH:mm')}
+                        </div>
+                        {resolvedAt && (
+                            <div className="text-[11px] text-emerald-700 font-medium">
+                                Xong: {dayjs(resolvedAt).format('DD/MM/YY HH:mm')}
+                            </div>
+                        )}
+                    </div>
+                );
+            },
+        },
+        ...(onSelectTicket
+            ? [
+                  {
+                      title: 'Xem',
+                      key: 'view',
+                      width: 70,
+                      align: 'center' as const,
+                      render: (_: unknown, record: BriefingTicketItem) => (
+                          <Button size="small" type="link" onClick={() => onSelectTicket(record)} className="text-xs px-1">
+                              Mở
+                          </Button>
+                      ),
+                  },
+              ]
+            : []),
+    ];
+
+    return (
+        <div className="space-y-4">
+            {/* Thanh chọn tuần giao ban & thao tác */}
+            <Card className="rounded-2xl border-slate-200 shadow-2xs" styles={{ body: { padding: '14px 16px' } }}>
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-800 px-3 py-1.5 rounded-xl border border-blue-200 text-xs font-bold">
+                            <CalendarOutlined />
+                            <span>{weekRange.shortTitle}</span>
+                        </div>
+                        <span className="text-xs sm:text-sm font-medium text-slate-700 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200">
+                            {weekRange.label}
+                        </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Space.Compact size="small">
+                            <Button icon={<LeftOutlined />} onClick={() => setWeekOffset((w) => w - 1)}>
+                                Lùi tuần
+                            </Button>
+                            <Button
+                                type={weekOffset === -1 ? 'primary' : 'default'}
+                                onClick={() => setWeekOffset(-1)}
+                            >
+                                Tuần trước
+                            </Button>
+                            <Button
+                                type={weekOffset === 0 ? 'primary' : 'default'}
+                                onClick={() => setWeekOffset(0)}
+                            >
+                                Tuần này
+                            </Button>
+                            <Button
+                                disabled={weekOffset >= 0}
+                                onClick={() => setWeekOffset((w) => w + 1)}
+                            >
+                                Tới tuần <RightOutlined />
+                            </Button>
+                        </Space.Compact>
+
+                        {onRefresh && (
+                            <Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={onRefresh}>
+                                Làm mới
+                            </Button>
+                        )}
+
+                        <Button
+                            size="small"
+                            type="primary"
+                            icon={<DownloadOutlined />}
+                            onClick={handleExportExcel}
+                            className="!bg-emerald-600 hover:!bg-emerald-700 !border-emerald-600"
+                        >
+                            Xuất Excel
+                        </Button>
+                    </div>
+                </div>
+            </Card>
+
+            {/* 4 thẻ KPI tổng quan tuần của cả phòng */}
+            <Row gutter={[12, 12]}>
+                <Col xs={12} md={6}>
+                    <Card className="rounded-xl border-emerald-200 bg-emerald-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                        <Statistic
+                            title={<span className="text-xs font-semibold text-emerald-800">Đã hoàn thành (Tuần)</span>}
+                            value={totals.completed}
+                            prefix={<CheckCircleOutlined className="text-emerald-600" />}
+                            styles={{ content: { color: '#059669', fontWeight: 'bold', fontSize: 22 } }}
+                        />
+                    </Card>
+                </Col>
+                <Col xs={12} md={6}>
+                    <Card className="rounded-xl border-rose-200 bg-rose-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                        <Statistic
+                            title={<span className="text-xs font-semibold text-rose-800">Chưa hoàn thành / Tồn</span>}
+                            value={totals.unfinished}
+                            prefix={<ClockCircleOutlined className="text-rose-600" />}
+                            styles={{ content: { color: '#e11d48', fontWeight: 'bold', fontSize: 22 } }}
+                        />
+                    </Card>
+                </Col>
+                <Col xs={12} md={6}>
+                    <Card className="rounded-xl border-amber-200 bg-amber-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                        <Statistic
+                            title={<span className="text-xs font-semibold text-amber-800">Việc gửi đối tác ngoài</span>}
+                            value={totals.vendor}
+                            prefix={<ShopOutlined className="text-amber-600" />}
+                            styles={{ content: { color: '#d97706', fontWeight: 'bold', fontSize: 22 } }}
+                            suffix={
+                                totals.vendorDoneReported > 0 ? (
+                                    <span className="text-[11px] font-semibold text-emerald-700 ml-1">
+                                        ({totals.vendorDoneReported} báo xong)
+                                    </span>
+                                ) : undefined
+                            }
+                        />
+                    </Card>
+                </Col>
+                <Col xs={12} md={6}>
+                    <Card className="rounded-xl border-indigo-200 bg-indigo-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                        <Statistic
+                            title={<span className="text-xs font-semibold text-indigo-800">Nhiệm vụ Tập trung</span>}
+                            value={totals.focus}
+                            prefix={<AimOutlined className="text-indigo-600" />}
+                            styles={{ content: { color: '#4f46e5', fontWeight: 'bold', fontSize: 22 } }}
+                        />
+                    </Card>
+                </Col>
+            </Row>
+
+            {/* Bảng tổng hợp theo từng nhân viên (bấm vào từng hàng để báo cáo) */}
+            <Card
+                title={
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="text-sm font-bold text-slate-800">
+                            Tổng hợp theo Nhân viên ({staffSummaries.length} người) — Bấm vào nhân viên để xem chi tiết báo cáo
+                        </span>
+                    </div>
+                }
+                className="rounded-2xl border-slate-200 shadow-2xs overflow-hidden"
+                styles={{ body: { padding: 0 } }}
+            >
+                <Table
+                    dataSource={staffSummaries}
+                    columns={summaryColumns}
+                    rowKey="staffId"
+                    pagination={false}
+                    size="small"
+                    scroll={{ x: 640 }}
+                    onRow={(record) => ({
+                        onClick: () => setSelectedStaffId(record.staffId),
+                        className: `cursor-pointer transition-colors ${
+                            record.staffId === selectedSummary?.staffId ? 'bg-blue-50/90' : 'hover:bg-slate-50'
+                        }`,
+                    })}
+                />
+            </Card>
+
+            {/* Chi tiết báo cáo của nhân viên đang chọn (Chuẩn Tabs type="card") */}
+            {selectedSummary ? (
+                <Card
+                    className="rounded-2xl border-blue-200 shadow-xs"
+                    title={
+                        <div className="flex flex-wrap items-center justify-between gap-2 py-1">
+                            <div className="flex items-center gap-2">
+                                <UserOutlined className="text-blue-600" />
+                                <span className="font-bold text-sm sm:text-base text-slate-800">
+                                    Chi tiết báo cáo: {selectedSummary.staffName}
+                                </span>
+                                <Tag color="blue" className="m-0 text-xs">{weekRange.shortTitle}</Tag>
+                            </div>
+                            <Button
+                                size="small"
+                                type="default"
+                                icon={<CopyOutlined />}
+                                onClick={handleCopyStaffReport}
+                                className="text-xs font-medium text-blue-700 border-blue-300 bg-blue-50 hover:!bg-blue-100"
+                            >
+                                Copy báo cáo đọc họp / Zalo
+                            </Button>
+                        </div>
+                    }
+                    styles={{ body: { padding: '14px 16px' } }}
+                >
+                    <Tabs
+                        type="card"
+                        activeKey={activeDetailTab}
+                        onChange={setActiveDetailTab}
+                        items={[
+                            {
+                                key: 'completed',
+                                label: `✅ Hoàn thành (${selectedSummary.completedInWeek.length})`,
+                                children: selectedSummary.completedInWeek.length > 0 ? (
+                                    <Table
+                                        dataSource={selectedSummary.completedInWeek}
+                                        columns={buildDetailColumns('completed')}
+                                        rowKey="id"
+                                        size="small"
+                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                        scroll={{ x: 650 }}
+                                    />
+                                ) : (
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc hoàn thành trong khung tuần này" />
+                                ),
+                            },
+                            {
+                                key: 'unfinished',
+                                label: `⏳ Chưa hoàn thành (${selectedSummary.unfinishedTasks.length})`,
+                                children: selectedSummary.unfinishedTasks.length > 0 ? (
+                                    <Table
+                                        dataSource={selectedSummary.unfinishedTasks}
+                                        columns={buildDetailColumns('unfinished')}
+                                        rowKey="id"
+                                        size="small"
+                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                        scroll={{ x: 650 }}
+                                    />
+                                ) : (
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc tồn đọng chưa hoàn thành" />
+                                ),
+                            },
+                            {
+                                key: 'vendor',
+                                label: `🏢 Việc gửi ngoài (${selectedSummary.vendorTasks.length})`,
+                                children: selectedSummary.vendorTasks.length > 0 ? (
+                                    <Table
+                                        dataSource={selectedSummary.vendorTasks}
+                                        columns={buildDetailColumns('vendor')}
+                                        rowKey="id"
+                                        size="small"
+                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                        scroll={{ x: 820 }}
+                                    />
+                                ) : (
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc gửi đối tác ngoài liên quan" />
+                                ),
+                            },
+                            {
+                                key: 'focus',
+                                label: `🎯 Tập trung / Đi khoa (${selectedSummary.focusTasks.length})`,
+                                children: selectedSummary.focusTasks.length > 0 ? (
+                                    <Table
+                                        dataSource={selectedSummary.focusTasks}
+                                        columns={buildDetailColumns('focus')}
+                                        rowKey="id"
+                                        size="small"
+                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                        scroll={{ x: 650 }}
+                                    />
+                                ) : (
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có nhiệm vụ tập trung trong tuần" />
+                                ),
+                            },
+                        ]}
+                    />
+                </Card>
+            ) : null}
+        </div>
+    );
+};

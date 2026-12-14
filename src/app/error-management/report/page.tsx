@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Card, Row, Col, Statistic, DatePicker, Select, Table, Tag, Button, Spin, message, Typography, Modal } from 'antd';
-import { DownloadOutlined, ReloadOutlined, CheckCircleOutlined, ClockCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { Card, Row, Col, Statistic, DatePicker, Select, Table, Tag, Button, Spin, message, Typography, Modal, Tabs } from 'antd';
+import { DownloadOutlined, ReloadOutlined, CheckCircleOutlined, ClockCircleOutlined, InfoCircleOutlined, BarChartOutlined, CalendarOutlined } from '@ant-design/icons';
 import { useAuth } from '@/contexts/AuthContext';
 import dayjs from 'dayjs';
 import isBetween from 'dayjs/plugin/isBetween';
 import * as XLSX from 'xlsx';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer } from 'recharts';
+import { getBasePath } from '@/utils/config';
+import { WeeklyBriefingReportPanel } from '../it-requests/components/WeeklyBriefingReportPanel';
+import { DepartmentItem, StaffBriefingSeedUser } from '../it-requests/utils/weeklyReportUtils';
 
 dayjs.extend(isBetween);
 
@@ -34,11 +37,15 @@ interface Ticket {
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658'];
 
 export default function ITReportDashboard() {
-    const { hasPermission } = useAuth();
+    const { hasPermission, user } = useAuth();
     const canViewReport = hasPermission('MENU_IT_REPORT');
 
     const [loading, setLoading] = useState(true);
     const [allTickets, setAllTickets] = useState<Ticket[]>([]);
+    const [itUsers, setItUsers] = useState<StaffBriefingSeedUser[]>([]);
+    const [departments, setDepartments] = useState<DepartmentItem[]>([]);
+    const [morningStartTime, setMorningStartTime] = useState<string>('07:00');
+    const [activeMainTab, setActiveMainTab] = useState<string>('weekly');
     const [isDetailModalVisible, setIsDetailModalVisible] = useState(false);
     
     // Filters
@@ -50,12 +57,31 @@ export default function ITReportDashboard() {
     const fetchTickets = async () => {
         setLoading(true);
         try {
-            const res = await fetch('/api/error-management/it-requests');
-            if (res.ok) {
-                const data = await res.json();
+            const base = getBasePath();
+            const [reqRes, rosterRes, deptRes, cfgRes] = await Promise.all([
+                fetch(`${base}/api/error-management/it-requests`),
+                fetch(`${base}/api/error-management/duty-roster?targetDepartment=CNTT`),
+                fetch(`${base}/api/departments`),
+                fetch(`${base}/api/error-management/it-request-config?targetDepartment=CNTT`),
+            ]);
+
+            if (reqRes.ok) {
+                const data = await reqRes.json();
                 setAllTickets(data);
             } else {
                 message.error('Không thể tải dữ liệu');
+            }
+            if (rosterRes.ok) {
+                const rosterData = await rosterRes.json();
+                if (Array.isArray(rosterData)) setItUsers(rosterData);
+            }
+            if (deptRes.ok) {
+                const deptData = await deptRes.json();
+                if (Array.isArray(deptData)) setDepartments(deptData);
+            }
+            if (cfgRes.ok) {
+                const cfgData = await cfgRes.json();
+                if (cfgData?.morningStartTime) setMorningStartTime(cfgData.morningStartTime);
             }
         } catch (error) {
             message.error('Lỗi kết nối');
@@ -336,6 +362,40 @@ export default function ITReportDashboard() {
                 </Button>
             </div>
 
+            <Tabs
+                type="card"
+                activeKey={activeMainTab}
+                onChange={setActiveMainTab}
+                items={[
+                    {
+                        key: 'weekly',
+                        label: (
+                            <span className="flex items-center gap-1.5 font-semibold px-1">
+                                <CalendarOutlined /> Giao ban Tuần (07:00 T2 → &lt; 07:00 T2)
+                            </span>
+                        ),
+                        children: (
+                            <WeeklyBriefingReportPanel
+                                tickets={allTickets}
+                                itUsers={itUsers}
+                                departments={departments}
+                                shiftMorningStart={morningStartTime}
+                                targetDepartment="CNTT"
+                                loading={loading}
+                                onRefresh={fetchTickets}
+                                defaultStaffId={user?.id || null}
+                            />
+                        ),
+                    },
+                    {
+                        key: 'analytics',
+                        label: (
+                            <span className="flex items-center gap-1.5 font-semibold px-1">
+                                <BarChartOutlined /> Thống kê &amp; Biểu đồ tổng hợp
+                            </span>
+                        ),
+                        children: (
+                            <>
             {/* Filters */}
             <Card className="mb-6 shadow-sm border-none rounded-xl">
                 <div className="flex flex-wrap gap-4 items-center">
@@ -535,6 +595,11 @@ export default function ITReportDashboard() {
                     bordered
                 />
             </Modal>
+                            </>
+                        ),
+                    },
+                ]}
+            />
         </div>
     );
 }

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker, Modal } from 'antd';
-import { PlusOutlined, BugOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, BugOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined, BarChartOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 import dayjs, { Dayjs } from 'dayjs';
 
@@ -12,6 +12,7 @@ interface TicketHeaderProps {
     onToggleAvailability: (checked: boolean) => void;
     onCreateRequest: () => void;
     onOpenSettings: () => void;
+    onOpenWeeklyBriefing?: () => void;
     targetDepartment?: string;
     autoAssignDisabled?: boolean;
     focusReason?: string;
@@ -33,6 +34,7 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     onToggleAvailability,
     onCreateRequest,
     onOpenSettings,
+    onOpenWeeklyBriefing,
     targetDepartment = 'CNTT',
     autoAssignDisabled = false,
     focusReason = '',
@@ -505,16 +507,29 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                         </Link>
                     )}
                     {(user?.role === targetDepartment || user?.role === 'ADMIN') && (
-                        <Link href={`/error-management/vendor-tasks?targetDepartment=${targetDepartment}`} className="flex-1 sm:flex-initial">
-                            <Button
-                                type="default"
-                                size="middle"
-                                icon={<ShopOutlined />}
-                                className="w-full sm:w-auto font-medium text-amber-700 bg-amber-50/80 border-amber-300 hover:bg-amber-100 rounded-xl whitespace-nowrap"
-                            >
-                                <span>🏢 Việc gửi ngoài</span>
-                            </Button>
-                        </Link>
+                        <>
+                            {onOpenWeeklyBriefing && (
+                                <Button
+                                    type="default"
+                                    size="middle"
+                                    icon={<BarChartOutlined />}
+                                    onClick={onOpenWeeklyBriefing}
+                                    className="flex-1 sm:flex-initial font-medium text-indigo-700 bg-indigo-50/80 border-indigo-300 hover:bg-indigo-100 rounded-xl whitespace-nowrap"
+                                >
+                                    <span>📊 Giao ban Tuần</span>
+                                </Button>
+                            )}
+                            <Link href={`/error-management/vendor-tasks?targetDepartment=${targetDepartment}`} className="flex-1 sm:flex-initial">
+                                <Button
+                                    type="default"
+                                    size="middle"
+                                    icon={<ShopOutlined />}
+                                    className="w-full sm:w-auto font-medium text-amber-700 bg-amber-50/80 border-amber-300 hover:bg-amber-100 rounded-xl whitespace-nowrap"
+                                >
+                                    <span>🏢 Việc gửi ngoài</span>
+                                </Button>
+                            </Link>
+                        </>
                     )}
                     <Button
                         className="flex-1 sm:flex-initial rounded-xl whitespace-nowrap shadow-sm"
