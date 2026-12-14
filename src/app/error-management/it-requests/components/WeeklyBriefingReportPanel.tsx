@@ -14,6 +14,7 @@ import {
     ReloadOutlined,
     CalendarOutlined,
     UserOutlined,
+    HistoryOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
@@ -105,28 +106,23 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
         const unfinishedSet = new Set<string>();
         const vendorSet = new Set<string>();
         const vendorDoneSet = new Set<string>();
-        const vendorOverdueSet = new Set<string>();
         const focusSet = new Set<string>();
+        const backlogSet = new Set<string>();
 
         staffSummaries.forEach((s) => {
             s.completedInWeek.forEach((t) => completedSet.add(t.id));
             s.unfinishedTasks.forEach((t) => unfinishedSet.add(t.id));
             s.vendorTasks.forEach((t) => {
                 vendorSet.add(t.id);
-                if (t.status === 'WAITING_VENDOR' && isTicketVendorOverdue(t)) {
-                    vendorOverdueSet.add(t.id);
+                if (
+                    t.status === 'WAITING_VENDOR' &&
+                    (t.vendorStatus === 'VENDOR_DONE' || t.dynamicFields?.vendorStatus === 'VENDOR_DONE')
+                ) {
+                    vendorDoneSet.add(t.id);
                 }
             });
-            if (s.vendorDoneReportedCount > 0) {
-                s.vendorTasks
-                    .filter((t) => t.status === 'WAITING_VENDOR')
-                    .forEach((t) => {
-                        if (t.vendorStatus === 'VENDOR_DONE' || t.dynamicFields?.vendorStatus === 'VENDOR_DONE') {
-                            vendorDoneSet.add(t.id);
-                        }
-                    });
-            }
             s.focusTasks.forEach((t) => focusSet.add(t.id));
+            s.backlogBeforeWeek.forEach((t) => backlogSet.add(t.id));
         });
 
         return {
@@ -134,8 +130,8 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             unfinished: unfinishedSet.size,
             vendor: vendorSet.size,
             vendorDoneReported: vendorDoneSet.size,
-            vendorOverdue: vendorOverdueSet.size,
             focus: focusSet.size,
+            backlog: backlogSet.size,
         };
     }, [staffSummaries]);
 
@@ -175,10 +171,10 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             ),
         },
         {
-            title: 'Hoàn thành',
+            title: 'Hoàn thành (Tuần)',
             key: 'completed',
             align: 'center' as const,
-            width: 110,
+            width: 130,
             render: (_: unknown, record: StaffWeeklyReportSummary) => (
                 <Tag color={record.completedInWeek.length > 0 ? 'success' : 'default'} className="m-0 font-bold text-xs px-2">
                     ✅ {record.completedInWeek.length}
@@ -186,10 +182,10 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             ),
         },
         {
-            title: 'Chưa xong',
+            title: 'Chưa xong (Tuần)',
             key: 'unfinished',
             align: 'center' as const,
-            width: 110,
+            width: 125,
             render: (_: unknown, record: StaffWeeklyReportSummary) => (
                 <Tag color={record.unfinishedTasks.length > 0 ? 'error' : 'default'} className="m-0 font-bold text-xs px-2">
                     ⏳ {record.unfinishedTasks.length}
@@ -197,10 +193,10 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             ),
         },
         {
-            title: 'Gửi ngoài',
+            title: 'Gửi ngoài (Tuần)',
             key: 'vendor',
             align: 'center' as const,
-            width: 170,
+            width: 155,
             render: (_: unknown, record: StaffWeeklyReportSummary) => (
                 <div className="flex items-center justify-center gap-1 flex-wrap">
                     <Tag color={record.vendorTasks.length > 0 ? 'orange' : 'default'} className="m-0 font-bold text-xs px-2">
@@ -209,14 +205,14 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                     {record.vendorDoneReportedCount > 0 && (
                         <Tooltip title="Đối tác báo đã xử lý xong, chờ BV nghiệm thu">
                             <Tag color="success" className="m-0 text-[10px] px-1">
-                                ✅ {record.vendorDoneReportedCount} xong
+                                ✅ {record.vendorDoneReportedCount}
                             </Tag>
                         </Tooltip>
                     )}
                     {record.vendorOverdueCount > 0 && (
                         <Tooltip title="Việc gửi ngoài quá hạn hẹn trả">
                             <Tag color="error" className="m-0 text-[10px] px-1">
-                                ⚠️ {record.vendorOverdueCount} trễ
+                                ⚠️ {record.vendorOverdueCount}
                             </Tag>
                         </Tooltip>
                     )}
@@ -224,13 +220,28 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             ),
         },
         {
-            title: 'Tập trung',
+            title: 'Tập trung (Tuần)',
             key: 'focus',
             align: 'center' as const,
-            width: 100,
+            width: 125,
             render: (_: unknown, record: StaffWeeklyReportSummary) => (
                 <Tag color={record.focusTasks.length > 0 ? 'gold' : 'default'} className="m-0 font-semibold text-xs px-2">
                     🎯 {record.focusTasks.length}
+                </Tag>
+            ),
+        },
+        {
+            title: (
+                <Tooltip title="Các việc phát sinh từ những tuần trước mốc 07:00 Thứ Hai đầu tuần mà hiện vẫn chưa xong">
+                    <span className="cursor-help text-amber-800">📌 Tồn tuần trước</span>
+                </Tooltip>
+            ),
+            key: 'backlog',
+            align: 'center' as const,
+            width: 135,
+            render: (_: unknown, record: StaffWeeklyReportSummary) => (
+                <Tag color={record.backlogBeforeWeek.length > 0 ? 'volcano' : 'default'} className="m-0 font-bold text-xs px-2">
+                    📌 {record.backlogBeforeWeek.length}
                 </Tag>
             ),
         },
@@ -239,57 +250,66 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             dataIndex: 'avgProcessDisplay',
             key: 'avgProcessDisplay',
             align: 'right' as const,
-            width: 95,
+            width: 85,
             render: (val: string) => <span className="text-xs text-slate-600 font-medium">{val}</span>,
         },
     ];
 
-    const buildDetailColumns = (mode: 'completed' | 'unfinished' | 'vendor' | 'focus') => [
+    const buildDetailColumns = (mode: 'completed' | 'unfinished' | 'vendor' | 'focus' | 'backlog') => [
         {
             title: 'Sự cố / Công việc',
             key: 'issue',
             width: 300,
-            render: (_: unknown, record: BriefingTicketItem) => (
-                <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                        <Tag color={record.category === 'HARDWARE' ? 'cyan' : 'blue'} className="m-0 text-[10px]">
-                            {record.category === 'HARDWARE' ? 'Phần cứng' : 'Phần mềm'}
-                        </Tag>
-                        {record.isFocusTask && (
-                            <Tag color="gold" className="m-0 text-[10px] font-semibold">🎯 Tập trung</Tag>
-                        )}
-                        {record.ma_ba && (
-                            <Tag color="geekblue" className="m-0 text-[10px] font-mono">{record.ma_ba}</Tag>
-                        )}
-                    </div>
-                    <div className="text-xs sm:text-sm font-medium text-slate-800 break-words [overflow-wrap:anywhere]">
-                        {renderTextWithLinks(record.ten_loi)}
-                    </div>
-                    {record.it_note && (
-                        <div className="text-[11px] text-slate-500 bg-slate-50 px-2 py-1 rounded border border-slate-100 break-words [overflow-wrap:anywhere]">
-                            <strong>CNTT:</strong> {renderTextWithLinks(record.it_note)}
+            render: (_: unknown, record: BriefingTicketItem) => {
+                const isClearedFromOldWeek = mode === 'completed' && dayjs(record.createdAt).valueOf() < weekRange.start.valueOf();
+                return (
+                    <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                            <Tag color={record.category === 'HARDWARE' ? 'cyan' : 'blue'} className="m-0 text-[10px]">
+                                {record.category === 'HARDWARE' ? 'Phần cứng' : 'Phần mềm'}
+                            </Tag>
+                            {record.isFocusTask && (
+                                <Tag color="gold" className="m-0 text-[10px] font-semibold">🎯 Tập trung</Tag>
+                            )}
+                            {isClearedFromOldWeek && (
+                                <Tag color="purple" className="m-0 text-[10px] font-semibold">📌 Xử lý tồn tuần cũ</Tag>
+                            )}
+                            {record.ma_ba && (
+                                <Tag color="geekblue" className="m-0 text-[10px] font-mono">{record.ma_ba}</Tag>
+                            )}
                         </div>
-                    )}
-                </div>
-            ),
+                        <div className="text-xs sm:text-sm font-medium text-slate-800 break-words [overflow-wrap:anywhere]">
+                            {renderTextWithLinks(record.ten_loi)}
+                        </div>
+                        {record.it_note && (
+                            <div className="text-[11px] text-slate-500 bg-slate-50 px-2 py-1 rounded border border-slate-100 break-words [overflow-wrap:anywhere]">
+                                <strong>CNTT:</strong> {renderTextWithLinks(record.it_note)}
+                            </div>
+                        )}
+                    </div>
+                );
+            },
         },
         {
             title: 'Khoa/Phòng',
             key: 'dept',
-            width: 160,
+            width: 155,
             render: (_: unknown, record: BriefingTicketItem) => (
                 <span className="text-xs font-medium text-slate-700">
                     {record.ten_khoa || deptMap.get(record.ma_khoa) || record.ma_khoa}
                 </span>
             ),
         },
-        ...(mode === 'vendor'
+        ...(mode === 'vendor' || mode === 'backlog'
             ? [
                   {
                       title: 'Đối tác & Phản hồi',
                       key: 'vendor',
-                      width: 220,
+                      width: 210,
                       render: (_: unknown, record: BriefingTicketItem) => {
+                          if (!record.vendorName && record.status !== 'WAITING_VENDOR') {
+                              return <span className="text-xs text-slate-400 italic">Xử lý nội bộ</span>;
+                          }
                           const vResp =
                               record.vendorResponse ||
                               record.dynamicFields?.vendorResponse ||
@@ -322,13 +342,19 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
         {
             title: 'Trạng thái & Thời gian',
             key: 'time',
-            width: 170,
+            width: 175,
             render: (_: unknown, record: BriefingTicketItem) => {
                 const st = INTERNAL_STATUS_MAP[record.status] || { label: record.status, color: 'default' };
                 const resolvedAt = getTicketResolvedTime(record);
+                const ageDays = Math.max(0, dayjs().diff(dayjs(record.createdAt), 'day'));
                 return (
                     <div className="space-y-1 text-xs">
-                        <Tag color={st.color} className="m-0 font-semibold">{st.label}</Tag>
+                        <div className="flex items-center gap-1 flex-wrap">
+                            <Tag color={st.color} className="m-0 font-semibold">{st.label}</Tag>
+                            {mode === 'backlog' && ageDays > 0 && (
+                                <Tag color="volcano" className="m-0 text-[10px] font-bold">Tồn {ageDays} ngày</Tag>
+                            )}
+                        </div>
                         <div className="text-[11px] text-slate-500">
                             Tạo: {dayjs(record.createdAt).format('DD/MM/YY HH:mm')}
                         </div>
@@ -346,7 +372,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                   {
                       title: 'Xem',
                       key: 'view',
-                      width: 70,
+                      width: 65,
                       align: 'center' as const,
                       render: (_: unknown, record: BriefingTicketItem) => (
                           <Button size="small" type="link" onClick={() => onSelectTicket(record)} className="text-xs px-1">
@@ -417,56 +443,56 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                 </div>
             </Card>
 
-            {/* 4 thẻ KPI tổng quan tuần của cả phòng */}
-            <Row gutter={[12, 12]}>
-                <Col xs={12} md={6}>
-                    <Card className="rounded-xl border-emerald-200 bg-emerald-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
-                        <Statistic
-                            title={<span className="text-xs font-semibold text-emerald-800">Đã hoàn thành (Tuần)</span>}
-                            value={totals.completed}
-                            prefix={<CheckCircleOutlined className="text-emerald-600" />}
-                            styles={{ content: { color: '#059669', fontWeight: 'bold', fontSize: 22 } }}
-                        />
-                    </Card>
-                </Col>
-                <Col xs={12} md={6}>
-                    <Card className="rounded-xl border-rose-200 bg-rose-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
-                        <Statistic
-                            title={<span className="text-xs font-semibold text-rose-800">Chưa hoàn thành / Tồn</span>}
-                            value={totals.unfinished}
-                            prefix={<ClockCircleOutlined className="text-rose-600" />}
-                            styles={{ content: { color: '#e11d48', fontWeight: 'bold', fontSize: 22 } }}
-                        />
-                    </Card>
-                </Col>
-                <Col xs={12} md={6}>
-                    <Card className="rounded-xl border-amber-200 bg-amber-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
-                        <Statistic
-                            title={<span className="text-xs font-semibold text-amber-800">Việc gửi đối tác ngoài</span>}
-                            value={totals.vendor}
-                            prefix={<ShopOutlined className="text-amber-600" />}
-                            styles={{ content: { color: '#d97706', fontWeight: 'bold', fontSize: 22 } }}
-                            suffix={
-                                totals.vendorDoneReported > 0 ? (
-                                    <span className="text-[11px] font-semibold text-emerald-700 ml-1">
-                                        ({totals.vendorDoneReported} báo xong)
-                                    </span>
-                                ) : undefined
-                            }
-                        />
-                    </Card>
-                </Col>
-                <Col xs={12} md={6}>
-                    <Card className="rounded-xl border-indigo-200 bg-indigo-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
-                        <Statistic
-                            title={<span className="text-xs font-semibold text-indigo-800">Nhiệm vụ Tập trung</span>}
-                            value={totals.focus}
-                            prefix={<AimOutlined className="text-indigo-600" />}
-                            styles={{ content: { color: '#4f46e5', fontWeight: 'bold', fontSize: 22 } }}
-                        />
-                    </Card>
-                </Col>
-            </Row>
+            {/* 5 thẻ KPI: 4 chỉ số TRONG TUẦN + 1 chỉ số TỒN TỪ TUẦN TRƯỚC */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                <Card className="rounded-xl border-emerald-200 bg-emerald-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                    <Statistic
+                        title={<span className="text-xs font-semibold text-emerald-800">Hoàn thành (Tuần)</span>}
+                        value={totals.completed}
+                        prefix={<CheckCircleOutlined className="text-emerald-600" />}
+                        styles={{ content: { color: '#059669', fontWeight: 'bold', fontSize: 22 } }}
+                    />
+                </Card>
+                <Card className="rounded-xl border-rose-200 bg-rose-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                    <Statistic
+                        title={<span className="text-xs font-semibold text-rose-800">Chưa xong (Trong tuần)</span>}
+                        value={totals.unfinished}
+                        prefix={<ClockCircleOutlined className="text-rose-600" />}
+                        styles={{ content: { color: '#e11d48', fontWeight: 'bold', fontSize: 22 } }}
+                    />
+                </Card>
+                <Card className="rounded-xl border-amber-200 bg-amber-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                    <Statistic
+                        title={<span className="text-xs font-semibold text-amber-800">Gửi ngoài (Trong tuần)</span>}
+                        value={totals.vendor}
+                        prefix={<ShopOutlined className="text-amber-600" />}
+                        styles={{ content: { color: '#d97706', fontWeight: 'bold', fontSize: 22 } }}
+                        suffix={
+                            totals.vendorDoneReported > 0 ? (
+                                <span className="text-[11px] font-semibold text-emerald-700 ml-1">
+                                    ({totals.vendorDoneReported} xong)
+                                </span>
+                            ) : undefined
+                        }
+                    />
+                </Card>
+                <Card className="rounded-xl border-indigo-200 bg-indigo-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                    <Statistic
+                        title={<span className="text-xs font-semibold text-indigo-800">Tập trung (Trong tuần)</span>}
+                        value={totals.focus}
+                        prefix={<AimOutlined className="text-indigo-600" />}
+                        styles={{ content: { color: '#4f46e5', fontWeight: 'bold', fontSize: 22 } }}
+                    />
+                </Card>
+                <Card className="col-span-2 sm:col-span-1 rounded-xl border-orange-300 bg-orange-50/70 shadow-2xs" styles={{ body: { padding: '14px' } }}>
+                    <Statistic
+                        title={<span className="text-xs font-semibold text-orange-900">📌 Tồn từ tuần trước</span>}
+                        value={totals.backlog}
+                        prefix={<HistoryOutlined className="text-orange-600" />}
+                        styles={{ content: { color: '#c2410c', fontWeight: 'bold', fontSize: 22 } }}
+                    />
+                </Card>
+            </div>
 
             {/* Bảng tổng hợp theo từng nhân viên (bấm vào từng hàng để báo cáo) */}
             <Card
@@ -486,7 +512,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                     rowKey="staffId"
                     pagination={false}
                     size="small"
-                    scroll={{ x: 640 }}
+                    scroll={{ x: 760 }}
                     onRow={(record) => ({
                         onClick: () => setSelectedStaffId(record.staffId),
                         className: `cursor-pointer transition-colors ${
@@ -545,7 +571,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                             },
                             {
                                 key: 'unfinished',
-                                label: `⏳ Chưa hoàn thành (${selectedSummary.unfinishedTasks.length})`,
+                                label: `⏳ Chưa xong trong tuần (${selectedSummary.unfinishedTasks.length})`,
                                 children: selectedSummary.unfinishedTasks.length > 0 ? (
                                     <Table
                                         dataSource={selectedSummary.unfinishedTasks}
@@ -556,12 +582,12 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                                         scroll={{ x: 650 }}
                                     />
                                 ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc tồn đọng chưa hoàn thành" />
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc mới phát sinh trong tuần đang dở dang" />
                                 ),
                             },
                             {
                                 key: 'vendor',
-                                label: `🏢 Việc gửi ngoài (${selectedSummary.vendorTasks.length})`,
+                                label: `🏢 Gửi ngoài tuần (${selectedSummary.vendorTasks.length})`,
                                 children: selectedSummary.vendorTasks.length > 0 ? (
                                     <Table
                                         dataSource={selectedSummary.vendorTasks}
@@ -572,12 +598,12 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                                         scroll={{ x: 820 }}
                                     />
                                 ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc gửi đối tác ngoài liên quan" />
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc gửi đối tác ngoài phát sinh trong tuần" />
                                 ),
                             },
                             {
                                 key: 'focus',
-                                label: `🎯 Tập trung / Đi khoa (${selectedSummary.focusTasks.length})`,
+                                label: `🎯 Tập trung tuần (${selectedSummary.focusTasks.length})`,
                                 children: selectedSummary.focusTasks.length > 0 ? (
                                     <Table
                                         dataSource={selectedSummary.focusTasks}
@@ -588,7 +614,23 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                                         scroll={{ x: 650 }}
                                     />
                                 ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có nhiệm vụ tập trung trong tuần" />
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có nhiệm vụ tập trung phát sinh trong tuần" />
+                                ),
+                            },
+                            {
+                                key: 'backlog',
+                                label: `📌 Tồn từ tuần trước (${selectedSummary.backlogBeforeWeek.length})`,
+                                children: selectedSummary.backlogBeforeWeek.length > 0 ? (
+                                    <Table
+                                        dataSource={selectedSummary.backlogBeforeWeek}
+                                        columns={buildDetailColumns('backlog')}
+                                        rowKey="id"
+                                        size="small"
+                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                        scroll={{ x: 820 }}
+                                    />
+                                ) : (
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không còn công việc tồn đọng từ các tuần trước!" />
                                 ),
                             },
                         ]}

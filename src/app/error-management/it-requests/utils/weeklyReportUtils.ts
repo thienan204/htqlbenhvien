@@ -57,11 +57,15 @@ export interface StaffWeeklyReportSummary {
     staffName: string;
     isLeader: boolean;
     isTeamLeader: boolean;
-    totalRelated: number;
+    totalInWeekRelated: number;
     completedInWeek: BriefingTicketItem[];
-    unfinishedTasks: BriefingTicketItem[];
-    vendorTasks: BriefingTicketItem[];
-    focusTasks: BriefingTicketItem[];
+    completedFromBacklogCount: number;
+    unfinishedTasks: BriefingTicketItem[];      // Chưa xong phát sinh TRONG tuần
+    vendorTasks: BriefingTicketItem[];          // Gửi ngoài phát sinh / gửi đi / xong TRONG tuần
+    focusTasks: BriefingTicketItem[];           // Tập trung tạo / thực hiện / xong TRONG tuần
+    backlogBeforeWeek: BriefingTicketItem[];    // Tồn đọng từ CÁC TUẦN TRƯỚC (< 07:00 T2 đầu tuần) chưa xong
+    backlogInternalCount: number;
+    backlogVendorCount: number;
     vendorWaitingCount: number;
     vendorOverdueCount: number;
     vendorDoneReportedCount: number;
@@ -96,7 +100,6 @@ export function getHospitalWeekRange(
     const now = referenceDate ? referenceDate.clone() : dayjs();
     const hm = parseShiftMorningHourMinute(morningStartTime);
 
-    // dayjs().day(): 0 = CN, 1 = T2 ... 6 = T7 -> số ngày cách Thứ Hai tuần này
     const daysFromMonday = (now.day() + 6) % 7;
     const thisWeekMonday = now
         .subtract(daysFromMonday, 'day')
@@ -183,11 +186,13 @@ export function computeWeeklyBriefingSummaries(
             seenUnfinished: Set<string>;
             seenVendor: Set<string>;
             seenFocus: Set<string>;
-            seenAll: Set<string>;
+            seenBacklog: Set<string>;
+            seenInWeekAll: Set<string>;
             completedInWeek: BriefingTicketItem[];
             unfinishedTasks: BriefingTicketItem[];
             vendorTasks: BriefingTicketItem[];
             focusTasks: BriefingTicketItem[];
+            backlogBeforeWeek: BriefingTicketItem[];
         }
     >();
 
@@ -202,11 +207,13 @@ export function computeWeeklyBriefingSummaries(
                 seenUnfinished: new Set(),
                 seenVendor: new Set(),
                 seenFocus: new Set(),
-                seenAll: new Set(),
+                seenBacklog: new Set(),
+                seenInWeekAll: new Set(),
                 completedInWeek: [],
                 unfinishedTasks: [],
                 vendorTasks: [],
                 focusTasks: [],
+                backlogBeforeWeek: [],
             });
         }
         return buckets.get(id)!;
@@ -216,7 +223,7 @@ export function computeWeeklyBriefingSummaries(
         ensureBucket(u.id, u.name || u.username || 'Nhân viên', Boolean(u.isLeader), Boolean(u.isTeamLeader));
     });
 
-    const UNFINISHED_STATUSES = new Set(['PENDING', 'IN_PROGRESS', 'PAUSED', 'TRANSFERRING']);
+    const UNFINISHED_INTERNAL_STATUSES = new Set(['PENDING', 'IN_PROGRESS', 'PAUSED', 'TRANSFERRING']);
 
     tickets.forEach((ticket) => {
         const createdMs = dayjs(ticket.createdAt).valueOf();
@@ -230,54 +237,65 @@ export function computeWeeklyBriefingSummaries(
 
         const resolvedTime = getTicketResolvedTime(ticket);
         const completedThisWeek = ticket.status === 'RESOLVED' && isTimestampInWeek(resolvedTime, range);
-        const createdBeforeWeekEnd = createdMs < endMs;
         const createdInWeek = createdMs >= startMs && createdMs < endMs;
+        const createdBeforeWeek = createdMs < startMs;
         const vendorSentInWeek = isTimestampInWeek(ticket.vendorSentAt, range);
+        const isCurrentlyUnresolved = ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED';
 
+        // 1. Hoàn thành TRONG tuần (gồm cả việc tuần trước nhưng xử lý xong trong tuần này)
         if (completedThisWeek && !bucket.seenCompleted.has(ticket.id)) {
             bucket.seenCompleted.add(ticket.id);
-            bucket.seenAll.add(ticket.id);
+            bucket.seenInWeekAll.add(ticket.id);
             bucket.completedInWeek.push(ticket);
         }
 
-        if (UNFINISHED_STATUSES.has(ticket.status) && createdBeforeWeekEnd && !bucket.seenUnfinished.has(ticket.id)) {
+        // 2. Chưa hoàn thành phát sinh TRONG tuần (không tính gửi ngoài)
+        if (UNFINISHED_INTERNAL_STATUSES.has(ticket.status) && createdInWeek && !bucket.seenUnfinished.has(ticket.id)) {
             bucket.seenUnfinished.add(ticket.id);
-            bucket.seenAll.add(ticket.id);
+            bucket.seenInWeekAll.add(ticket.id);
             bucket.unfinishedTasks.push(ticket);
         }
 
-        const includeVendorTask =
-            (ticket.status === 'WAITING_VENDOR' && createdBeforeWeekEnd) ||
-            (isTicketVendorRelated(ticket) && (createdInWeek || vendorSentInWeek || completedThisWeek));
+        // 3. Việc gửi đối tác ngoài phát sinh / gửi đi / hoàn thành TRONG tuần
+        const includeVendorInWeek =
+            isTicketVendorRelated(ticket) && (createdInWeek || vendorSentInWeek || completedThisWeek);
 
-        if (includeVendorTask && !bucket.seenVendor.has(ticket.id)) {
+        if (includeVendorInWeek && !bucket.seenVendor.has(ticket.id)) {
             bucket.seenVendor.add(ticket.id);
-            bucket.seenAll.add(ticket.id);
+            bucket.seenInWeekAll.add(ticket.id);
             bucket.vendorTasks.push(ticket);
         }
 
+        // 4. Nhiệm vụ tập trung tạo / bắt đầu / hoàn thành TRONG tuần
         const focusHappenedInWeek =
-            completedThisWeek ||
-            createdInWeek ||
-            isTimestampInWeek(ticket.startedAt, range) ||
-            (UNFINISHED_STATUSES.has(ticket.status) && createdBeforeWeekEnd) ||
-            (ticket.status === 'WAITING_VENDOR' && createdBeforeWeekEnd);
+            createdInWeek || isTimestampInWeek(ticket.startedAt, range) || completedThisWeek;
 
         if (ticket.isFocusTask && focusHappenedInWeek && !bucket.seenFocus.has(ticket.id)) {
             bucket.seenFocus.add(ticket.id);
-            bucket.seenAll.add(ticket.id);
+            bucket.seenInWeekAll.add(ticket.id);
             bucket.focusTasks.push(ticket);
+        }
+
+        // 5. Tồn đọng TỪ CÁC TUẦN TRƯỚC (< 07:00 Thứ Hai đầu tuần) hiện vẫn chưa hoàn thành
+        if (createdBeforeWeek && isCurrentlyUnresolved && !bucket.seenBacklog.has(ticket.id)) {
+            bucket.seenBacklog.add(ticket.id);
+            bucket.backlogBeforeWeek.push(ticket);
         }
     });
 
     const summaries: StaffWeeklyReportSummary[] = [];
 
     buckets.forEach((b) => {
-        if (b.staffId === 'UNASSIGNED' && b.seenAll.size === 0) return;
+        if (b.staffId === 'UNASSIGNED' && b.seenInWeekAll.size === 0 && b.backlogBeforeWeek.length === 0) return;
 
         let totalMins = 0;
         let resolvedCalcCount = 0;
+        let completedFromBacklogCount = 0;
+
         b.completedInWeek.forEach((t) => {
+            if (dayjs(t.createdAt).valueOf() < startMs) {
+                completedFromBacklogCount += 1;
+            }
             const resolvedAt = getTicketResolvedTime(t);
             if (!resolvedAt) return;
             const startCalc = dayjs(t.startedAt || t.createdAt);
@@ -289,13 +307,13 @@ export function computeWeeklyBriefingSummaries(
         });
 
         const avgMins = resolvedCalcCount > 0 ? Math.round(totalMins / resolvedCalcCount) : 0;
-        const allTicketIds = new Set<string>();
+        const weekTicketIds = new Set<string>();
         let softwareCount = 0;
         let hardwareCount = 0;
 
         [...b.completedInWeek, ...b.unfinishedTasks, ...b.vendorTasks, ...b.focusTasks].forEach((t) => {
-            if (allTicketIds.has(t.id)) return;
-            allTicketIds.add(t.id);
+            if (weekTicketIds.has(t.id)) return;
+            weekTicketIds.add(t.id);
             if (t.category === 'HARDWARE') hardwareCount += 1;
             else softwareCount += 1;
         });
@@ -304,16 +322,26 @@ export function computeWeeklyBriefingSummaries(
         const vendorOverdueCount = waitingVendor.filter((t) => isTicketVendorOverdue(t)).length;
         const vendorDoneReportedCount = waitingVendor.filter((t) => getVendorStatusMeta(t).isDone).length;
 
+        const backlogVendorCount = b.backlogBeforeWeek.filter((t) => t.status === 'WAITING_VENDOR').length;
+        const backlogInternalCount = b.backlogBeforeWeek.length - backlogVendorCount;
+
+        // Sắp xếp tồn đọng theo ngày cũ nhất lên trước để dễ rà soát
+        b.backlogBeforeWeek.sort((x, y) => dayjs(x.createdAt).valueOf() - dayjs(y.createdAt).valueOf());
+
         summaries.push({
             staffId: b.staffId,
             staffName: b.staffName,
             isLeader: b.isLeader,
             isTeamLeader: b.isTeamLeader,
-            totalRelated: b.seenAll.size,
+            totalInWeekRelated: b.seenInWeekAll.size,
             completedInWeek: b.completedInWeek,
+            completedFromBacklogCount,
             unfinishedTasks: b.unfinishedTasks,
             vendorTasks: b.vendorTasks,
             focusTasks: b.focusTasks,
+            backlogBeforeWeek: b.backlogBeforeWeek,
+            backlogInternalCount,
+            backlogVendorCount,
             vendorWaitingCount: waitingVendor.length,
             vendorOverdueCount,
             vendorDoneReportedCount,
@@ -330,7 +358,10 @@ export function computeWeeklyBriefingSummaries(
         if (b.completedInWeek.length !== a.completedInWeek.length) {
             return b.completedInWeek.length - a.completedInWeek.length;
         }
-        return b.totalRelated - a.totalRelated;
+        if (b.totalInWeekRelated !== a.totalInWeekRelated) {
+            return b.totalInWeekRelated - a.totalInWeekRelated;
+        }
+        return b.backlogBeforeWeek.length - a.backlogBeforeWeek.length;
     });
 }
 
@@ -340,11 +371,16 @@ export function buildStaffBriefingText(
     deptMap: Map<string, string>
 ): string {
     const resolveDept = (maKhoa: string) => deptMap.get(maKhoa) || maKhoa;
+    const backlogClearedNote =
+        summary.completedFromBacklogCount > 0
+            ? ` — trong đó giải quyết xong ${summary.completedFromBacklogCount} việc tồn cũ`
+            : '';
+
     const lines: string[] = [
         `📊 BÁO CÁO GIAO BAN TUẦN — ${summary.staffName.toUpperCase()}`,
         `🕒 Kỳ báo cáo: ${range.label}`,
         `════════════════════════════`,
-        `1️⃣ VIỆC ĐÃ HOÀN THÀNH TRONG TUẦN: ${summary.completedInWeek.length} việc${summary.avgProcessDisplay !== 'N/A' ? ` (TB: ${summary.avgProcessDisplay}/việc)` : ''}`,
+        `1️⃣ HOÀN THÀNH TRONG TUẦN: ${summary.completedInWeek.length} việc${summary.avgProcessDisplay !== 'N/A' ? ` (TB: ${summary.avgProcessDisplay}/việc)` : ''}${backlogClearedNote}`,
     ];
 
     if (summary.completedInWeek.length === 0) {
@@ -360,7 +396,7 @@ export function buildStaffBriefingText(
     }
 
     lines.push(``);
-    lines.push(`2️⃣ VIỆC CHƯA HOÀN THÀNH / TỒN ĐỌNG: ${summary.unfinishedTasks.length} việc`);
+    lines.push(`2️⃣ CHƯA HOÀN THÀNH PHÁT SINH TRONG TUẦN: ${summary.unfinishedTasks.length} việc`);
     if (summary.unfinishedTasks.length === 0) {
         lines.push('   (Không có)');
     } else {
@@ -372,7 +408,7 @@ export function buildStaffBriefingText(
 
     lines.push(``);
     lines.push(
-        `3️⃣ VIỆC GỬI ĐỐI TÁC NGOÀI: ${summary.vendorTasks.length} việc` +
+        `3️⃣ GỬI ĐỐI TÁC NGOÀI TRONG TUẦN: ${summary.vendorTasks.length} việc` +
             (summary.vendorDoneReportedCount > 0 ? ` (✅ Đối tác báo xong: ${summary.vendorDoneReportedCount})` : '') +
             (summary.vendorOverdueCount > 0 ? ` (⚠️ Quá hạn: ${summary.vendorOverdueCount})` : '')
     );
@@ -394,7 +430,7 @@ export function buildStaffBriefingText(
     }
 
     lines.push(``);
-    lines.push(`4️⃣ NHIỆM VỤ TẬP TRUNG / ĐI KHOA PHÒNG: ${summary.focusTasks.length} việc`);
+    lines.push(`4️⃣ NHIỆM VỤ TẬP TRUNG TRONG TUẦN: ${summary.focusTasks.length} việc`);
     if (summary.focusTasks.length === 0) {
         lines.push('   (Không có)');
     } else {
@@ -402,6 +438,24 @@ export function buildStaffBriefingText(
             const st = t.status === 'RESOLVED' ? 'Đã xong' : 'Đang thực hiện';
             lines.push(`   ${idx + 1}. [${st}] ${t.ten_loi}`);
         });
+    }
+
+    lines.push(``);
+    lines.push(
+        `5️⃣ TỒN ĐỌNG TỪ CÁC TUẦN TRƯỚC CHƯA XONG: ${summary.backlogBeforeWeek.length} việc` +
+            (summary.backlogVendorCount > 0 ? ` (Gửi ngoài: ${summary.backlogVendorCount}, Nội bộ: ${summary.backlogInternalCount})` : '')
+    );
+    if (summary.backlogBeforeWeek.length === 0) {
+        lines.push('   (Không có việc tồn đọng cũ)');
+    } else {
+        summary.backlogBeforeWeek.slice(0, 15).forEach((t, idx) => {
+            const days = Math.max(1, dayjs().diff(dayjs(t.createdAt), 'day'));
+            const st = t.status === 'WAITING_VENDOR' ? `Gửi ${t.vendorName || 'đối tác'}` : t.status;
+            lines.push(`   ${idx + 1}. [Tồn ${days} ngày - ${st}] ${t.ten_loi} (${resolveDept(t.ma_khoa)})`);
+        });
+        if (summary.backlogBeforeWeek.length > 15) {
+            lines.push(`   ... và ${summary.backlogBeforeWeek.length - 15} việc tồn đọng cũ khác.`);
+        }
     }
 
     return lines.join('\n');
@@ -417,15 +471,15 @@ export function exportWeeklyBriefingExcel(
         STT: index + 1,
         'Nhân viên': s.staffName,
         'Chức vụ': s.isLeader ? 'Lãnh đạo' : s.isTeamLeader ? 'Tổ trưởng' : 'Kỹ thuật viên',
-        'Tổng việc liên quan': s.totalRelated,
-        'Đã hoàn thành (Tuần)': s.completedInWeek.length,
-        'Chưa hoàn thành': s.unfinishedTasks.length,
-        'Gửi đối tác ngoài': s.vendorTasks.length,
-        'Đối tác báo đã xong': s.vendorDoneReportedCount,
+        'Hoàn thành (Tuần)': s.completedInWeek.length,
+        'Chưa xong (Trong tuần)': s.unfinishedTasks.length,
+        'Gửi ngoài (Trong tuần)': s.vendorTasks.length,
+        'Tập trung (Trong tuần)': s.focusTasks.length,
+        'Tồn đọng từ tuần trước': s.backlogBeforeWeek.length,
+        'Tồn nội bộ cũ': s.backlogInternalCount,
+        'Tồn gửi ngoài cũ': s.backlogVendorCount,
+        'Đối tác báo xong': s.vendorDoneReportedCount,
         'Gửi ngoài quá hạn': s.vendorOverdueCount,
-        'Việc Tập trung / Đi khoa': s.focusTasks.length,
-        'Phần mềm': s.softwareCount,
-        'Phần cứng': s.hardwareCount,
         'TG xử lý TB': s.avgProcessDisplay,
     }));
 
@@ -447,15 +501,17 @@ export function exportWeeklyBriefingExcel(
                 'Trạng thái bên ngoài': t.status === 'WAITING_VENDOR' ? vMeta.label : '',
                 'Phản hồi đối tác': vResp,
                 'Thời gian tạo': dayjs(t.createdAt).format('DD/MM/YYYY HH:mm'),
+                'Số ngày tồn': t.status !== 'RESOLVED' ? Math.max(0, dayjs().diff(dayjs(t.createdAt), 'day')) : 0,
                 'Thời gian hoàn thành': resolvedAt ? dayjs(resolvedAt).format('DD/MM/YYYY HH:mm') : '',
                 'Ghi chú CNTT': t.it_note || '',
             });
         };
 
         s.completedInWeek.forEach((t) => pushRow('1. Hoàn thành trong tuần', t));
-        s.unfinishedTasks.forEach((t) => pushRow('2. Chưa hoàn thành', t));
-        s.vendorTasks.forEach((t) => pushRow('3. Việc gửi đối tác ngoài', t));
-        s.focusTasks.forEach((t) => pushRow('4. Nhiệm vụ tập trung', t));
+        s.unfinishedTasks.forEach((t) => pushRow('2. Chưa xong (Trong tuần)', t));
+        s.vendorTasks.forEach((t) => pushRow('3. Gửi đối tác ngoài (Trong tuần)', t));
+        s.focusTasks.forEach((t) => pushRow('4. Nhiệm vụ tập trung (Trong tuần)', t));
+        s.backlogBeforeWeek.forEach((t) => pushRow('5. Tồn đọng từ các tuần trước', t));
     });
 
     const wb = XLSX.utils.book_new();
@@ -465,4 +521,3 @@ export function exportWeeklyBriefingExcel(
     XLSX.utils.book_append_sheet(wb, wsDetail, 'ChiTietGiaoBan');
     XLSX.writeFile(wb, `GiaoBan_${targetDepartment}_${range.start.format('YYYYMMDD')}_${range.endExclusive.format('YYYYMMDD')}.xlsx`);
 }
-
