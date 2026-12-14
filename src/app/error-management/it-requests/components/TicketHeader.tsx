@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker, Modal } from 'antd';
-import { PlusOutlined, BugOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined, BarChartOutlined } from '@ant-design/icons';
+import { PlusOutlined, CarryOutOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined, BarChartOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 import dayjs, { Dayjs } from 'dayjs';
 
@@ -100,8 +100,8 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     return (
         <div className="flex flex-col sm:flex-row sm:justify-between items-start sm:items-center bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-100 gap-4">
             <div className="flex items-center gap-3 sm:gap-4">
-                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-red-50 text-red-600 rounded-xl flex items-center justify-center text-xl sm:text-2xl flex-shrink-0">
-                    <BugOutlined />
+                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-blue-50 text-blue-600 border border-blue-100 rounded-xl flex items-center justify-center text-xl sm:text-2xl flex-shrink-0">
+                    <CarryOutOutlined />
                 </div>
                 <div>
                     <h1 className="text-xl sm:text-2xl font-bold text-slate-800 m-0">{title}</h1>
