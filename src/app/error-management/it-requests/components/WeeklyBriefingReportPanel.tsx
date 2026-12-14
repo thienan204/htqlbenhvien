@@ -73,6 +73,11 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
         () => getHospitalWeekRange(weekOffset, shiftMorningStart),
         [weekOffset, shiftMorningStart]
     );
+    const startLabel = weekRange.start.format('DD/MM');
+    const prevWeekStartMs = useMemo(() => weekRange.start.subtract(7, 'day').valueOf(), [weekRange]);
+    const isViewingLastWeek = weekOffset === -1;
+    const unfinishedTitleShort = isViewingLastWeek ? 'Tồn tuần vừa xong' : 'Chưa xong (Tuần)';
+    const backlogTitleShort = `Tồn còn lại (< ${startLabel})`;
 
     const deptMap = useMemo(
         () => new Map(departments.map((d) => [d.ma_khoa, d.ten_khoa])),
@@ -182,10 +187,10 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             ),
         },
         {
-            title: 'Chưa xong (Tuần)',
+            title: unfinishedTitleShort,
             key: 'unfinished',
             align: 'center' as const,
-            width: 125,
+            width: 140,
             render: (_: unknown, record: StaffWeeklyReportSummary) => (
                 <Tag color={record.unfinishedTasks.length > 0 ? 'error' : 'default'} className="m-0 font-bold text-xs px-2">
                     ⏳ {record.unfinishedTasks.length}
@@ -232,13 +237,13 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
         },
         {
             title: (
-                <Tooltip title="Các việc phát sinh từ những tuần trước mốc 07:00 Thứ Hai đầu tuần mà hiện vẫn chưa xong">
-                    <span className="cursor-help text-amber-800">📌 Tồn tuần trước</span>
+                <Tooltip title={`Toàn bộ việc còn lại từ trước 07:00 ${startLabel} đến nay vẫn chưa xong`}>
+                    <span className="cursor-help text-amber-800">📌 {backlogTitleShort}</span>
                 </Tooltip>
             ),
             key: 'backlog',
             align: 'center' as const,
-            width: 135,
+            width: 155,
             render: (_: unknown, record: StaffWeeklyReportSummary) => (
                 <Tag color={record.backlogBeforeWeek.length > 0 ? 'volcano' : 'default'} className="m-0 font-bold text-xs px-2">
                     📌 {record.backlogBeforeWeek.length}
@@ -261,7 +266,13 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
             key: 'issue',
             width: 300,
             render: (_: unknown, record: BriefingTicketItem) => {
-                const isClearedFromOldWeek = mode === 'completed' && dayjs(record.createdAt).valueOf() < weekRange.start.valueOf();
+                const createdMs = dayjs(record.createdAt).valueOf();
+                const isClearedFromOldWeek = mode === 'completed' && createdMs < weekRange.start.valueOf();
+                const isBacklogFromLastWeek =
+                    mode === 'backlog' &&
+                    weekOffset === 0 &&
+                    createdMs >= prevWeekStartMs &&
+                    createdMs < weekRange.start.valueOf();
                 return (
                     <div className="space-y-1 min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -272,7 +283,10 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                                 <Tag color="gold" className="m-0 text-[10px] font-semibold">🎯 Tập trung</Tag>
                             )}
                             {isClearedFromOldWeek && (
-                                <Tag color="purple" className="m-0 text-[10px] font-semibold">📌 Xử lý tồn tuần cũ</Tag>
+                                <Tag color="purple" className="m-0 text-[10px] font-semibold">📌 Xử lý tồn cũ</Tag>
+                            )}
+                            {isBacklogFromLastWeek && (
+                                <Tag color="orange" className="m-0 text-[10px] font-semibold">📌 Tồn tuần vừa xong</Tag>
                             )}
                             {record.ma_ba && (
                                 <Tag color="geekblue" className="m-0 text-[10px] font-mono">{record.ma_ba}</Tag>
@@ -455,7 +469,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                 </Card>
                 <Card className="rounded-xl border-rose-200 bg-rose-50/50 shadow-2xs" styles={{ body: { padding: '14px' } }}>
                     <Statistic
-                        title={<span className="text-xs font-semibold text-rose-800">Chưa xong (Trong tuần)</span>}
+                        title={<span className="text-xs font-semibold text-rose-800">{unfinishedTitleShort}</span>}
                         value={totals.unfinished}
                         prefix={<ClockCircleOutlined className="text-rose-600" />}
                         styles={{ content: { color: '#e11d48', fontWeight: 'bold', fontSize: 22 } }}
@@ -486,7 +500,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                 </Card>
                 <Card className="col-span-2 sm:col-span-1 rounded-xl border-orange-300 bg-orange-50/70 shadow-2xs" styles={{ body: { padding: '14px' } }}>
                     <Statistic
-                        title={<span className="text-xs font-semibold text-orange-900">📌 Tồn từ tuần trước</span>}
+                        title={<span className="text-xs font-semibold text-orange-900">📌 {backlogTitleShort}</span>}
                         value={totals.backlog}
                         prefix={<HistoryOutlined className="text-orange-600" />}
                         styles={{ content: { color: '#c2410c', fontWeight: 'bold', fontSize: 22 } }}
@@ -571,7 +585,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                             },
                             {
                                 key: 'unfinished',
-                                label: `⏳ Chưa xong trong tuần (${selectedSummary.unfinishedTasks.length})`,
+                                label: `⏳ ${unfinishedTitleShort} (${selectedSummary.unfinishedTasks.length})`,
                                 children: selectedSummary.unfinishedTasks.length > 0 ? (
                                     <Table
                                         dataSource={selectedSummary.unfinishedTasks}
@@ -619,7 +633,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                             },
                             {
                                 key: 'backlog',
-                                label: `📌 Tồn từ tuần trước (${selectedSummary.backlogBeforeWeek.length})`,
+                                label: `📌 ${backlogTitleShort} (${selectedSummary.backlogBeforeWeek.length})`,
                                 children: selectedSummary.backlogBeforeWeek.length > 0 ? (
                                     <Table
                                         dataSource={selectedSummary.backlogBeforeWeek}
@@ -630,7 +644,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                                         scroll={{ x: 820 }}
                                     />
                                 ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không còn công việc tồn đọng từ các tuần trước!" />
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`Không còn công việc tồn đọng trước ${startLabel}!`} />
                                 ),
                             },
                         ]}

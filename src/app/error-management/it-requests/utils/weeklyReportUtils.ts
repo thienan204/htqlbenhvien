@@ -375,6 +375,12 @@ export function buildStaffBriefingText(
         summary.completedFromBacklogCount > 0
             ? ` — trong đó giải quyết xong ${summary.completedFromBacklogCount} việc tồn cũ`
             : '';
+    const startLabel = range.start.format('DD/MM');
+    const prevWeekStart = range.start.subtract(7, 'day');
+    const unfinishedTitle =
+        range.weekOffset === -1
+            ? `2️⃣ TỒN TUẦN VỪA XONG (${startLabel} - ${range.endExclusive.format('DD/MM')})`
+            : `2️⃣ CHƯA XONG PHÁT SINH TRONG TUẦN`;
 
     const lines: string[] = [
         `📊 BÁO CÁO GIAO BAN TUẦN — ${summary.staffName.toUpperCase()}`,
@@ -396,7 +402,7 @@ export function buildStaffBriefingText(
     }
 
     lines.push(``);
-    lines.push(`2️⃣ CHƯA HOÀN THÀNH PHÁT SINH TRONG TUẦN: ${summary.unfinishedTasks.length} việc`);
+    lines.push(`${unfinishedTitle}: ${summary.unfinishedTasks.length} việc`);
     if (summary.unfinishedTasks.length === 0) {
         lines.push('   (Không có)');
     } else {
@@ -442,19 +448,24 @@ export function buildStaffBriefingText(
 
     lines.push(``);
     lines.push(
-        `5️⃣ TỒN ĐỌNG TỪ CÁC TUẦN TRƯỚC CHƯA XONG: ${summary.backlogBeforeWeek.length} việc` +
+        `5️⃣ TỒN CÒN LẠI (TRƯỚC ${startLabel}): ${summary.backlogBeforeWeek.length} việc` +
             (summary.backlogVendorCount > 0 ? ` (Gửi ngoài: ${summary.backlogVendorCount}, Nội bộ: ${summary.backlogInternalCount})` : '')
     );
     if (summary.backlogBeforeWeek.length === 0) {
-        lines.push('   (Không có việc tồn đọng cũ)');
+        lines.push('   (Không có việc tồn còn lại)');
     } else {
         summary.backlogBeforeWeek.slice(0, 15).forEach((t, idx) => {
+            const createdMs = dayjs(t.createdAt).valueOf();
             const days = Math.max(1, dayjs().diff(dayjs(t.createdAt), 'day'));
+            const originTag =
+                range.weekOffset === 0 && createdMs >= prevWeekStart.valueOf()
+                    ? 'Tồn tuần vừa xong'
+                    : `Tồn ${days} ngày`;
             const st = t.status === 'WAITING_VENDOR' ? `Gửi ${t.vendorName || 'đối tác'}` : t.status;
-            lines.push(`   ${idx + 1}. [Tồn ${days} ngày - ${st}] ${t.ten_loi} (${resolveDept(t.ma_khoa)})`);
+            lines.push(`   ${idx + 1}. [${originTag} - ${st}] ${t.ten_loi} (${resolveDept(t.ma_khoa)})`);
         });
         if (summary.backlogBeforeWeek.length > 15) {
-            lines.push(`   ... và ${summary.backlogBeforeWeek.length - 15} việc tồn đọng cũ khác.`);
+            lines.push(`   ... và ${summary.backlogBeforeWeek.length - 15} việc tồn còn lại khác.`);
         }
     }
 
@@ -467,15 +478,19 @@ export function exportWeeklyBriefingExcel(
     deptMap: Map<string, string>,
     targetDepartment: string = 'CNTT'
 ): void {
+    const startLabel = range.start.format('DD/MM');
+    const unfinishedColName = range.weekOffset === -1 ? 'Tồn tuần vừa xong' : 'Chưa xong (Trong tuần)';
+    const backlogColName = `Tồn còn lại (trước ${startLabel})`;
+
     const summaryRows = summaries.map((s, index) => ({
         STT: index + 1,
         'Nhân viên': s.staffName,
         'Chức vụ': s.isLeader ? 'Lãnh đạo' : s.isTeamLeader ? 'Tổ trưởng' : 'Kỹ thuật viên',
         'Hoàn thành (Tuần)': s.completedInWeek.length,
-        'Chưa xong (Trong tuần)': s.unfinishedTasks.length,
+        [unfinishedColName]: s.unfinishedTasks.length,
         'Gửi ngoài (Trong tuần)': s.vendorTasks.length,
         'Tập trung (Trong tuần)': s.focusTasks.length,
-        'Tồn đọng từ tuần trước': s.backlogBeforeWeek.length,
+        [backlogColName]: s.backlogBeforeWeek.length,
         'Tồn nội bộ cũ': s.backlogInternalCount,
         'Tồn gửi ngoài cũ': s.backlogVendorCount,
         'Đối tác báo xong': s.vendorDoneReportedCount,
@@ -508,10 +523,10 @@ export function exportWeeklyBriefingExcel(
         };
 
         s.completedInWeek.forEach((t) => pushRow('1. Hoàn thành trong tuần', t));
-        s.unfinishedTasks.forEach((t) => pushRow('2. Chưa xong (Trong tuần)', t));
+        s.unfinishedTasks.forEach((t) => pushRow(`2. ${unfinishedColName}`, t));
         s.vendorTasks.forEach((t) => pushRow('3. Gửi đối tác ngoài (Trong tuần)', t));
         s.focusTasks.forEach((t) => pushRow('4. Nhiệm vụ tập trung (Trong tuần)', t));
-        s.backlogBeforeWeek.forEach((t) => pushRow('5. Tồn đọng từ các tuần trước', t));
+        s.backlogBeforeWeek.forEach((t) => pushRow(`5. ${backlogColName}`, t));
     });
 
     const wb = XLSX.utils.book_new();
