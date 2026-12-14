@@ -14,6 +14,8 @@ import {
     ReloadOutlined,
     CalendarOutlined,
     UserOutlined,
+    TeamOutlined,
+    ArrowLeftOutlined,
     HistoryOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -67,6 +69,7 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
 }) => {
     const [weekOffset, setWeekOffset] = useState<number>(-1); // Mặc định: Tuần trước
     const [selectedStaffId, setSelectedStaffId] = useState<string | null>(defaultStaffId);
+    const [activeViewTab, setActiveViewTab] = useState<'summary' | 'detail'>('summary');
     const [activeDetailTab, setActiveDetailTab] = useState<string>('completed');
 
     const weekRange = useMemo(
@@ -508,149 +511,199 @@ export const WeeklyBriefingReportPanel: React.FC<WeeklyBriefingReportPanelProps>
                 </Card>
             </div>
 
-            {/* Bảng tổng hợp theo từng nhân viên (bấm vào từng hàng để báo cáo) */}
-            <Card
-                title={
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                        <span className="text-sm font-bold text-slate-800">
-                            Tổng hợp theo Nhân viên ({staffSummaries.length} người) — Bấm vào nhân viên để xem chi tiết báo cáo
+            {/* 2 Tab chính trên cùng (Chuẩn Tabs type="card"): Bảng tổng hợp nhân viên | Chi tiết từng nhân viên */}
+            <Tabs
+                type="card"
+                activeKey={activeViewTab}
+                onChange={(key) => setActiveViewTab(key as 'summary' | 'detail')}
+                tabBarExtraContent={
+                    activeViewTab === 'summary' ? (
+                        <span className="text-xs text-slate-500 hidden sm:inline">
+                            💡 Bấm trực tiếp vào nhân viên trong bảng để mở chi tiết báo cáo
                         </span>
-                    </div>
+                    ) : selectedSummary ? (
+                        <Button
+                            size="small"
+                            type="default"
+                            icon={<CopyOutlined />}
+                            onClick={handleCopyStaffReport}
+                            className="text-xs font-medium text-blue-700 border-blue-300 bg-blue-50 hover:!bg-blue-100"
+                        >
+                            Copy báo cáo đọc họp / Zalo
+                        </Button>
+                    ) : null
                 }
-                className="rounded-2xl border-slate-200 shadow-2xs overflow-hidden"
-                styles={{ body: { padding: 0 } }}
-            >
-                <Table
-                    dataSource={staffSummaries}
-                    columns={summaryColumns}
-                    rowKey="staffId"
-                    pagination={false}
-                    size="small"
-                    scroll={{ x: 760 }}
-                    onRow={(record) => ({
-                        onClick: () => setSelectedStaffId(record.staffId),
-                        className: `cursor-pointer transition-colors ${
-                            record.staffId === selectedSummary?.staffId ? 'bg-blue-50/90' : 'hover:bg-slate-50'
-                        }`,
-                    })}
-                />
-            </Card>
-
-            {/* Chi tiết báo cáo của nhân viên đang chọn (Chuẩn Tabs type="card") */}
-            {selectedSummary ? (
-                <Card
-                    className="rounded-2xl border-blue-200 shadow-xs"
-                    title={
-                        <div className="flex flex-wrap items-center justify-between gap-2 py-1">
-                            <div className="flex items-center gap-2">
-                                <UserOutlined className="text-blue-600" />
-                                <span className="font-bold text-sm sm:text-base text-slate-800">
-                                    Chi tiết báo cáo: {selectedSummary.staffName}
-                                </span>
-                                <Tag color="blue" className="m-0 text-xs">{weekRange.shortTitle}</Tag>
-                            </div>
-                            <Button
-                                size="small"
-                                type="default"
-                                icon={<CopyOutlined />}
-                                onClick={handleCopyStaffReport}
-                                className="text-xs font-medium text-blue-700 border-blue-300 bg-blue-50 hover:!bg-blue-100"
+                items={[
+                    {
+                        key: 'summary',
+                        label: (
+                            <span className="flex items-center gap-1.5 font-semibold px-1">
+                                <TeamOutlined />
+                                <span>Tổng hợp theo Nhân viên ({staffSummaries.length})</span>
+                            </span>
+                        ),
+                        children: (
+                            <Card
+                                className="rounded-2xl border-slate-200 shadow-2xs overflow-hidden"
+                                styles={{ body: { padding: 0 } }}
                             >
-                                Copy báo cáo đọc họp / Zalo
-                            </Button>
-                        </div>
-                    }
-                    styles={{ body: { padding: '14px 16px' } }}
-                >
-                    <Tabs
-                        type="card"
-                        activeKey={activeDetailTab}
-                        onChange={setActiveDetailTab}
-                        items={[
-                            {
-                                key: 'completed',
-                                label: `✅ Hoàn thành (${selectedSummary.completedInWeek.length})`,
-                                children: selectedSummary.completedInWeek.length > 0 ? (
-                                    <Table
-                                        dataSource={selectedSummary.completedInWeek}
-                                        columns={buildDetailColumns('completed')}
-                                        rowKey="id"
-                                        size="small"
-                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                                        scroll={{ x: 650 }}
-                                    />
-                                ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc hoàn thành trong khung tuần này" />
-                                ),
-                            },
-                            {
-                                key: 'unfinished',
-                                label: `⏳ ${unfinishedTitleShort} (${selectedSummary.unfinishedTasks.length})`,
-                                children: selectedSummary.unfinishedTasks.length > 0 ? (
-                                    <Table
-                                        dataSource={selectedSummary.unfinishedTasks}
-                                        columns={buildDetailColumns('unfinished')}
-                                        rowKey="id"
-                                        size="small"
-                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                                        scroll={{ x: 650 }}
-                                    />
-                                ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc mới phát sinh trong tuần đang dở dang" />
-                                ),
-                            },
-                            {
-                                key: 'vendor',
-                                label: `🏢 Gửi ngoài tuần (${selectedSummary.vendorTasks.length})`,
-                                children: selectedSummary.vendorTasks.length > 0 ? (
-                                    <Table
-                                        dataSource={selectedSummary.vendorTasks}
-                                        columns={buildDetailColumns('vendor')}
-                                        rowKey="id"
-                                        size="small"
-                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                                        scroll={{ x: 820 }}
-                                    />
-                                ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc gửi đối tác ngoài phát sinh trong tuần" />
-                                ),
-                            },
-                            {
-                                key: 'focus',
-                                label: `🎯 Tập trung tuần (${selectedSummary.focusTasks.length})`,
-                                children: selectedSummary.focusTasks.length > 0 ? (
-                                    <Table
-                                        dataSource={selectedSummary.focusTasks}
-                                        columns={buildDetailColumns('focus')}
-                                        rowKey="id"
-                                        size="small"
-                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                                        scroll={{ x: 650 }}
-                                    />
-                                ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có nhiệm vụ tập trung phát sinh trong tuần" />
-                                ),
-                            },
-                            {
-                                key: 'backlog',
-                                label: `📌 ${backlogTitleShort} (${selectedSummary.backlogBeforeWeek.length})`,
-                                children: selectedSummary.backlogBeforeWeek.length > 0 ? (
-                                    <Table
-                                        dataSource={selectedSummary.backlogBeforeWeek}
-                                        columns={buildDetailColumns('backlog')}
-                                        rowKey="id"
-                                        size="small"
-                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                                        scroll={{ x: 820 }}
-                                    />
-                                ) : (
-                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`Không còn công việc tồn đọng trước ${startLabel}!`} />
-                                ),
-                            },
-                        ]}
-                    />
-                </Card>
-            ) : null}
+                                <Table
+                                    dataSource={staffSummaries}
+                                    columns={summaryColumns}
+                                    rowKey="staffId"
+                                    pagination={false}
+                                    size="small"
+                                    scroll={{ x: 760 }}
+                                    onRow={(record) => ({
+                                        onClick: () => {
+                                            setSelectedStaffId(record.staffId);
+                                            setActiveViewTab('detail');
+                                        },
+                                        className: `cursor-pointer transition-colors ${
+                                            record.staffId === selectedSummary?.staffId ? 'bg-blue-50/90' : 'hover:bg-slate-50'
+                                        }`,
+                                    })}
+                                />
+                            </Card>
+                        ),
+                    },
+                    {
+                        key: 'detail',
+                        label: (
+                            <span className="flex items-center gap-1.5 font-semibold px-1">
+                                <UserOutlined />
+                                <span>Chi tiết: {selectedSummary ? selectedSummary.staffName : 'Nhân viên'}</span>
+                            </span>
+                        ),
+                        children: selectedSummary ? (
+                            <Card
+                                className="rounded-2xl border-blue-200 shadow-xs"
+                                styles={{ body: { padding: '14px 16px' } }}
+                            >
+                                {/* Thanh chuyển nhanh giữa các nhân viên ngay trên đỉnh */}
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <Button
+                                            size="small"
+                                            icon={<ArrowLeftOutlined />}
+                                            onClick={() => setActiveViewTab('summary')}
+                                            className="text-xs font-medium"
+                                        >
+                                            Bảng tổng hợp
+                                        </Button>
+                                        <span className="text-slate-300 mx-0.5">|</span>
+                                        {staffSummaries.map((s) => {
+                                            const isCurrent = s.staffId === selectedSummary.staffId;
+                                            return (
+                                                <Button
+                                                    key={s.staffId}
+                                                    size="small"
+                                                    type={isCurrent ? 'primary' : 'default'}
+                                                    onClick={() => setSelectedStaffId(s.staffId)}
+                                                    className={`text-xs rounded-lg ${isCurrent ? 'font-semibold' : 'text-slate-600'}`}
+                                                >
+                                                    {s.staffName}
+                                                </Button>
+                                            );
+                                        })}
+                                    </div>
+                                    <Tag color="blue" className="m-0 text-xs">{weekRange.shortTitle}</Tag>
+                                </div>
+
+                                <Tabs
+                                    type="card"
+                                    activeKey={activeDetailTab}
+                                    onChange={setActiveDetailTab}
+                                    items={[
+                                        {
+                                            key: 'completed',
+                                            label: `✅ Hoàn thành (${selectedSummary.completedInWeek.length})`,
+                                            children: selectedSummary.completedInWeek.length > 0 ? (
+                                                <Table
+                                                    dataSource={selectedSummary.completedInWeek}
+                                                    columns={buildDetailColumns('completed')}
+                                                    rowKey="id"
+                                                    size="small"
+                                                    pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                                    scroll={{ x: 650 }}
+                                                />
+                                            ) : (
+                                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc hoàn thành trong khung tuần này" />
+                                            ),
+                                        },
+                                        {
+                                            key: 'unfinished',
+                                            label: `⏳ ${unfinishedTitleShort} (${selectedSummary.unfinishedTasks.length})`,
+                                            children: selectedSummary.unfinishedTasks.length > 0 ? (
+                                                <Table
+                                                    dataSource={selectedSummary.unfinishedTasks}
+                                                    columns={buildDetailColumns('unfinished')}
+                                                    rowKey="id"
+                                                    size="small"
+                                                    pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                                    scroll={{ x: 650 }}
+                                                />
+                                            ) : (
+                                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc mới phát sinh trong tuần đang dở dang" />
+                                            ),
+                                        },
+                                        {
+                                            key: 'vendor',
+                                            label: `🏢 Gửi ngoài tuần (${selectedSummary.vendorTasks.length})`,
+                                            children: selectedSummary.vendorTasks.length > 0 ? (
+                                                <Table
+                                                    dataSource={selectedSummary.vendorTasks}
+                                                    columns={buildDetailColumns('vendor')}
+                                                    rowKey="id"
+                                                    size="small"
+                                                    pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                                    scroll={{ x: 820 }}
+                                                />
+                                            ) : (
+                                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có việc gửi đối tác ngoài phát sinh trong tuần" />
+                                            ),
+                                        },
+                                        {
+                                            key: 'focus',
+                                            label: `🎯 Tập trung tuần (${selectedSummary.focusTasks.length})`,
+                                            children: selectedSummary.focusTasks.length > 0 ? (
+                                                <Table
+                                                    dataSource={selectedSummary.focusTasks}
+                                                    columns={buildDetailColumns('focus')}
+                                                    rowKey="id"
+                                                    size="small"
+                                                    pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                                    scroll={{ x: 650 }}
+                                                />
+                                            ) : (
+                                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có nhiệm vụ tập trung phát sinh trong tuần" />
+                                            ),
+                                        },
+                                        {
+                                            key: 'backlog',
+                                            label: `📌 ${backlogTitleShort} (${selectedSummary.backlogBeforeWeek.length})`,
+                                            children: selectedSummary.backlogBeforeWeek.length > 0 ? (
+                                                <Table
+                                                    dataSource={selectedSummary.backlogBeforeWeek}
+                                                    columns={buildDetailColumns('backlog')}
+                                                    rowKey="id"
+                                                    size="small"
+                                                    pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                                    scroll={{ x: 820 }}
+                                                />
+                                            ) : (
+                                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`Không còn công việc tồn đọng trước ${startLabel}!`} />
+                                            ),
+                                        },
+                                    ]}
+                                />
+                            </Card>
+                        ) : (
+                            <Empty description="Chưa có dữ liệu nhân viên" />
+                        ),
+                    },
+                ]}
+            />
         </div>
     );
 };
