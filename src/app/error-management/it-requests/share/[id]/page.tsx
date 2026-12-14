@@ -21,6 +21,8 @@ import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { VendorShareChatSection } from './VendorShareChatSection';
+import { VendorConfirmDoneModal } from '../../components/VendorConfirmDoneModal';
+import { getVendorStatusMeta } from '@/lib/vendorStatus';
 
 export default function TicketSharePage() {
     const params = useParams();
@@ -31,6 +33,7 @@ export default function TicketSharePage() {
     const [error, setError] = useState<string | null>(null);
     const [isChatOpen, setIsChatOpen] = useState(false);
     const [chatCount, setChatCount] = useState(0);
+    const [isConfirmDoneOpen, setIsConfirmDoneOpen] = useState(false);
 
     const fetchTicket = async () => {
         if (!id) return;
@@ -116,6 +119,7 @@ export default function TicketSharePage() {
         ...(ticket.dynamicFiles || []),
         ...(ticket.it_images || [])
     ]));
+    const vendorMeta = getVendorStatusMeta(ticket);
 
     let isOverdue = false;
     let overdueDays = 0;
@@ -153,6 +157,16 @@ export default function TicketSharePage() {
                     </div>
 
                     <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+                        {ticket.status !== 'RESOLVED' && !vendorMeta.isDone && (
+                            <Button
+                                type="primary"
+                                icon={<CheckCircleOutlined />}
+                                onClick={() => setIsConfirmDoneOpen(true)}
+                                className="flex-1 sm:flex-initial rounded-xl text-xs font-bold !bg-emerald-600 hover:!bg-emerald-700 !border-emerald-600 shadow-xs"
+                            >
+                                Đã xử lý xong
+                            </Button>
+                        )}
                         <Badge count={chatCount} size="small" offset={[-4, 2]}>
                             <Button
                                 type="default"
@@ -200,6 +214,10 @@ export default function TicketSharePage() {
                             <span className="bg-green-500 text-white font-bold px-3 py-1 rounded-full text-xs flex items-center gap-1 shadow-xs">
                                 <CheckCircleOutlined /> Đã hoàn thành
                             </span>
+                        ) : vendorMeta.isDone ? (
+                            <span className="bg-emerald-600 text-white font-bold px-3 py-1 rounded-full text-xs flex items-center gap-1 shadow-xs">
+                                <CheckCircleOutlined /> {vendorMeta.shortLabel}
+                            </span>
                         ) : isOverdue ? (
                             <span className="bg-red-600 text-white font-bold px-3 py-1 rounded-full text-xs animate-pulse flex items-center gap-1 shadow-xs">
                                 ⚠️ Quá hạn {overdueDays} ngày
@@ -222,6 +240,48 @@ export default function TicketSharePage() {
                         )}
                     </div>
                 </div>
+
+                {/* Banner xác nhận tiến độ bên đối tác ngoài */}
+                {ticket.status !== 'RESOLVED' && (
+                    vendorMeta.isDone ? (
+                        <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="space-y-1 text-xs sm:text-sm text-emerald-950">
+                                <div className="font-bold flex items-center gap-1.5 text-emerald-700">
+                                    <CheckCircleOutlined className="text-base" />
+                                    <span>Đơn vị đối tác đã xác nhận xử lý xong (Đang chờ CNTT Bệnh viện nghiệm thu)</span>
+                                </div>
+                                <div className="text-xs text-emerald-800">
+                                    {vendorMeta.updatedBy && <span>Người xác nhận: <strong>{vendorMeta.updatedBy}</strong></span>}
+                                    {vendorMeta.updatedAt && (
+                                        <span className="ml-2">• Lúc {dayjs(vendorMeta.updatedAt).format('DD/MM/YYYY HH:mm')}</span>
+                                    )}
+                                </div>
+                                {ticket.vendorResponse && (
+                                    <div className="mt-1 bg-white/90 border border-emerald-200 rounded-xl px-3 py-2 text-xs text-slate-800">
+                                        <strong>Phản hồi đã gửi:</strong> {renderTextWithLinks(ticket.vendorResponse)}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="bg-white border border-emerald-200 rounded-2xl p-3.5 sm:p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="text-xs sm:text-sm text-slate-700">
+                                <div className="font-bold text-slate-800">Xác nhận kết quả xử lý từ đơn vị đối tác</div>
+                                <div className="text-xs text-slate-500 mt-0.5">
+                                    Sau khi khắc phục xong sự cố, đối tác vui lòng bấm nút bên cạnh để báo Bệnh viện kiểm tra.
+                                </div>
+                            </div>
+                            <Button
+                                type="primary"
+                                icon={<CheckCircleOutlined />}
+                                onClick={() => setIsConfirmDoneOpen(true)}
+                                className="rounded-xl text-xs font-bold !bg-emerald-600 hover:!bg-emerald-700 !border-emerald-600 shrink-0"
+                            >
+                                Đã xử lý xong
+                            </Button>
+                        </div>
+                    )
+                )}
 
                 {/* Kế hoạch & Yêu cầu kỹ thuật từ phòng CNTT */}
                 <Card 
@@ -345,6 +405,18 @@ export default function TicketSharePage() {
                     onClose={() => setIsChatOpen(false)}
                     ticket={ticket}
                     onCountChange={setChatCount}
+                />
+
+                <VendorConfirmDoneModal
+                    open={isConfirmDoneOpen}
+                    ticket={ticket}
+                    onCancel={() => setIsConfirmDoneOpen(false)}
+                    onSuccess={(updatedData) => {
+                        setIsConfirmDoneOpen(false);
+                        if (updatedData) {
+                            setTicket((prev: any) => (prev ? { ...prev, ...updatedData } : prev));
+                        }
+                    }}
                 />
 
                 {/* Nút Chat nổi ở góc phải dưới để luôn mở nhanh Drawer trao đổi */}

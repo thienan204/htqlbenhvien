@@ -40,6 +40,9 @@ import { getBasePath } from '@/utils/config';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { getDefaultPagination } from '@/utils/pagination';
 import { getTicketShareUrl } from '@/app/error-management/it-requests/utils/shareUtils';
+import { getVendorStatusMeta } from '@/lib/vendorStatus';
+import { VendorExternalStatusTag } from '@/app/error-management/it-requests/components/VendorExternalStatusTag';
+import { VendorConfirmDoneModal, VendorConfirmDoneTarget } from '@/app/error-management/it-requests/components/VendorConfirmDoneModal';
 
 interface SharedVendorInfo {
     id: string;
@@ -69,6 +72,9 @@ interface SharedVendorTicket {
     vendorSentAt?: string | null;
     vendorExpectedReturnAt?: string | null;
     vendorResponse?: string | null;
+    vendorStatus?: string | null;
+    vendorStatusUpdatedAt?: string | null;
+    vendorStatusUpdatedBy?: string | null;
     it_note?: string | null;
     dynamicFiles?: string[];
     it_images?: string[];
@@ -106,6 +112,7 @@ function VendorTasksShareContent() {
     const [statusFilter, setStatusFilter] = useState<StatusFilterType>(initialStatus);
     const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
     const [searchKeyword, setSearchKeyword] = useState<string>('');
+    const [confirmDoneTarget, setConfirmDoneTarget] = useState<VendorConfirmDoneTarget | null>(null);
 
     useEffect(() => {
         const paramStatus = (searchParams.get('status') || 'ALL').toUpperCase();
@@ -242,6 +249,9 @@ function VendorTasksShareContent() {
                     <Tag color="orange" className="font-semibold m-0 inline-flex items-center gap-1">
                         <ClockCircleOutlined /> Chờ đối tác xử lý
                     </Tag>
+                    <div>
+                        <VendorExternalStatusTag ticket={record} compact />
+                    </div>
                     {record.vendorExpectedReturnAt ? (
                         <>
                             <div className="text-xs text-slate-600 flex items-center gap-1">
@@ -406,8 +416,25 @@ function VendorTasksShareContent() {
             fixed: 'right' as const,
             render: (_: any, record: SharedVendorTicket) => {
                 const detailUrl = getTicketShareUrl(record.id);
+                const vendorMeta = getVendorStatusMeta(record);
                 return (
                     <div className="flex flex-col gap-1.5 items-center">
+                        {record.status === 'WAITING_VENDOR' && !vendorMeta.isDone && (
+                            <Button
+                                size="small"
+                                type="primary"
+                                icon={<CheckCircleOutlined />}
+                                onClick={() => setConfirmDoneTarget({
+                                    id: record.id,
+                                    ten_loi: record.ten_loi,
+                                    vendorName: record.vendorName,
+                                    vendorResponse: record.vendorResponse,
+                                })}
+                                className="w-full text-xs font-semibold !bg-emerald-600 hover:!bg-emerald-700 !border-emerald-600"
+                            >
+                                Đã xong
+                            </Button>
+                        )}
                         <Button
                             size="small"
                             type="primary"
@@ -671,6 +698,21 @@ function VendorTasksShareContent() {
                     <div>Hệ thống Quản lý Sự cố & Yêu cầu Kỹ thuật • Bệnh viện Đa khoa tỉnh Lạng Sơn</div>
                     <div>Thôn Đại Sơn, Xã Hợp Thành, Thành phố Lạng Sơn, Tỉnh Lạng Sơn</div>
                 </div>
+
+                <VendorConfirmDoneModal
+                    open={Boolean(confirmDoneTarget)}
+                    ticket={confirmDoneTarget}
+                    onCancel={() => setConfirmDoneTarget(null)}
+                    onSuccess={(updatedData) => {
+                        const targetId = confirmDoneTarget?.id;
+                        setConfirmDoneTarget(null);
+                        if (targetId && updatedData) {
+                            setTickets(prev =>
+                                prev.map(t => (t.id === targetId ? { ...t, ...updatedData } : t))
+                            );
+                        }
+                    }}
+                />
             </div>
         </div>
     );

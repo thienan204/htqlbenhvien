@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
+import { getCurrentUser } from '@/actions/auth';
+import { VENDOR_STATUS_META } from '@/lib/vendorStatus';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -76,6 +78,10 @@ export async function GET(
             vendorTicketCode: ticket.vendorTicketCode,
             vendorSentAt: ticket.vendorSentAt,
             vendorExpectedReturnAt: ticket.vendorExpectedReturnAt,
+            vendorResponse: dynamic.vendorResponse || dynamic['Phản hồi của đối tác'] || null,
+            vendorStatus: dynamic.vendorStatus || 'IN_PROCESSING',
+            vendorStatusUpdatedAt: dynamic.vendorStatusUpdatedAt || null,
+            vendorStatusUpdatedBy: dynamic.vendorStatusUpdatedBy || null,
             it_note: ticket.it_note,
             dynamicFiles,
             it_images: itImages,
@@ -90,5 +96,100 @@ export async function GET(
     } catch (error: any) {
         console.error('Lỗi lấy thông tin phiếu chia sẻ:', error);
         return NextResponse.json({ error: 'Lỗi máy chủ' }, { status: 500 });
+    }
+}
+
+export async function PATCH(
+    request: Request,
+    { params }: { params: Promise<{ id: string }> }
+) {
+    try {
+        const { id } = await params;
+        if (!id) {
+            return NextResponse.json({ error: 'Thiếu ID yêu cầu' }, { status: 400 });
+        }
+
+        const ticket = await prisma.iTRequest.findUnique({ where: { id } });
+        if (!ticket) {
+            return NextResponse.json({ error: 'Không tìm thấy phiếu yêu cầu' }, { status: 404 });
+        }
+
+        if (ticket.status === 'RESOLVED') {
+            return NextResponse.json({ error: 'Phiếu này đã được Bệnh viện xác nhận hoàn thành' }, { status: 400 });
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const requestedStatus = typeof body.vendorStatus === 'string' && body.vendorStatus.trim()
+            ? body.vendorStatus.trim()
+            : 'VENDOR_DONE';
+
+        const statusMeta = VENDOR_STATUS_META[requestedStatus];
+        if (!statusMeta) {
+            return NextResponse.json({ error: 'Trạng thái xử lý bên ngoài không hợp lệ' }, { status: 400 });
+        }
+
+        const currentUser = await getCurrentUser().catch(() => null);
+        const rawUpdatedBy = typeof body.updatedBy === 'string' ? body.updatedBy.trim() : '';
+        const cleanResponse = typeof body.vendorResponse === 'string' ? body.vendorResponse.trim() : '';
+
+        const actorName =
+            rawUpdatedBy ||
+            (currentUser ? currentUser.name || currentUser.username : '') ||
+            ticket.vendorName ||
+            'Đối tác ngoài';
+
+        const nowIso = new Date().toISOString();
+        const existingDyn = (ticket.dynamicFields as Record<string, any>) || {};
+        const nextResponse = cleanResponse || existingDyn.vendorResponse || existingDyn['Phản hồi của đối tác'] || null;
+
+        const nextDynamicFields: Record<string, any> = {
+            ...existingDyn,
+            vendorStatus: statusMeta.code,
+            vendorStatusUpdatedAt: nowIso,
+            vendorStatusUpdatedBy: actorName,
+            ...(nextResponse
+                ? {
+                    vendorResponse: nextResponse,
+                    'Phản hồi của đối tác': nextResponse,
+                }
+                : {}),
+        };
+
+        await prisma.iTRequest.update({
+            where: { id },
+            data: {
+                dynamicFields: nextDynamicFields,
+            },
+        });
+
+        try {
+            const noteLine = cleanResponse ? `\n- Phản hồi xử lý: ${cleanResponse}` : '';
+            await prisma.requestMessage.create({
+                data: {
+                    itRequestId: id,
+                    senderId: currentUser?.id || 'EXTERNAL_VENDOR',
+                    senderName: actorName,
+                    content: `${statusMeta.emoji} [ĐỐI TÁC CẬP NHẬT: ${statusMeta.shortLabel.toUpperCase()}]: ${actorName} đã xác nhận "${statusMeta.label}".${noteLine}`,
+                    channel: 'VENDOR',
+                    vendorName: ticket.vendorName || 'Đối tác ngoài',
+                    isSystem: true,
+                    readBy: currentUser?.id ? [currentUser.id] : [],
+                },
+            });
+        } catch (msgErr) {
+            console.error('Lỗi ghi tin nhắn cập nhật trạng thái đối tác:', msgErr);
+        }
+
+        return NextResponse.json({
+            success: true,
+            id,
+            vendorStatus: statusMeta.code,
+            vendorResponse: nextResponse,
+            vendorStatusUpdatedAt: nowIso,
+            vendorStatusUpdatedBy: actorName,
+        });
+    } catch (error: any) {
+        console.error('Lỗi cập nhật trạng thái đối tác trên link share:', error);
+        return NextResponse.json({ error: 'Lỗi máy chủ khi cập nhật trạng thái' }, { status: 500 });
     }
 }

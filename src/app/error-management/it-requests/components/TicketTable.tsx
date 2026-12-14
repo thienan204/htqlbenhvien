@@ -11,6 +11,7 @@ import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, get
 import { getDefaultPagination } from '@/utils/pagination';
 import { TicketCardList } from './TicketCardList';
 import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
+import { VendorExternalStatusTag } from './VendorExternalStatusTag';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { PhoneCallActions } from '@/components/common/PhoneCallActions';
 
@@ -366,6 +367,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                             <Tag color="orange" className="font-semibold m-0 flex items-center gap-1 border-amber-300">
                                 🏢 Chờ đối tác
                             </Tag>
+                            <VendorExternalStatusTag ticket={record} compact />
                             {record.vendorName && (
                                 <span className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded leading-tight max-w-[150px] truncate" title={record.vendorName}>
                                     {record.vendorName}

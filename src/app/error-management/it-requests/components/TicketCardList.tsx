@@ -33,6 +33,7 @@ import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, get
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 import { PhoneCallActions } from '@/components/common/PhoneCallActions';
 import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
+import { VendorExternalStatusTag } from './VendorExternalStatusTag';
 
 interface TicketCardListProps {
     tickets: Ticket[];
@@ -375,6 +376,9 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                                     </span>
                                                 )}
                                                 <VendorSendHistoryBadge ticket={ticket} />
+                                                {ticket.status === 'WAITING_VENDOR' && (
+                                                    <VendorExternalStatusTag ticket={ticket} compact />
+                                                )}
                                                 {ticket.status === 'WAITING_VENDOR' && (() => {
                                                     const nextAttempt = getVendorSendHistory(ticket).length + 1;
                                                     const zaloMeta = getZaloShareButtonMeta(nextAttempt);

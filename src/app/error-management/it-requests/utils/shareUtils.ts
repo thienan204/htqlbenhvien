@@ -14,6 +14,13 @@ export interface VendorSendLogItem {
     note?: string | null;
 }
 
+export {
+    VENDOR_STATUS_META,
+    getVendorStatusMeta,
+    type ExternalVendorStatus,
+    type VendorStatusMeta,
+} from '@/lib/vendorStatus';
+
 export function getVendorSendHistory(ticket: any): VendorSendLogItem[] {
     if (!ticket) return [];
     const raw = ticket.dynamicFields?.vendorSendHistory;

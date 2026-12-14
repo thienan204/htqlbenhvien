@@ -45,6 +45,8 @@ import {
     getVendorTasksShareUrl
 } from '../it-requests/utils/shareUtils';
 import { VendorSendHistoryBadge } from '../it-requests/components/VendorSendHistoryBadge';
+import { VendorExternalStatusTag } from '../it-requests/components/VendorExternalStatusTag';
+import { getVendorStatusMeta } from '@/lib/vendorStatus';
 import { renderTextWithLinks } from '@/components/common/LinkifiedText';
 
 function VendorTasksContent() {
@@ -188,6 +190,7 @@ function VendorTasksContent() {
             return now.isAfter(dayjs(t.vendorExpectedReturnAt).endOf('day'));
         }).length;
 
+        const vendorDoneCount = activeVendorList.filter(t => getVendorStatusMeta(t).isDone).length;
         const resolvedCount = vendorTickets.filter(t => t.status === 'RESOLVED').length;
         const otherCount = vendorTickets.filter(t => t.status !== 'WAITING_VENDOR' && t.status !== 'RESOLVED').length;
 
@@ -196,6 +199,7 @@ function VendorTasksContent() {
             hardwareCount,
             softwareCount,
             overdueCount,
+            vendorDoneCount,
             resolvedCount,
             otherCount,
             totalAll: vendorTickets.length
@@ -243,6 +247,8 @@ function VendorTasksContent() {
             // Ưu tiên lọc theo Dropdown Trạng thái khi người dùng chọn tường minh
             if (selectedStatus === 'WAITING_VENDOR') {
                 result = result.filter(t => t.status === 'WAITING_VENDOR');
+            } else if (selectedStatus === 'VENDOR_DONE') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR' && getVendorStatusMeta(t).isDone);
             } else if (selectedStatus === 'OVERDUE') {
                 result = result.filter(t => t.status === 'WAITING_VENDOR' && Boolean(t.vendorExpectedReturnAt) && now.isAfter(dayjs(t.vendorExpectedReturnAt).endOf('day')));
             } else if (selectedStatus === 'RESOLVED') {
@@ -265,6 +271,8 @@ function VendorTasksContent() {
                 result = result.filter(t => t.status === 'WAITING_VENDOR' && t.category === 'HARDWARE');
             } else if (activeTab === 'SOFTWARE') {
                 result = result.filter(t => t.status === 'WAITING_VENDOR' && t.category === 'SOFTWARE');
+            } else if (activeTab === 'VENDOR_DONE') {
+                result = result.filter(t => t.status === 'WAITING_VENDOR' && getVendorStatusMeta(t).isDone);
             } else if (activeTab === 'OVERDUE') {
                 result = result.filter(t => {
                     if (t.status !== 'WAITING_VENDOR' || !t.vendorExpectedReturnAt) return false;
@@ -490,6 +498,7 @@ function VendorTasksContent() {
 
                 return (
                     <div className="space-y-1">
+                        <VendorExternalStatusTag ticket={record} compact />
                         {record.vendorExpectedReturnAt ? (
                             <>
                                 <div className="text-xs font-medium text-slate-700 flex items-center gap-1">
@@ -627,6 +636,14 @@ function VendorTasksContent() {
             label: (
                 <span className="flex items-center gap-1.5 px-1 font-bold text-red-600">
                     <AlertOutlined /> Quá hạn hẹn trả ({stats.overdueCount})
+                </span>
+            )
+        },
+        {
+            key: 'VENDOR_DONE',
+            label: (
+                <span className="flex items-center gap-1.5 px-1 font-bold text-emerald-700">
+                    <CheckCircleOutlined /> Đối tác báo đã xong ({stats.vendorDoneCount})
                 </span>
             )
         },
@@ -805,6 +822,7 @@ function VendorTasksContent() {
                                 options={[
                                     { value: 'ALL', label: 'Theo Tab đang chọn' },
                                     { value: 'WAITING_VENDOR', label: `🏢 Chờ đối tác (${stats.totalWaiting})` },
+                                    { value: 'VENDOR_DONE', label: `✅ Đối tác báo đã xong (${stats.vendorDoneCount})` },
                                     { value: 'OVERDUE', label: `⚠️ Quá hạn hẹn trả (${stats.overdueCount})` },
                                     { value: 'RESOLVED', label: `✅ Đã hoàn thành (${stats.resolvedCount})` },
                                     ...(stats.otherCount > 0 ? [{ value: 'OTHER', label: `🔄 BV đang xử lý tiếp (${stats.otherCount})` }] : [])

@@ -8,6 +8,7 @@ import { PasteImageTextArea, AttachmentItem } from './PasteImageTextArea';
 import { getBasePath } from '@/utils/config';
 import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { VendorSendHistoryBadge } from './VendorSendHistoryBadge';
+import { VendorExternalStatusTag } from './VendorExternalStatusTag';
 
 interface TicketActionModalProps {
     visible: boolean;
@@ -525,6 +526,7 @@ export const TicketActionModal: React.FC<TicketActionModalProps> = ({
                                 <span className="font-semibold text-amber-950 flex items-center gap-1.5 flex-wrap">
                                     <span>📢 Gửi cho công ty đối tác:</span>
                                     <VendorSendHistoryBadge ticket={ticket} />
+                                    <VendorExternalStatusTag ticket={ticket} compact />
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                     <Button
