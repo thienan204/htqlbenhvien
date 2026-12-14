@@ -11,11 +11,15 @@ import { getBasePath } from '@/utils/config';
 import dayjs from 'dayjs';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { FileExcelOutlined } from '@ant-design/icons';
+import { FileExcelOutlined, TeamOutlined, UploadOutlined } from '@ant-design/icons';
+import BulkDistributeXmlModal from './_components/BulkDistributeXmlModal';
+import ImportPortalXmlModal from './_components/ImportPortalXmlModal';
+import { ExistingXmlErrorItem, PortalXmlErrorInput } from './_components/distributeHelpers';
 
 export default function XmlErrorManager() {
     const { user } = useAuth();
     const isAdmin = user?.role === 'ADMIN' || user?.role === 'CNTT';
+    const canBulkDistribute = user?.role === 'ADMIN' || Boolean(user?.isITLeader);
     const canDelete = isAdmin || Boolean(user?.ma_khoa);
 
     const isRecordSentToIT = (record: any) => {
@@ -38,6 +42,7 @@ export default function XmlErrorManager() {
     const paramKhoa = searchParams.get('ma_khoa');
     const paramDetail = searchParams.get('detail');
     const paramStatus = searchParams.get('status');
+    const paramSearch = searchParams.get('search') || searchParams.get('ma_lk') || '';
 
     const [errors, setErrors] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
@@ -47,7 +52,7 @@ export default function XmlErrorManager() {
     const [deptFilter, setDeptFilter] = useState<string>(paramKhoa || 'ALL');
     const [chuyenDeFilter, setChuyenDeFilter] = useState<string>('ALL'); // Lọc chuyên đề
     const [statusFilter, setStatusFilter] = useState<string>(paramStatus || 'ALL'); // Lọc trạng thái
-    const [searchText, setSearchText] = useState<string>('');
+    const [searchText, setSearchText] = useState<string>(paramSearch);
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     
     const [isModalVisible, setIsModalVisible] = useState(false);
@@ -57,6 +62,10 @@ export default function XmlErrorManager() {
     const [isITModalVisible, setIsITModalVisible] = useState(false);
     const [selectedErrorForIT, setSelectedErrorForIT] = useState<any>(null);
     const [itForm] = Form.useForm();
+
+    const [isBulkDistributeOpen, setIsBulkDistributeOpen] = useState(false);
+    const [isImportPortalOpen, setIsImportPortalOpen] = useState(false);
+    const [portalRowsToDistribute, setPortalRowsToDistribute] = useState<PortalXmlErrorInput[]>([]);
 
     useEffect(() => {
         const fetchDepts = async () => {
@@ -872,7 +881,17 @@ export default function XmlErrorManager() {
                         ]}
                     />
                     
-                    <div className="flex items-center gap-2 mb-2 sm:mb-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 mb-2 sm:mb-1.5 shrink-0">
+                        {canBulkDistribute && (
+                            <Button
+                                type="primary"
+                                icon={<UploadOutlined />}
+                                onClick={() => setIsImportPortalOpen(true)}
+                                className="bg-blue-600 hover:bg-blue-700 rounded-lg font-medium shadow-sm"
+                            >
+                                Import lỗi từ Cổng (Excel)
+                            </Button>
+                        )}
                         <Button  
                             onClick={() => router.push('/error-management/xml-summary')}
                             className="rounded-lg font-medium"
@@ -901,6 +920,44 @@ export default function XmlErrorManager() {
                                 onChange={(val: any) => setStatusFilter(val)}
                                 className="bg-slate-100 p-1 font-medium"
                             />
+                            {canBulkDistribute && (() => {
+                                const unsentFilteredIds = filteredErrors
+                                    .filter((r: any) => !isRecordSentToIT(r) && r.status !== 'EXPLAINED')
+                                    .map((r: any) => r.id);
+                                const unsentSelectedCount = errors.filter(
+                                    (r: any) => selectedRowKeys.includes(r.id) && !isRecordSentToIT(r)
+                                ).length;
+
+                                return (
+                                    <>
+                                        {unsentFilteredIds.length > 0 && selectedRowKeys.length === 0 && (
+                                            <Button
+                                                size="small"
+                                                type="dashed"
+                                                icon={<TeamOutlined />}
+                                                onClick={() => setSelectedRowKeys(unsentFilteredIds)}
+                                                className="font-medium text-blue-600 border-blue-300"
+                                            >
+                                                Chọn {unsentFilteredIds.length} lỗi chưa gửi CNTT
+                                            </Button>
+                                        )}
+                                        {unsentSelectedCount > 0 && (
+                                            <Button
+                                                type="primary"
+                                                size="small"
+                                                icon={<TeamOutlined />}
+                                                onClick={() => {
+                                                    setPortalRowsToDistribute([]);
+                                                    setIsBulkDistributeOpen(true);
+                                                }}
+                                                className="bg-blue-600 hover:bg-blue-700 font-medium shadow-sm"
+                                            >
+                                                Gửi & Chia việc CNTT ({unsentSelectedCount})
+                                            </Button>
+                                        )}
+                                    </>
+                                );
+                            })()}
                             {selectedRowKeys.length > 0 && (
                                 <Button
                                     danger
@@ -1054,6 +1111,44 @@ export default function XmlErrorManager() {
                     </Form.Item>
                 </Form>
             </Modal>
+
+            <ImportPortalXmlModal
+                open={isImportPortalOpen}
+                onCancel={() => setIsImportPortalOpen(false)}
+                onSavedOnly={() => {
+                    setIsImportPortalOpen(false);
+                    fetchErrors();
+                }}
+                onProceedToDistribute={(rows) => {
+                    setIsImportPortalOpen(false);
+                    setPortalRowsToDistribute(rows);
+                    setIsBulkDistributeOpen(true);
+                }}
+                departments={departments}
+            />
+
+            <BulkDistributeXmlModal
+                open={isBulkDistributeOpen}
+                onCancel={() => {
+                    setIsBulkDistributeOpen(false);
+                    setPortalRowsToDistribute([]);
+                }}
+                onSuccess={() => {
+                    setIsBulkDistributeOpen(false);
+                    setPortalRowsToDistribute([]);
+                    setSelectedRowKeys([]);
+                    fetchErrors();
+                }}
+                selectedRecords={
+                    portalRowsToDistribute.length === 0
+                        ? (errors.filter(
+                              (r: ExistingXmlErrorItem) =>
+                                  selectedRowKeys.includes(r.id) && !isRecordSentToIT(r)
+                          ) as ExistingXmlErrorItem[])
+                        : []
+                }
+                portalErrors={portalRowsToDistribute}
+            />
         </div>
         </>
     );

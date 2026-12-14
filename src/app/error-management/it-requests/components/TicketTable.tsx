@@ -2,10 +2,11 @@
 
 import React, { useState } from 'react';
 import { Table, Button, Tag, Space, Popconfirm, message, Image as AntImage, Badge, Tooltip, Modal, Input, Dropdown } from 'antd';
-import { DeleteOutlined, FileTextOutlined, MessageOutlined, CheckCircleOutlined, LoadingOutlined, PaperClipOutlined, LinkOutlined, ShareAltOutlined, PauseCircleOutlined, PlayCircleOutlined, EditOutlined, EllipsisOutlined } from '@ant-design/icons';
+import { DeleteOutlined, FileTextOutlined, MessageOutlined, CheckCircleOutlined, LoadingOutlined, PaperClipOutlined, LinkOutlined, ShareAltOutlined, PauseCircleOutlined, PlayCircleOutlined, EditOutlined, EllipsisOutlined, ExportOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { Ticket } from '../types';
+import { buildXmlErrorPageUrl, isXmlTicket } from '../utils/xmlTicketUtils';
 import { getBasePath } from '@/utils/config';
 import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { getDefaultPagination } from '@/utils/pagination';
@@ -30,6 +31,7 @@ interface TicketTableProps {
     onProcessClick: (ticket: Ticket) => void;
     onEditClick?: (ticket: Ticket) => void;
     onChatClick?: (ticket: Ticket) => void;
+    onOpenXmlGroup?: (ticket: Ticket) => void;
     targetDepartment?: string;
     viewMode?: 'AUTO' | 'TABLE' | 'CARD';
 }
@@ -49,6 +51,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
     onProcessClick,
     onEditClick,
     onChatClick,
+    onOpenXmlGroup,
     targetDepartment = 'CNTT',
     viewMode = 'AUTO'
 }) => {
@@ -164,7 +167,59 @@ export const TicketTable: React.FC<TicketTableProps> = ({
             key: 'ten_loi',
             width: 320,
             render: (text: string, record: Ticket) => {
+                if (record.isXmlGroupRow && record.xmlGroupTickets) {
+                    const items = record.xmlGroupTickets;
+                    const maLks = Array.from(
+                        new Set(
+                            items
+                                .map((t) => String((t.dynamicFields as Record<string, unknown>)?.['Mã LK'] || t.ma_ba || '').trim())
+                                .filter(Boolean)
+                        )
+                    );
+                    const sampleUrl = items[0] ? buildXmlErrorPageUrl(items[0]) : `${getBasePath()}/error-management/xml-errors`;
+                    return (
+                        <div className="space-y-2 py-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Tag color="blue" className="m-0 font-bold text-xs px-2.5 py-0.5 inline-flex items-center gap-1">
+                                    <FileTextOutlined />
+                                    <span>Xử lý hồ sơ XML ({items.length} hồ sơ)</span>
+                                </Tag>
+                                <button
+                                    type="button"
+                                    onClick={() => onOpenXmlGroup?.(record)}
+                                    className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
+                                >
+                                    Xem chi tiết ({items.length})
+                                </button>
+                                <a
+                                    href={sampleUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs text-slate-600 hover:text-blue-600 inline-flex items-center gap-1"
+                                >
+                                    <span>Trang XML</span>
+                                    <ExportOutlined className="text-[10px]" />
+                                </a>
+                            </div>
+                            {maLks.length > 0 && (
+                                <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1">
+                                    <span className="text-slate-400">Mã LK:</span>
+                                    {maLks.slice(0, 4).map((lk) => (
+                                        <span key={lk} className="font-mono font-semibold text-blue-700 bg-blue-50/70 border border-blue-100 rounded px-1.5 py-0.2">
+                                            {lk}
+                                        </span>
+                                    ))}
+                                    {maLks.length > 4 && (
+                                        <span className="text-slate-500 font-medium">+{maLks.length - 4} mã khác</span>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    );
+                }
+
                 const hasDetails = !!record.ma_ba || (record.dynamicFields && Object.keys(record.dynamicFields).length > 0);
+                const isXmlItem = isXmlTicket(record);
                 return (
                     <div className="min-w-0 max-w-full">
                         <div className="font-medium text-slate-800 flex items-center gap-1.5 flex-wrap min-w-0">
@@ -195,25 +250,44 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                         {hasDetails && (
                             <div className="mt-1.5 flex flex-col gap-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                    {record.ma_ba && (() => {
-                                        const isXmlTicket = Boolean(
-                                            record.ten_loi?.includes('[Hỗ trợ Lỗi Hồ sơ]') ||
-                                            record.dynamicFields?.['Loại lỗi']?.includes('Lỗi XML') ||
-                                            record.dynamicFields?.['Loại lỗi']?.includes('Lỗi Chuyên đề') ||
-                                            record.dynamicFields?.['Mã LK']
-                                        );
-                                        return (
+                                    {record.ma_ba && (
+                                        <>
                                             <span className="text-xs font-mono font-bold text-blue-700 bg-blue-50/90 border border-blue-200 rounded px-2 py-0.5 inline-flex items-center gap-1 shadow-2xs">
-                                                📄 {isXmlTicket ? 'Mã LK' : 'Mã BA'}: {record.ma_ba}
+                                                📄 {isXmlItem ? 'Mã LK' : 'Mã BA'}: {record.ma_ba}
                                             </span>
-                                        );
-                                    })()}
+                                            {isXmlItem && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onOpenXmlGroup?.(record)}
+                                                        className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5"
+                                                    >
+                                                        Chi tiết & Copy
+                                                    </button>
+                                                    <a
+                                                        href={buildXmlErrorPageUrl(record)}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-1.5 py-0.5"
+                                                    >
+                                                        <span>Mở lỗi XML</span>
+                                                        <ExportOutlined className="text-[10px]" />
+                                                    </a>
+                                                </>
+                                            )}
+                                        </>
+                                    )}
                                     {record.dynamicFields && Object.keys(record.dynamicFields).length > 0 && (() => {
                                         const excludeKeys = [
                                             'Hình ảnh đính kèm', 'Tệp đính kèm', 'File đính kèm', 'Tài liệu đính kèm', 'tệp đính kèm', 'hình ảnh đính kèm',
-                                            'Mã LK', 'Lý do phân việc', 'assignReason', 'Lý do tạm dừng', 'pauseReason',
+                                            'Mã LK', 'Nguồn tạo', 'Lý do phân việc', 'assignReason', 'Lý do tạm dừng', 'pauseReason',
                                             'scheduledAt', 'Thời gian thực hiện', 'vendorSendHistory', 'vendorResponse', 'Phản hồi của đối tác',
-                                            'createdById', 'creatorUsername', 'creatorStaffId', 'creatorName', 'senderId', 'nguoi_bao_id', 'ma_nv'
+                                            'createdById', 'creatorUsername', 'creatorStaffId', 'creatorName', 'senderId', 'nguoi_bao_id', 'ma_nv',
+                                            ...(isXmlItem ? [
+                                                'Mã BN', 'Mã thẻ', 'Loại lỗi', 'Người báo', 'Tên khoa',
+                                                'Mã DV', 'Ngày vào', 'Ngày ra', 'NGAY_YL', 'NGAY_TH_YL', 'NGAY_KQ',
+                                                'Bác sĩ', 'Người TH', 'Mã máy', 'Khoảng trùng'
+                                            ] : [])
                                         ];
                                         return Object.entries(record.dynamicFields)
                                             .filter(([k]) => !excludeKeys.includes(k) && !k.startsWith('creator') && !k.startsWith('created') && !k.endsWith('Id'))
@@ -295,6 +369,14 @@ export const TicketTable: React.FC<TicketTableProps> = ({
             key: 'ten_khoa',
             width: 200,
             render: (_: any, record: Ticket) => {
+                if (record.isXmlGroupRow && record.xmlGroupTickets) {
+                    const uniqueMaKhoas = Array.from(new Set(record.xmlGroupTickets.map(t => t.ma_khoa).filter(Boolean)));
+                    if (uniqueMaKhoas.length > 1) {
+                        return <span className="text-slate-600 font-medium">Nhiều khoa ({uniqueMaKhoas.length} khoa)</span>;
+                    }
+                    const singleDept = departments.find(d => d.ma_khoa === uniqueMaKhoas[0]);
+                    return <span className="text-slate-600 font-medium">{singleDept?.ten_khoa || uniqueMaKhoas[0] || ''}</span>;
+                }
                 const dept = departments.find(d => d.ma_khoa === record.ma_khoa);
                 return <span className="text-slate-600 font-medium">{dept?.ten_khoa || ''}</span>;
             }
@@ -348,6 +430,19 @@ export const TicketTable: React.FC<TicketTableProps> = ({
             key: 'status',
             width: 140,
             render: (status: string, record: Ticket) => {
+                if (record.isXmlGroupRow && record.xmlGroupTickets) {
+                    const items = record.xmlGroupTickets;
+                    const pendingCount = items.filter(t => t.status === 'PENDING').length;
+                    const progressCount = items.filter(t => t.status === 'IN_PROGRESS').length;
+                    const pausedCount = items.filter(t => t.status === 'PAUSED').length;
+                    return (
+                        <div className="flex flex-col items-start gap-1">
+                            {pendingCount > 0 && <Tag color="warning" className="m-0">{pendingCount} Chờ xử lý</Tag>}
+                            {progressCount > 0 && <Tag color="blue" className="m-0">{progressCount} Đang xử lý</Tag>}
+                            {pausedCount > 0 && <Tag color="purple" className="m-0">{pausedCount} Tạm dừng</Tag>}
+                        </div>
+                    );
+                }
                 if (status === 'WAITING_VENDOR') {
                     let isOverdue = false;
                     let overdueDays = 0;
@@ -528,6 +623,33 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                 style: { paddingLeft: 6, paddingRight: 6 }
             }),
             render: (_: any, record: Ticket) => {
+                if (record.isXmlGroupRow && record.xmlGroupTickets) {
+                    const count = record.xmlGroupTickets.length;
+                    const firstUrl = record.xmlGroupTickets[0]
+                        ? buildXmlErrorPageUrl(record.xmlGroupTickets[0])
+                        : `${getBasePath()}/error-management/xml-errors`;
+                    return (
+                        <div className="flex flex-col items-center justify-center gap-1.5 py-1 w-full">
+                            <Button
+                                size="small"
+                                type="primary"
+                                className="bg-blue-600 hover:bg-blue-700 whitespace-nowrap font-medium text-xs px-2.5 w-full max-w-[125px]"
+                                onClick={() => onOpenXmlGroup?.(record)}
+                            >
+                                Chi tiết ({count})
+                            </Button>
+                            <a
+                                href={firstUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1"
+                            >
+                                <span>Mở trang XML</span>
+                                <ExportOutlined className="text-[10px]" />
+                            </a>
+                        </div>
+                    );
+                }
                 const isMyTask = Boolean(record.assigneeId) && record.assigneeId === user?.id;
                 const isManager = Boolean(user?.isManager || user?.role === 'ADMIN');
                 const isDeptStaff = Boolean(user?.role === 'ADMIN' || (targetDepartment && (user?.role === targetDepartment || user?.ma_khoa === targetDepartment)));
@@ -845,6 +967,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                     onProcessClick={onProcessClick}
                     onEditClick={onEditClick}
                     onChatClick={onChatClick}
+                    onOpenXmlGroup={onOpenXmlGroup}
                     targetDepartment={targetDepartment}
                     currentPage={currentPage}
                     pageSize={pageSize}

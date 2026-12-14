@@ -32,6 +32,8 @@ export interface Ticket {
     vendorExpectedReturnAt?: string | null;
     vendorResponse?: string | null;
     it_images?: string[];
+    isXmlGroupRow?: boolean;
+    xmlGroupTickets?: Ticket[];
 }
 
 export interface VendorItem {

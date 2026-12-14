@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Card, Segmented, message, Modal, DatePicker, Button, Tooltip, Select, Dropdown, Checkbox, Drawer } from 'antd';
-import { CalendarOutlined, AppstoreOutlined, TableOutlined, LayoutOutlined, DesktopOutlined, DownOutlined, MessageOutlined } from '@ant-design/icons';
+import { CalendarOutlined, AppstoreOutlined, TableOutlined, LayoutOutlined, DesktopOutlined, DownOutlined, MessageOutlined, FileTextOutlined, BankOutlined, AimOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -15,9 +15,16 @@ import { TicketChatModal } from './TicketChatModal';
 import { NotificationSettingsModal } from './NotificationSettingsModal';
 import { DepartmentStaffStatusStrip } from './DepartmentStaffStatusStrip';
 import { WeeklyBriefingReportPanel } from './WeeklyBriefingReportPanel';
+import { XmlBatchDetailModal } from './XmlBatchDetailModal';
 import { useITMasterData, ShiftHoursConfig } from '../hooks/useITMasterData';
 import { useTickets } from '../hooks/useTickets';
 import { Ticket } from '../types';
+import {
+    TicketSourceGroup,
+    getTicketSourceGroup,
+    isUnfinishedTicket,
+    isXmlTicket,
+} from '../utils/xmlTicketUtils';
 import { getBasePath } from '@/utils/config';
 
 interface SharedRequestsPageProps {
@@ -94,6 +101,12 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
     const [viewMode, setViewMode] = useState<'AUTO' | 'CARD' | 'TABLE'>('AUTO');
     const [onlyUnread, setOnlyUnread] = useState(false);
     const [onlyUnfinished, setOnlyUnfinished] = useState(false);
+    const [sourceFilter, setSourceFilter] = useState<'ALL' | TicketSourceGroup>('ALL');
+    const [xmlBatchTarget, setXmlBatchTarget] = useState<{
+        groupKey?: string;
+        singleTicketId?: string;
+        title: string;
+    } | null>(null);
     const [selectedStaffFilter, setSelectedStaffFilter] = useState<string | null>(null);
     const [staffStripRefreshKey, setStaffStripRefreshKey] = useState(0);
 
@@ -309,6 +322,56 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         return baseTickets.filter(t => (t.unreadMessageCount || 0) > 0).length;
     }, [baseTickets]);
 
+    const sourceCounts = useMemo(() => {
+        const counts = {
+            ALL: baseTickets.length,
+            KHOA: 0,
+            KE_HOACH: 0,
+            XML: 0,
+        };
+        for (const t of baseTickets) {
+            const grp = getTicketSourceGroup(t);
+            if (grp === 'KHOA') {
+                counts.KHOA += 1;
+            } else if (grp === 'KE_HOACH' && isUnfinishedTicket(t)) {
+                counts.KE_HOACH += 1;
+            } else if (grp === 'XML' && isUnfinishedTicket(t)) {
+                counts.XML += 1;
+            }
+        }
+        return counts;
+    }, [baseTickets]);
+
+    useEffect(() => {
+        if (sourceFilter === 'XML' && sourceCounts.XML === 0) {
+            setSourceFilter('ALL');
+        } else if (sourceFilter === 'KE_HOACH' && sourceCounts.KE_HOACH === 0) {
+            setSourceFilter('ALL');
+        }
+    }, [sourceFilter, sourceCounts.XML, sourceCounts.KE_HOACH]);
+
+    const activeXmlBatchTickets = useMemo(() => {
+        if (!xmlBatchTarget) return [];
+        if (xmlBatchTarget.singleTicketId) {
+            return tickets.filter((t) => t.id === xmlBatchTarget.singleTicketId);
+        }
+        if (xmlBatchTarget.groupKey) {
+            return baseTickets.filter(
+                (t) =>
+                    isXmlTicket(t) &&
+                    isUnfinishedTicket(t) &&
+                    (t.assigneeId || 'UNASSIGNED') === xmlBatchTarget.groupKey
+            );
+        }
+        return [];
+    }, [tickets, baseTickets, xmlBatchTarget]);
+
+    useEffect(() => {
+        if (xmlBatchTarget?.groupKey && activeXmlBatchTickets.length === 0) {
+            setXmlBatchTarget(null);
+        }
+    }, [xmlBatchTarget, activeXmlBatchTickets.length]);
+
     const filteredTickets = useMemo(() => {
         let result = baseTickets;
         if (statusFilter === 'UNASSIGNED') {
@@ -319,9 +382,16 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         if (onlyUnread) {
             result = result.filter(t => (t.unreadMessageCount || 0) > 0);
         }
+        if (sourceFilter === 'XML') {
+            result = result.filter(t => isXmlTicket(t) && isUnfinishedTicket(t));
+        } else if (sourceFilter === 'KE_HOACH') {
+            result = result.filter(t => getTicketSourceGroup(t) === 'KE_HOACH' && isUnfinishedTicket(t));
+        } else if (sourceFilter === 'KHOA') {
+            result = result.filter(t => getTicketSourceGroup(t) === 'KHOA');
+        }
 
         // Sắp xếp: Các yêu cầu chưa hoàn thành lên đầu tiên, Hoàn thành (RESOLVED) ở cuối cùng
-        return [...result].sort((a, b) => {
+        const sorted = [...result].sort((a, b) => {
             const isResolvedA = a.status === 'RESOLVED';
             const isResolvedB = b.status === 'RESOLVED';
             if (isResolvedA !== isResolvedB) {
@@ -330,7 +400,62 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
             // Trong cùng nhóm: Sắp xếp theo thời gian tạo mới nhất lên trước
             return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
         });
-    }, [baseTickets, statusFilter, onlyUnread]);
+
+        // Ở chế độ mặc định (ALL), gộp các việc Xử lý hồ sơ XML chưa hoàn thành thành 1 dòng theo từng nhân viên
+        if (sourceFilter !== 'ALL') {
+            return sorted;
+        }
+
+        const unfinishedXmlByAssignee = new Map<string, Ticket[]>();
+        for (const t of sorted) {
+            if (isXmlTicket(t) && isUnfinishedTicket(t)) {
+                const key = t.assigneeId || 'UNASSIGNED';
+                const arr = unfinishedXmlByAssignee.get(key) || [];
+                arr.push(t);
+                unfinishedXmlByAssignee.set(key, arr);
+            }
+        }
+
+        if (unfinishedXmlByAssignee.size === 0) {
+            return sorted;
+        }
+
+        const insertedGroupKeys = new Set<string>();
+        const groupedOutput: Ticket[] = [];
+
+        for (const t of sorted) {
+            if (isXmlTicket(t) && isUnfinishedTicket(t)) {
+                const key = t.assigneeId || 'UNASSIGNED';
+                if (insertedGroupKeys.has(key)) continue;
+                insertedGroupKeys.add(key);
+
+                const groupItems = unfinishedXmlByAssignee.get(key) || [t];
+                const first = groupItems[0];
+                const summaryStatus = groupItems.some(i => i.status === 'IN_PROGRESS')
+                    ? 'IN_PROGRESS'
+                    : groupItems.some(i => i.status === 'PAUSED')
+                      ? 'PAUSED'
+                      : groupItems.some(i => i.status === 'WAITING_VENDOR')
+                        ? 'WAITING_VENDOR'
+                        : 'PENDING';
+
+                groupedOutput.push({
+                    ...first,
+                    id: `xml-group-${key}`,
+                    ten_loi: `Xử lý hồ sơ XML (${groupItems.length} hồ sơ chưa hoàn thành)`,
+                    ma_ba: '',
+                    status: summaryStatus,
+                    dynamicFields: {},
+                    isXmlGroupRow: true,
+                    xmlGroupTickets: groupItems,
+                });
+            } else {
+                groupedOutput.push(t);
+            }
+        }
+
+        return groupedOutput;
+    }, [baseTickets, statusFilter, onlyUnread, sourceFilter]);
 
     const handleToggleAvailability = async (checked: boolean) => {
         if (!user) return;
@@ -959,6 +1084,108 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 </div>
             </div>
 
+            {/* Thanh nút lọc nhanh theo nguồn yêu cầu: Chỉ hiển thị khi có việc Kế hoạch hoặc XML */}
+            {(sourceFilter !== 'ALL' || sourceCounts.KE_HOACH > 0 || sourceCounts.XML > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <Button
+                        size="small"
+                        type={sourceFilter === 'ALL' ? 'primary' : 'default'}
+                        onClick={() => setSourceFilter('ALL')}
+                        className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
+                            sourceFilter === 'ALL'
+                                ? 'bg-slate-800 hover:bg-slate-700 border-slate-800 text-white'
+                                : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                    >
+                        <span>Tất cả nguồn</span>
+                        <span
+                            className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                sourceFilter === 'ALL'
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-slate-100 text-slate-600'
+                            }`}
+                        >
+                            {sourceCounts.ALL}
+                        </span>
+                    </Button>
+
+                    {(sourceCounts.KHOA > 0 || sourceFilter === 'KHOA') && (
+                        <Button
+                            size="small"
+                            type={sourceFilter === 'KHOA' ? 'primary' : 'default'}
+                            onClick={() => setSourceFilter(sourceFilter === 'KHOA' ? 'ALL' : 'KHOA')}
+                            className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
+                                sourceFilter === 'KHOA'
+                                    ? 'bg-cyan-600 hover:bg-cyan-500 border-cyan-600 text-white'
+                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                            }`}
+                        >
+                            <BankOutlined className={sourceFilter === 'KHOA' ? 'text-white' : 'text-cyan-600'} />
+                            <span>Khoa phòng gửi</span>
+                            <span
+                                className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                    sourceFilter === 'KHOA'
+                                        ? 'bg-white text-cyan-700'
+                                        : 'bg-cyan-50 text-cyan-700'
+                                }`}
+                            >
+                                {sourceCounts.KHOA}
+                            </span>
+                        </Button>
+                    )}
+
+                    {(sourceCounts.KE_HOACH > 0 || sourceFilter === 'KE_HOACH') && (
+                        <Button
+                            size="small"
+                            type={sourceFilter === 'KE_HOACH' ? 'primary' : 'default'}
+                            onClick={() => setSourceFilter(sourceFilter === 'KE_HOACH' ? 'ALL' : 'KE_HOACH')}
+                            className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
+                                sourceFilter === 'KE_HOACH'
+                                    ? 'bg-purple-600 hover:bg-purple-500 border-purple-600 text-white'
+                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                            }`}
+                        >
+                            <AimOutlined className={sourceFilter === 'KE_HOACH' ? 'text-white' : 'text-purple-600'} />
+                            <span>Kế hoạch</span>
+                            <span
+                                className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                    sourceFilter === 'KE_HOACH'
+                                        ? 'bg-white text-purple-700'
+                                        : 'bg-purple-50 text-purple-700'
+                                }`}
+                            >
+                                {sourceCounts.KE_HOACH}
+                            </span>
+                        </Button>
+                    )}
+
+                    {(sourceCounts.XML > 0 || sourceFilter === 'XML') && (
+                        <Button
+                            size="small"
+                            type={sourceFilter === 'XML' ? 'primary' : 'default'}
+                            onClick={() => setSourceFilter(sourceFilter === 'XML' ? 'ALL' : 'XML')}
+                            className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
+                                sourceFilter === 'XML'
+                                    ? 'bg-blue-600 hover:bg-blue-500 border-blue-600 text-white'
+                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                            }`}
+                        >
+                            <FileTextOutlined className={sourceFilter === 'XML' ? 'text-white' : 'text-blue-600'} />
+                            <span>Xử lý hồ sơ XML</span>
+                            <span
+                                className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                    sourceFilter === 'XML'
+                                        ? 'bg-white text-blue-700'
+                                        : 'bg-blue-50 text-blue-700'
+                                }`}
+                            >
+                                {sourceCounts.XML}
+                            </span>
+                        </Button>
+                    )}
+                </div>
+            )}
+
             <Card className="shadow-sm rounded-2xl overflow-hidden border-slate-100" styles={{ body: { padding: 0 } }}>
                 <TicketTable
                     tickets={filteredTickets}
@@ -997,10 +1224,42 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                         setSelectedTicket(ticket);
                         setIsEditModalVisible(true);
                     }}
+                    onOpenXmlGroup={(targetTicket) => {
+                        if (targetTicket.isXmlGroupRow) {
+                            setXmlBatchTarget({
+                                groupKey: targetTicket.assigneeId || 'UNASSIGNED',
+                                title: targetTicket.assigneeName || 'Chưa phân công',
+                            });
+                        } else {
+                            setXmlBatchTarget({
+                                singleTicketId: targetTicket.id,
+                                title: targetTicket.assigneeName || 'Chi tiết lỗi XML',
+                            });
+                        }
+                    }}
                     targetDepartment={targetDepartment}
                     viewMode={viewMode}
                 />
             </Card>
+
+            {xmlBatchTarget && (
+                <XmlBatchDetailModal
+                    open={Boolean(xmlBatchTarget)}
+                    onCancel={() => setXmlBatchTarget(null)}
+                    assigneeName={xmlBatchTarget.title}
+                    tickets={activeXmlBatchTickets}
+                    user={user}
+                    onRefresh={() => {
+                        fetchTickets();
+                        fetchITUsers();
+                        setStaffStripRefreshKey(prev => prev + 1);
+                    }}
+                    onProcessClick={(ticket) => {
+                        setSelectedTicket(ticket);
+                        setIsActionModalVisible(true);
+                    }}
+                />
+            )}
 
             {isActionModalVisible && (
                 <TicketActionModal

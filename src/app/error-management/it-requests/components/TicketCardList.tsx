@@ -18,7 +18,8 @@ import {
     PauseCircleOutlined,
     PlayCircleOutlined,
     PaperClipOutlined,
-    EllipsisOutlined
+    EllipsisOutlined,
+    ExportOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
@@ -27,6 +28,7 @@ dayjs.extend(relativeTime);
 dayjs.locale('vi');
 
 import { Ticket } from '../types';
+import { buildXmlErrorPageUrl, isXmlTicket } from '../utils/xmlTicketUtils';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
 import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
@@ -50,6 +52,7 @@ interface TicketCardListProps {
     onProcessClick: (ticket: Ticket) => void;
     onEditClick?: (ticket: Ticket) => void;
     onChatClick?: (ticket: Ticket) => void;
+    onOpenXmlGroup?: (ticket: Ticket) => void;
     targetDepartment?: string;
     currentPage: number;
     pageSize: number;
@@ -71,6 +74,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
     onProcessClick,
     onEditClick,
     onChatClick,
+    onOpenXmlGroup,
     targetDepartment = 'CNTT',
     currentPage,
     pageSize,
@@ -286,30 +290,84 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
 
                             {/* HÀNG 2: TIÊU ĐỀ LỖI & MÃ HỒ SƠ / BỆNH ÁN */}
                             <div>
-                                <Tooltip
-                                    title={ticket.ten_loi && ticket.ten_loi.length > 50 ? ticket.ten_loi : undefined}
-                                    placement="topLeft"
-                                    classNames={{ root: "max-w-[450px]" }}
-                                >
-                                    <div className="font-semibold text-slate-900 text-sm sm:text-base leading-snug break-words [overflow-wrap:anywhere] cursor-default">
-                                        {renderTextWithLinks(ticket.ten_loi)}
+                                {ticket.isXmlGroupRow && ticket.xmlGroupTickets ? (
+                                    <div className="space-y-2">
+                                        <div className="font-semibold text-blue-700 text-sm flex items-center gap-1.5">
+                                            <FileTextOutlined />
+                                            <span>Xử lý hồ sơ XML ({ticket.xmlGroupTickets.length} hồ sơ chưa xong)</span>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                            <Button
+                                                size="small"
+                                                type="primary"
+                                                className="bg-blue-600 hover:bg-blue-700 text-xs rounded-lg"
+                                                onClick={() => onOpenXmlGroup?.(ticket)}
+                                            >
+                                                Xem chi tiết & Xử lý ({ticket.xmlGroupTickets.length})
+                                            </Button>
+                                            <a
+                                                href={
+                                                    ticket.xmlGroupTickets[0]
+                                                        ? buildXmlErrorPageUrl(ticket.xmlGroupTickets[0])
+                                                        : `${getBasePath()}/error-management/xml-errors`
+                                                }
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"
+                                            >
+                                                <span>Mở trang XML</span>
+                                                <ExportOutlined className="text-[10px]" />
+                                            </a>
+                                        </div>
                                     </div>
-                                </Tooltip>
+                                ) : (
+                                    <>
+                                        <Tooltip
+                                            title={ticket.ten_loi && ticket.ten_loi.length > 50 ? ticket.ten_loi : undefined}
+                                            placement="topLeft"
+                                            classNames={{ root: "max-w-[450px]" }}
+                                        >
+                                            <div className="font-semibold text-slate-900 text-sm sm:text-base leading-snug break-words [overflow-wrap:anywhere] cursor-default">
+                                                {renderTextWithLinks(ticket.ten_loi)}
+                                            </div>
+                                        </Tooltip>
 
-                                {(ticket.dynamicFields?.['Thời gian thực hiện'] || ticket.dynamicFields?.scheduledAt) && (
-                                    <div className="mt-1.5">
-                                        <Tag color="indigo" className="m-0 font-semibold border-indigo-300 bg-indigo-50 text-indigo-700 text-xs">
-                                            📅 Kế hoạch: {ticket.dynamicFields['Thời gian thực hiện'] || dayjs(ticket.dynamicFields.scheduledAt).format('HH:mm DD/MM/YYYY')}
-                                        </Tag>
-                                    </div>
-                                )}
+                                        {(ticket.dynamicFields?.['Thời gian thực hiện'] || ticket.dynamicFields?.scheduledAt) && (
+                                            <div className="mt-1.5">
+                                                <Tag color="indigo" className="m-0 font-semibold border-indigo-300 bg-indigo-50 text-indigo-700 text-xs">
+                                                    📅 Kế hoạch: {ticket.dynamicFields['Thời gian thực hiện'] || dayjs(ticket.dynamicFields.scheduledAt).format('HH:mm DD/MM/YYYY')}
+                                                </Tag>
+                                            </div>
+                                        )}
 
-                                {ticket.ma_ba && (
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                        <span className="text-xs font-mono font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 inline-flex items-center gap-1">
-                                            📄 Mã BA / LK: {ticket.ma_ba}
-                                        </span>
-                                    </div>
+                                        {ticket.ma_ba && (
+                                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                                <span className="text-xs font-mono font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 inline-flex items-center gap-1">
+                                                    📄 {isXmlTicket(ticket) ? 'Mã LK' : 'Mã BA'}: {ticket.ma_ba}
+                                                </span>
+                                                {isXmlTicket(ticket) && (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onOpenXmlGroup?.(ticket)}
+                                                            className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5"
+                                                        >
+                                                            Chi tiết & Copy
+                                                        </button>
+                                                        <a
+                                                            href={buildXmlErrorPageUrl(ticket)}
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-1.5 py-0.5"
+                                                        >
+                                                            <span>Mở lỗi XML</span>
+                                                            <ExportOutlined className="text-[10px]" />
+                                                        </a>
+                                                    </>
+                                                )}
+                                            </div>
+                                        )}
+                                    </>
                                 )}
                             </div>
 
@@ -430,6 +488,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                             )}
 
                             {/* HÀNG 4: THANH THAO TÁC HÀNH ĐỘNG DỄ BẤM BẰNG TAY */}
+                            {!ticket.isXmlGroupRow && (
                             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
                                 <div className="flex items-center gap-1.5 flex-wrap flex-1">
                                     {/* 1. Nhận việc */}
@@ -668,6 +727,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                     })()}
                                 </div>
                             </div>
+                            )}
                         </div>
                     );
                 })}
