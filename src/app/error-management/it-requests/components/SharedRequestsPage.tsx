@@ -18,7 +18,6 @@ import { WeeklyBriefingReportPanel } from './WeeklyBriefingReportPanel';
 import { useITMasterData, ShiftHoursConfig } from '../hooks/useITMasterData';
 import { useTickets } from '../hooks/useTickets';
 import { Ticket } from '../types';
-import { getHospitalWeekRange } from '../utils/weeklyReportUtils';
 import { getBasePath } from '@/utils/config';
 
 interface SharedRequestsPageProps {
@@ -134,12 +133,6 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         if (!dateRange || !dateRange[0] || !dateRange[1]) return false;
         const duty = getHospitalDutyRange(shiftHours);
         return dateRange[0].isSame(duty[0], 'minute') && dateRange[1].isSame(duty[1], 'minute');
-    }, [dateRange, shiftHours]);
-
-    const isLastWeekSelected = useMemo(() => {
-        if (!dateRange || !dateRange[0] || !dateRange[1]) return false;
-        const lastWeek = getHospitalWeekRange(-1, shiftHours?.morningStartTime || '07:00');
-        return dateRange[0].isSame(lastWeek.start, 'minute') && dateRange[1].isSame(lastWeek.pickerEnd, 'minute');
     }, [dateRange, shiftHours]);
 
     const handleSelectTicket = (ticket: Ticket) => {
@@ -891,21 +884,6 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                     className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${!onlyUnfinished && isDutyShiftSelected ? 'bg-indigo-600 font-semibold text-white' : 'text-slate-600 hover:text-indigo-600'}`}
                                 >
                                     Ca trực 24h
-                                </Button>
-                            </Tooltip>
-                            <Tooltip title="Lọc theo tuần giao ban trước (Từ 07:00 Thứ Hai tuần trước đến trước 07:00 Thứ Hai tuần kế tiếp)">
-                                <Button
-                                    size="small"
-                                    type={!onlyUnfinished && isLastWeekSelected ? 'primary' : 'default'}
-                                    onClick={() => {
-                                        hasUserCustomizedDateRef.current = true;
-                                        const week = getHospitalWeekRange(-1, shiftHours?.morningStartTime || '07:00');
-                                        setDateRange([week.start, week.pickerEnd]);
-                                        if (onlyUnfinished) setOnlyUnfinished(false);
-                                    }}
-                                    className={`text-xs rounded-lg px-1.5 sm:px-2 flex-1 sm:flex-initial text-center ${!onlyUnfinished && isLastWeekSelected ? 'bg-violet-600 font-semibold text-white' : 'text-slate-600 hover:text-violet-600'}`}
-                                >
-                                    Tuần trước
                                 </Button>
                             </Tooltip>
                             <Tooltip title="Xem toàn bộ danh sách yêu cầu (không lọc thời gian)">
