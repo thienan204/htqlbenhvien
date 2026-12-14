@@ -286,7 +286,7 @@ export function computeWeeklyBriefingSummaries(
     const summaries: StaffWeeklyReportSummary[] = [];
 
     buckets.forEach((b) => {
-        if (b.staffId === 'UNASSIGNED' && b.seenInWeekAll.size === 0 && b.backlogBeforeWeek.length === 0) return;
+        if (b.seenInWeekAll.size === 0 && b.backlogBeforeWeek.length === 0) return;
 
         let totalMins = 0;
         let resolvedCalcCount = 0;
