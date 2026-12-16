@@ -3,7 +3,7 @@
 import { showNoStaffWarningModal } from '@/components/common/NoStaffWarningModal';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Table, Button, Tag, Modal, Form, Input, Select, message, Segmented, Card, Space, Statistic, Typography, Tabs, DatePicker } from 'antd';
+import { Table, Button, Tag, Modal, Form, Input, Select, message, Segmented, Card, Space, Statistic, Typography, Tabs, DatePicker, Switch } from 'antd';
 const { Text } = Typography;
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -11,7 +11,7 @@ import { getBasePath } from '@/utils/config';
 import dayjs from 'dayjs';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { EditOutlined, FileExcelOutlined, TeamOutlined, UploadOutlined } from '@ant-design/icons';
+import { CheckSquareOutlined, DeleteOutlined, EditOutlined, FileExcelOutlined, SettingOutlined, TeamOutlined, UploadOutlined } from '@ant-design/icons';
 import BulkDistributeXmlModal from './_components/BulkDistributeXmlModal';
 import ImportPortalXmlModal from './_components/ImportPortalXmlModal';
 import DeptSelfProcessModal, { DeptXmlErrorRecord } from './_components/DeptSelfProcessModal';
@@ -34,7 +34,8 @@ export default function XmlErrorManager({
 }: XmlErrorManagerProps = {}) {
     const { user } = useAuth();
     const isAdmin = user?.role === 'ADMIN' || user?.role === 'CNTT';
-    const canBulkDistribute = user?.role === 'ADMIN' || Boolean(user?.isITLeader);
+    const isStrictAdmin = user?.role === 'ADMIN';
+    const canBulkDistribute = isStrictAdmin || Boolean(user?.isITLeader);
     const canDelete = isAdmin || Boolean(user?.ma_khoa);
 
     const isRecordSentToIT = (record: any) => {
@@ -130,6 +131,9 @@ export default function XmlErrorManager({
     const [portalRowsToDistribute, setPortalRowsToDistribute] = useState<PortalXmlErrorInput[]>([]);
     const [isDeptSelfModalOpen, setIsDeptSelfModalOpen] = useState(false);
     const [selectedErrorForDeptSelf, setSelectedErrorForDeptSelf] = useState<DeptXmlErrorRecord | null>(null);
+    const [allowBulkDeleteAll, setAllowBulkDeleteAll] = useState(false);
+    const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+    const [savingConfig, setSavingConfig] = useState(false);
 
     useEffect(() => {
         const fetchDepts = async () => {
@@ -158,7 +162,17 @@ export default function XmlErrorManager({
         };
         fetchDepts();
         fetchStaff();
-    }, []);
+        if (isStrictAdmin) {
+            fetch(`${getBasePath()}/api/error-management/xml-errors/config`)
+                .then((res) => (res.ok ? res.json() : null))
+                .then((data) => {
+                    if (data && typeof data.allowBulkDeleteAll === 'boolean') {
+                        setAllowBulkDeleteAll(data.allowBulkDeleteAll);
+                    }
+                })
+                .catch(() => {});
+        }
+    }, [isStrictAdmin]);
 
     const fetchErrors = async () => {
         setLoading(true);
@@ -430,32 +444,70 @@ export default function XmlErrorManager({
         }
     };
 
-    const handleDelete = async (ids: string[]) => {
-        if (!user || (!isAdmin && !user.ma_khoa)) return;
+    const handleToggleBulkDeleteConfig = async (checked: boolean) => {
+        setSavingConfig(true);
+        try {
+            const res = await fetch(`${getBasePath()}/api/error-management/xml-errors/config`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ allowBulkDeleteAll: checked }),
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || 'Không thể lưu cấu hình');
+            }
+            setAllowBulkDeleteAll(checked);
+            message.success(
+                checked
+                    ? 'Đã bật chế độ hiển thị nút Chọn tất cả & Xóa tất cả cho Admin'
+                    : 'Đã tắt chế độ Xóa tất cả'
+            );
+        } catch (err: unknown) {
+            message.error(err instanceof Error ? err.message : 'Lỗi cập nhật cấu hình');
+        } finally {
+            setSavingConfig(false);
+        }
+    };
+
+    const handleDelete = async (ids: string[], customLabel?: string) => {
+        if (!user || (!isAdmin && !user.ma_khoa) || ids.length === 0) return;
+        const isBulkLarge = ids.length > 50;
         Modal.confirm({
-            title: 'Xác nhận xóa phiếu lỗi',
-            content: `Bạn có chắc chắn muốn xóa ${ids.length} lỗi này không? (Lưu ý: Chỉ áp dụng cho các lỗi thuộc khoa phòng của bạn và chưa gửi CNTT)`,
-            okText: 'Xóa',
+            title: isBulkLarge ? `⚠️ Xác nhận xóa sạch ${ids.length} phiếu lỗi?` : 'Xác nhận xóa phiếu lỗi',
+            content: customLabel
+                ? customLabel
+                : isStrictAdmin
+                  ? `Bạn có chắc chắn muốn xóa ${ids.length} hồ sơ lỗi này không? Thao tác này không thể hoàn tác.`
+                  : `Bạn có chắc chắn muốn xóa ${ids.length} lỗi này không? (Lưu ý: Chỉ áp dụng cho các lỗi thuộc khoa phòng của bạn và chưa gửi CNTT)`,
+            okText: `Xóa ${ids.length} phiếu`,
             cancelText: 'Hủy',
             okButtonProps: { danger: true },
             onOk: async () => {
                 try {
-                    const res = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
-                        method: 'DELETE',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ ids })
-                    });
-                    
-                    if (res.ok) {
-                        message.success('Đã xóa dữ liệu thành công');
-                        setSelectedRowKeys([]);
-                        fetchErrors();
-                    } else {
-                        const data = await res.json();
-                        message.error(data.error || 'Xóa thất bại');
+                    message.loading({ content: `Đang xóa ${ids.length} phiếu...`, key: 'deleteXmlErrors' });
+                    const chunkSize = 2000;
+                    let deletedTotal = 0;
+                    for (let i = 0; i < ids.length; i += chunkSize) {
+                        const chunk = ids.slice(i, i + chunkSize);
+                        const res = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
+                            method: 'DELETE',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ ids: chunk })
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                            throw new Error(data.error || 'Xóa thất bại');
+                        }
+                        deletedTotal += Number(data.count || 0);
                     }
-                } catch (e) {
-                    message.error('Lỗi kết nối khi xóa');
+                    message.success({ content: `Đã xóa thành công ${deletedTotal} hồ sơ lỗi`, key: 'deleteXmlErrors' });
+                    setSelectedRowKeys([]);
+                    fetchErrors();
+                } catch (err: unknown) {
+                    message.error({
+                        content: err instanceof Error ? err.message : 'Lỗi kết nối khi xóa',
+                        key: 'deleteXmlErrors',
+                    });
                 }
             }
         });
@@ -983,6 +1035,15 @@ export default function XmlErrorManager({
                                 Import lỗi từ Cổng (Excel)
                             </Button>
                         )}
+                        {isStrictAdmin && (
+                            <Button
+                                icon={<SettingOutlined />}
+                                onClick={() => setIsConfigModalOpen(true)}
+                                className={`rounded-lg font-medium ${allowBulkDeleteAll ? 'border-red-300 text-red-600 bg-red-50/70' : ''}`}
+                            >
+                                Cấu hình
+                            </Button>
+                        )}
                         <Button  
                             onClick={() => router.push('/error-management/xml-summary')}
                             className="rounded-lg font-medium"
@@ -1054,11 +1115,47 @@ export default function XmlErrorManager({
                                     danger
                                     type="primary"
                                     size="small"
+                                    icon={<DeleteOutlined />}
                                     onClick={() => handleDelete(selectedRowKeys as string[])}
                                     className="font-medium shadow-sm"
                                 >
                                     Xóa {selectedRowKeys.length} phiếu đã chọn
                                 </Button>
+                            )}
+                            {isStrictAdmin && allowBulkDeleteAll && filteredErrors.length > 0 && (
+                                <>
+                                    <Button
+                                        size="small"
+                                        icon={<CheckSquareOutlined />}
+                                        onClick={() =>
+                                            setSelectedRowKeys(
+                                                selectedRowKeys.length === filteredErrors.length
+                                                    ? []
+                                                    : filteredErrors.map((r: any) => r.id)
+                                            )
+                                        }
+                                        className="font-medium border-slate-300 text-slate-700"
+                                    >
+                                        {selectedRowKeys.length === filteredErrors.length
+                                            ? 'Bỏ chọn tất cả'
+                                            : `Chọn tất cả (${filteredErrors.length})`}
+                                    </Button>
+                                    <Button
+                                        danger
+                                        type="primary"
+                                        size="small"
+                                        icon={<DeleteOutlined />}
+                                        onClick={() =>
+                                            handleDelete(
+                                                filteredErrors.map((r: any) => r.id),
+                                                `Bạn đang yêu cầu XÓA SẠCH toàn bộ ${filteredErrors.length} hồ sơ lỗi theo bộ lọc hiện tại. Thao tác này không thể hoàn tác!`
+                                            )
+                                        }
+                                        className="font-medium shadow-sm bg-red-600 hover:bg-red-700"
+                                    >
+                                        Xóa tất cả ({filteredErrors.length})
+                                    </Button>
+                                </>
                             )}
                             {isAdmin && Object.keys(departments).length > 0 && (
                                 <Select
@@ -1121,6 +1218,11 @@ export default function XmlErrorManager({
                     rowSelection={canDelete ? {
                         selectedRowKeys,
                         onChange: (newSelectedRowKeys) => setSelectedRowKeys(newSelectedRowKeys),
+                        selections: [
+                            Table.SELECTION_ALL,
+                            Table.SELECTION_INVERT,
+                            Table.SELECTION_NONE,
+                        ],
                         getCheckboxProps: (record: any) => ({
                             disabled: !canDeleteRecord(record),
                             title: !canDeleteRecord(record) ? 'Phiếu đã gửi CNTT hoặc không thuộc khoa của bạn' : undefined
@@ -1133,7 +1235,7 @@ export default function XmlErrorManager({
                     loading={loading}
                     pagination={{ 
                         defaultPageSize: 12, 
-                        pageSizeOptions: ['12', '24', '48', '96'],
+                        pageSizeOptions: ['12', '24', '48', '100', '200', '500', '1000'],
                         showSizeChanger: true, 
                         locale: { items_per_page: '/ Trang' },
                         className: "px-6 py-4 border-t border-slate-100 m-0",
@@ -1273,6 +1375,40 @@ export default function XmlErrorManager({
                     fetchErrors();
                 }}
             />
+
+            {isStrictAdmin && (
+                <Modal
+                    title={
+                        <div className="flex items-center gap-2">
+                            <SettingOutlined className="text-slate-600" />
+                            <span>Cấu hình Danh sách hồ sơ lỗi XML</span>
+                        </div>
+                    }
+                    open={isConfigModalOpen}
+                    onCancel={() => setIsConfigModalOpen(false)}
+                    footer={[
+                        <Button key="close" type="primary" onClick={() => setIsConfigModalOpen(false)}>
+                            Đóng
+                        </Button>
+                    ]}
+                >
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
+                        <div className="space-y-1">
+                            <div className="font-semibold text-slate-800 text-sm">
+                                Bật chế độ &quot;Chọn tất cả &amp; Xóa tất cả&quot; cho Admin
+                            </div>
+                            <div className="text-xs text-slate-500">
+                                Khi bật, thanh công cụ sẽ hiển thị thêm nút <b>Chọn tất cả</b> mọi trang và nút <b>Xóa tất cả</b> theo bộ lọc hiện tại để dọn dẹp dữ liệu nhanh. Nên tắt lại sau khi sử dụng xong để tránh bấm nhầm.
+                            </div>
+                        </div>
+                        <Switch
+                            checked={allowBulkDeleteAll}
+                            loading={savingConfig}
+                            onChange={handleToggleBulkDeleteConfig}
+                        />
+                    </div>
+                </Modal>
+            )}
         </div>
         </>
     );

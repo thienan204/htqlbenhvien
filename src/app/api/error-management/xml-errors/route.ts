@@ -286,11 +286,22 @@ export async function DELETE(req: NextRequest) {
             return NextResponse.json({ error: 'No IDs provided for deletion' }, { status: 400 });
         }
 
-        // Lấy thông tin các bản ghi muốn xóa để kiểm tra quyền
-        const targetRecords = await prisma.xmlErrorRecord.findMany({
-            where: { id: { in: idsToDelete } },
-            select: { id: true, ma_khoa: true, itRequestId: true, departmentNote: true }
-        });
+        // Lấy thông tin các bản ghi muốn xóa theo lô 1000 ID để an toàn với bảng dữ liệu lớn
+        const chunkSize = 1000;
+        const targetRecords: Array<{
+            id: string;
+            ma_khoa: string | null;
+            itRequestId: string | null;
+            departmentNote: string | null;
+        }> = [];
+        for (let i = 0; i < idsToDelete.length; i += chunkSize) {
+            const chunk = idsToDelete.slice(i, i + chunkSize);
+            const rows = await prisma.xmlErrorRecord.findMany({
+                where: { id: { in: chunk } },
+                select: { id: true, ma_khoa: true, itRequestId: true, departmentNote: true }
+            });
+            targetRecords.push(...rows);
+        }
 
         if (targetRecords.length === 0) {
             return NextResponse.json({ error: 'Không tìm thấy bản ghi cần xóa' }, { status: 404 });
@@ -321,13 +332,17 @@ export async function DELETE(req: NextRequest) {
             }
         }
 
-        const deleted = await prisma.xmlErrorRecord.deleteMany({
-            where: {
-                id: { in: targetRecords.map(r => r.id) }
-            }
-        });
+        const targetIds = targetRecords.map(r => r.id);
+        let deletedTotal = 0;
+        for (let i = 0; i < targetIds.length; i += chunkSize) {
+            const chunk = targetIds.slice(i, i + chunkSize);
+            const deleted = await prisma.xmlErrorRecord.deleteMany({
+                where: { id: { in: chunk } }
+            });
+            deletedTotal += deleted.count;
+        }
 
-        return NextResponse.json({ success: true, count: deleted.count });
+        return NextResponse.json({ success: true, count: deletedTotal });
     } catch (error: any) {
         console.error("Delete XML errors failed", error);
         return NextResponse.json({ error: error.message }, { status: 500 });
