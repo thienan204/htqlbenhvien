@@ -28,7 +28,7 @@ dayjs.extend(relativeTime);
 dayjs.locale('vi');
 
 import { Ticket } from '../types';
-import { buildXmlErrorPageUrl, isXmlTicket } from '../utils/xmlTicketUtils';
+import { isXmlTicket, openXmlErrorDestination } from '../utils/xmlTicketUtils';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
 import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
@@ -53,6 +53,7 @@ interface TicketCardListProps {
     onEditClick?: (ticket: Ticket) => void;
     onChatClick?: (ticket: Ticket) => void;
     onOpenXmlGroup?: (ticket: Ticket) => void;
+    onOpenXmlPage?: (tickets: Ticket[]) => void;
     targetDepartment?: string;
     currentPage: number;
     pageSize: number;
@@ -75,6 +76,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
     onEditClick,
     onChatClick,
     onOpenXmlGroup,
+    onOpenXmlPage,
     targetDepartment = 'CNTT',
     currentPage,
     pageSize,
@@ -241,14 +243,14 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
 
                     // Màu sắc viền theo trạng thái
                     let borderColor = 'border-slate-200';
-                    let statusBadge = <Tag color="default">Chờ xử lý</Tag>;
+                    let statusBadge = <Tag color="default">⏳ Chờ xử lý</Tag>;
 
                     if (ticket.status === 'PENDING') {
                         borderColor = 'border-amber-300 bg-amber-50/15';
-                        statusBadge = <Tag color="warning" className="m-0 font-semibold">Chờ xử lý</Tag>;
+                        statusBadge = <Tag color="warning" className="m-0 font-semibold">⏳ Chờ xử lý</Tag>;
                     } else if (ticket.status === 'IN_PROGRESS') {
                         borderColor = 'border-blue-300 bg-blue-50/15';
-                        statusBadge = <Tag color="processing" className="m-0 font-semibold">Đang xử lý</Tag>;
+                        statusBadge = <Tag color="processing" className="m-0 font-semibold">🔄 Đang xử lý</Tag>;
                     } else if (ticket.status === 'PAUSED') {
                         borderColor = 'border-purple-300 bg-purple-50/15';
                         statusBadge = <Tag color="purple" className="m-0 font-semibold">⏸️ Tạm dừng</Tag>;
@@ -257,10 +259,10 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                         statusBadge = <Tag color="orange" className="m-0 font-semibold">🏢 Chờ đối tác</Tag>;
                     } else if (ticket.status === 'TRANSFERRING') {
                         borderColor = 'border-indigo-300 bg-indigo-50/15';
-                        statusBadge = <Tag color="cyan" className="m-0 font-semibold">Chuyển giao</Tag>;
+                        statusBadge = <Tag color="cyan" className="m-0 font-semibold">🔀 Chờ chuyển giao</Tag>;
                     } else if (ticket.status === 'RESOLVED') {
                         borderColor = 'border-emerald-200 bg-emerald-50/20';
-                        statusBadge = <Tag color="success" className="m-0 font-semibold">✓ Hoàn thành</Tag>;
+                        statusBadge = <Tag color="success" className="m-0 font-semibold">✅ Hoàn thành</Tag>;
                     }
 
                     return (
@@ -305,19 +307,18 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                             >
                                                 Xem chi tiết & Xử lý ({ticket.xmlGroupTickets.length})
                                             </Button>
-                                            <a
-                                                href={
-                                                    ticket.xmlGroupTickets[0]
-                                                        ? buildXmlErrorPageUrl(ticket.xmlGroupTickets[0])
-                                                        : `${getBasePath()}/error-management/xml-errors`
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    onOpenXmlPage
+                                                        ? onOpenXmlPage(ticket.xmlGroupTickets || [])
+                                                        : openXmlErrorDestination(ticket.xmlGroupTickets || [])
                                                 }
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"
+                                                className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
                                             >
                                                 <span>Mở trang XML</span>
                                                 <ExportOutlined className="text-[10px]" />
-                                            </a>
+                                            </button>
                                         </div>
                                     </div>
                                 ) : (
@@ -354,15 +355,18 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                                         >
                                                             Chi tiết & Copy
                                                         </button>
-                                                        <a
-                                                            href={buildXmlErrorPageUrl(ticket)}
-                                                            target="_blank"
-                                                            rel="noopener noreferrer"
-                                                            className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-1.5 py-0.5"
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                onOpenXmlPage
+                                                                    ? onOpenXmlPage([ticket])
+                                                                    : openXmlErrorDestination([ticket])
+                                                            }
+                                                            className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-1.5 py-0.5 cursor-pointer"
                                                         >
                                                             <span>Mở lỗi XML</span>
                                                             <ExportOutlined className="text-[10px]" />
-                                                        </a>
+                                                        </button>
                                                     </>
                                                 )}
                                             </div>
@@ -435,7 +439,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                                 )}
                                                 <VendorSendHistoryBadge ticket={ticket} />
                                                 {ticket.status === 'WAITING_VENDOR' && (
-                                                    <VendorExternalStatusTag ticket={ticket} compact />
+                                                    <VendorExternalStatusTag ticket={ticket} showPending compact />
                                                 )}
                                                 {ticket.status === 'WAITING_VENDOR' && (() => {
                                                     const nextAttempt = getVendorSendHistory(ticket).length + 1;

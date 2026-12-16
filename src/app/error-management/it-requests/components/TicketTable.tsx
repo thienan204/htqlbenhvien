@@ -6,7 +6,8 @@ import { DeleteOutlined, FileTextOutlined, MessageOutlined, CheckCircleOutlined,
 import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { Ticket } from '../types';
-import { buildXmlErrorPageUrl, isXmlTicket } from '../utils/xmlTicketUtils';
+import { openXmlErrorDestination } from '../utils/xmlTicketUtils';
+import { isXmlTicket } from '../utils/xmlTicketUtils';
 import { getBasePath } from '@/utils/config';
 import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { getDefaultPagination } from '@/utils/pagination';
@@ -32,6 +33,7 @@ interface TicketTableProps {
     onEditClick?: (ticket: Ticket) => void;
     onChatClick?: (ticket: Ticket) => void;
     onOpenXmlGroup?: (ticket: Ticket) => void;
+    onOpenXmlPage?: (tickets: Ticket[]) => void;
     targetDepartment?: string;
     viewMode?: 'AUTO' | 'TABLE' | 'CARD';
 }
@@ -52,6 +54,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
     onEditClick,
     onChatClick,
     onOpenXmlGroup,
+    onOpenXmlPage,
     targetDepartment = 'CNTT',
     viewMode = 'AUTO'
 }) => {
@@ -176,7 +179,13 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                 .filter(Boolean)
                         )
                     );
-                    const sampleUrl = items[0] ? buildXmlErrorPageUrl(items[0]) : `${getBasePath()}/error-management/xml-errors`;
+                    const handleOpenBatchXml = () => {
+                        if (onOpenXmlPage) {
+                            onOpenXmlPage(items);
+                        } else {
+                            openXmlErrorDestination(items);
+                        }
+                    };
                     return (
                         <div className="space-y-2 py-0.5">
                             <div className="flex flex-wrap items-center gap-2">
@@ -191,15 +200,14 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                 >
                                     Xem chi tiết ({items.length})
                                 </button>
-                                <a
-                                    href={sampleUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-xs text-slate-600 hover:text-blue-600 inline-flex items-center gap-1"
+                                <button
+                                    type="button"
+                                    onClick={handleOpenBatchXml}
+                                    className="text-xs text-slate-600 hover:text-blue-600 inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
                                 >
                                     <span>Trang XML</span>
                                     <ExportOutlined className="text-[10px]" />
-                                </a>
+                                </button>
                             </div>
                             {maLks.length > 0 && (
                                 <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1">
@@ -264,15 +272,14 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                                     >
                                                         Chi tiết & Copy
                                                     </button>
-                                                    <a
-                                                        href={buildXmlErrorPageUrl(record)}
-                                                        target="_blank"
-                                                        rel="noopener noreferrer"
-                                                        className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-1.5 py-0.5"
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => (onOpenXmlPage ? onOpenXmlPage([record]) : openXmlErrorDestination([record]))}
+                                                        className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-1.5 py-0.5 cursor-pointer"
                                                     >
                                                         <span>Mở lỗi XML</span>
                                                         <ExportOutlined className="text-[10px]" />
-                                                    </a>
+                                                    </button>
                                                 </>
                                             )}
                                         </>
@@ -462,7 +469,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                             <Tag color="orange" className="font-semibold m-0 flex items-center gap-1 border-amber-300">
                                 🏢 Chờ đối tác
                             </Tag>
-                            <VendorExternalStatusTag ticket={record} compact />
+                            <VendorExternalStatusTag ticket={record} showPending compact />
                             {record.vendorName && (
                                 <span className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded leading-tight max-w-[150px] truncate" title={record.vendorName}>
                                     {record.vendorName}
@@ -534,11 +541,11 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                 }
 
                 let color = 'default';
-                let label = 'Chờ xử lý';
-                if (status === 'IN_PROGRESS') { color = 'blue'; label = 'Đang xử lý'; }
-                if (status === 'PAUSED') { color = 'purple'; label = 'Tạm dừng'; }
-                if (status === 'RESOLVED') { color = 'success'; label = 'Hoàn thành'; }
-                if (status === 'TRANSFERRING') { color = 'warning'; label = 'Chờ chuyển giao'; }
+                let label = '⏳ Chờ xử lý';
+                if (status === 'IN_PROGRESS') { color = 'blue'; label = '🔄 Đang xử lý'; }
+                if (status === 'PAUSED') { color = 'purple'; label = '⏸️ Tạm dừng'; }
+                if (status === 'RESOLVED') { color = 'success'; label = '✅ Hoàn thành'; }
+                if (status === 'TRANSFERRING') { color = 'warning'; label = '🔀 Chờ chuyển giao'; }
                 return <Tag color={color}>{label}</Tag>;
             }
         },
@@ -624,10 +631,8 @@ export const TicketTable: React.FC<TicketTableProps> = ({
             }),
             render: (_: any, record: Ticket) => {
                 if (record.isXmlGroupRow && record.xmlGroupTickets) {
-                    const count = record.xmlGroupTickets.length;
-                    const firstUrl = record.xmlGroupTickets[0]
-                        ? buildXmlErrorPageUrl(record.xmlGroupTickets[0])
-                        : `${getBasePath()}/error-management/xml-errors`;
+                    const items = record.xmlGroupTickets;
+                    const count = items.length;
                     return (
                         <div className="flex flex-col items-center justify-center gap-1.5 py-1 w-full">
                             <Button
@@ -638,15 +643,14 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                             >
                                 Chi tiết ({count})
                             </Button>
-                            <a
-                                href={firstUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1"
+                            <button
+                                type="button"
+                                onClick={() => (onOpenXmlPage ? onOpenXmlPage(items) : openXmlErrorDestination(items))}
+                                className="text-[11px] font-medium text-blue-600 hover:underline inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
                             >
                                 <span>Mở trang XML</span>
                                 <ExportOutlined className="text-[10px]" />
-                            </a>
+                            </button>
                         </div>
                     );
                 }
@@ -968,6 +972,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                     onEditClick={onEditClick}
                     onChatClick={onChatClick}
                     onOpenXmlGroup={onOpenXmlGroup}
+                    onOpenXmlPage={onOpenXmlPage}
                     targetDepartment={targetDepartment}
                     currentPage={currentPage}
                     pageSize={pageSize}

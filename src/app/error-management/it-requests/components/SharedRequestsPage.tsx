@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Card, Segmented, message, Modal, DatePicker, Button, Tooltip, Select, Dropdown, Checkbox, Drawer } from 'antd';
-import { CalendarOutlined, AppstoreOutlined, TableOutlined, LayoutOutlined, DesktopOutlined, DownOutlined, MessageOutlined, FileTextOutlined, BankOutlined, AimOutlined } from '@ant-design/icons';
+import React, { useState, useMemo, useEffect, useRef, Suspense } from 'react';
+import { Card, Segmented, message, Modal, DatePicker, Button, Tooltip, Select, Dropdown, Checkbox, Drawer, Tabs } from 'antd';
+import { CalendarOutlined, AppstoreOutlined, TableOutlined, LayoutOutlined, DesktopOutlined, DownOutlined, MessageOutlined, FileTextOutlined, BankOutlined, AimOutlined, CloseOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -16,15 +16,19 @@ import { NotificationSettingsModal } from './NotificationSettingsModal';
 import { DepartmentStaffStatusStrip } from './DepartmentStaffStatusStrip';
 import { WeeklyBriefingReportPanel } from './WeeklyBriefingReportPanel';
 import { XmlBatchDetailModal } from './XmlBatchDetailModal';
+import XmlErrorManager from '@/components/error-management/XmlErrorManager';
 import { useITMasterData, ShiftHoursConfig } from '../hooks/useITMasterData';
 import { useTickets } from '../hooks/useTickets';
 import { Ticket } from '../types';
 import {
     TicketSourceGroup,
+    XmlInAppTabTarget,
     getTicketSourceGroup,
     isUnfinishedTicket,
     isXmlTicket,
+    openXmlErrorDestination,
 } from '../utils/xmlTicketUtils';
+import { getVendorStatusMeta } from '@/lib/vendorStatus';
 import { getBasePath } from '@/utils/config';
 
 interface SharedRequestsPageProps {
@@ -102,11 +106,14 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
     const [onlyUnread, setOnlyUnread] = useState(false);
     const [onlyUnfinished, setOnlyUnfinished] = useState(false);
     const [sourceFilter, setSourceFilter] = useState<'ALL' | TicketSourceGroup>('ALL');
+    const [vendorStatusFilter, setVendorStatusFilter] = useState<'ALL' | 'IN_PROCESSING' | 'VENDOR_DONE'>('ALL');
     const [xmlBatchTarget, setXmlBatchTarget] = useState<{
         groupKey?: string;
         singleTicketId?: string;
         title: string;
     } | null>(null);
+    const [xmlTabs, setXmlTabs] = useState<XmlInAppTabTarget[]>([]);
+    const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<string>('REQUESTS');
     const [selectedStaffFilter, setSelectedStaffFilter] = useState<string | null>(null);
     const [staffStripRefreshKey, setStaffStripRefreshKey] = useState(0);
 
@@ -372,12 +379,39 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         }
     }, [xmlBatchTarget, activeXmlBatchTickets.length]);
 
+    const vendorStatusCounts = useMemo(() => {
+        let vendorTickets = baseTickets.filter(t => t.status === 'WAITING_VENDOR');
+        if (onlyUnread) {
+            vendorTickets = vendorTickets.filter(t => (t.unreadMessageCount || 0) > 0);
+        }
+        let inProcessing = 0;
+        let vendorDone = 0;
+        for (const t of vendorTickets) {
+            if (getVendorStatusMeta(t).isDone) {
+                vendorDone += 1;
+            } else {
+                inProcessing += 1;
+            }
+        }
+        return {
+            ALL: vendorTickets.length,
+            IN_PROCESSING: inProcessing,
+            VENDOR_DONE: vendorDone,
+        };
+    }, [baseTickets, onlyUnread]);
+
     const filteredTickets = useMemo(() => {
         let result = baseTickets;
         if (statusFilter === 'UNASSIGNED') {
             result = result.filter(t => !t.assigneeId);
         } else if (statusFilter !== 'ALL') {
             result = result.filter(t => t.status === statusFilter);
+        }
+        if (statusFilter === 'WAITING_VENDOR' && vendorStatusFilter !== 'ALL') {
+            result = result.filter(t => {
+                const isDone = getVendorStatusMeta(t).isDone;
+                return vendorStatusFilter === 'VENDOR_DONE' ? isDone : !isDone;
+            });
         }
         if (onlyUnread) {
             result = result.filter(t => (t.unreadMessageCount || 0) > 0);
@@ -455,7 +489,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         }
 
         return groupedOutput;
-    }, [baseTickets, statusFilter, onlyUnread, sourceFilter]);
+    }, [baseTickets, statusFilter, vendorStatusFilter, onlyUnread, sourceFilter]);
 
     const handleToggleAvailability = async (checked: boolean) => {
         if (!user) return;
@@ -662,8 +696,25 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         }
     };
 
-    return (
-        <div className="w-full max-w-full sm:max-w-[98%] mx-auto px-3 sm:px-[30px] py-3 sm:py-6 space-y-3 sm:space-y-6 overflow-x-hidden">
+    const handleOpenXmlPage = (targetTickets: Ticket[]) => {
+        openXmlErrorDestination(targetTickets, (tab) => {
+            setXmlTabs((prev) => (prev.some((t) => t.key === tab.key) ? prev : [...prev, tab]));
+            setActiveWorkspaceTab(tab.key);
+        });
+    };
+
+    const handleCloseXmlTab = (tabKey: string) => {
+        setXmlTabs((prev) => {
+            const next = prev.filter((t) => t.key !== tabKey);
+            if (activeWorkspaceTab === tabKey) {
+                setActiveWorkspaceTab(next.length > 0 ? next[next.length - 1].key : 'REQUESTS');
+            }
+            return next;
+        });
+    };
+
+    const mainRequestsContent = (
+        <div className="space-y-3 sm:space-y-6">
             <TicketHeader
                 user={user}
                 isAdmin={isAdmin}
@@ -710,11 +761,12 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 refreshTrigger={staffStripRefreshKey}
             />
 
-            {/* Thanh bộ lọc: Tối ưu responsive đầy đủ cho cả Mobile và Desktop */}
-            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-2.5 w-full">
-                {/* 1. Tabs phân loại Segmented */}
-                {isAdmin && (
-                    <div className="w-full sm:w-auto flex items-center bg-white p-1 rounded-xl border border-slate-100 shadow-sm overflow-hidden">
+            {/* Khối bộ lọc thống nhất: Row 1 (bộ lọc chính) + Row 2 (lọc đối tác / nguồn) chung 1 khung nền đồng bộ */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-2.5 sm:p-3 space-y-2.5 w-full">
+                <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-2.5 w-full">
+                    {/* 1. Tabs phân loại Segmented */}
+                    {isAdmin && (
+                        <div className="w-full sm:w-auto flex items-center bg-slate-50/90 p-1 rounded-xl border border-slate-200/70 overflow-hidden">
                         <Segmented
                             block
                             className="w-full sm:w-auto [&_.ant-segmented-item-label]:!flex [&_.ant-segmented-item-label]:!items-center [&_.ant-segmented-item-label]:!justify-center [&_.ant-segmented-item-label]:!min-h-[28px] [&_.ant-segmented-item-label]:!py-0"
@@ -758,18 +810,23 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 {/* 2. Hộp chọn Trạng thái & Nút lọc Tin chưa đọc */}
                 <div className="flex items-center gap-2 w-full sm:w-auto">
                     {/* Hộp chọn Trạng thái xử lý (Select) */}
-                    <div className="flex-1 min-w-0 sm:flex-initial flex items-center bg-white p-1 sm:p-1.5 rounded-xl border border-slate-100 shadow-sm">
+                    <div className="flex-1 min-w-0 sm:flex-initial flex items-center bg-slate-50/90 p-1 sm:p-1.5 rounded-xl border border-slate-200/70">
                         <Select
                             value={statusFilter}
-                            onChange={(val) => setStatusFilter(val)}
-                            className="w-full sm:w-[215px]"
+                            onChange={(val) => {
+                                setStatusFilter(val);
+                                if (val !== 'WAITING_VENDOR') {
+                                    setVendorStatusFilter('ALL');
+                                }
+                            }}
+                            className="w-full sm:w-[225px]"
                             variant="borderless"
-                            popupMatchSelectWidth={225}
+                            popupMatchSelectWidth={240}
                             options={[
                                 {
                                     label: (
                                         <div className="flex items-center justify-between gap-2 w-full">
-                                            <span className="font-medium text-slate-700">Tất cả trạng thái</span>
+                                            <span className="font-medium text-slate-700">📋 Tất cả trạng thái</span>
                                             <span className="text-xs px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-semibold">
                                                 {statusCounts.ALL}
                                             </span>
@@ -780,7 +837,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 ...(assignmentMode !== 'C' ? [{
                                     label: (
                                         <div className="flex items-center justify-between gap-2 w-full">
-                                            <span className="font-medium text-amber-700">Chờ nhận việc (Trống)</span>
+                                            <span className="font-medium text-amber-700">📥 Chờ nhận việc (Trống)</span>
                                             <span className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${statusCounts.UNASSIGNED > 0 ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
                                                 {statusCounts.UNASSIGNED}
                                             </span>
@@ -791,7 +848,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 {
                                     label: (
                                         <div className="flex items-center justify-between gap-2 w-full">
-                                            <span className="font-medium text-amber-700">Chờ xử lý</span>
+                                            <span className="font-medium text-amber-700">⏳ Chờ xử lý</span>
                                             <span className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${statusCounts.PENDING > 0 ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
                                                 {statusCounts.PENDING}
                                             </span>
@@ -802,7 +859,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 {
                                     label: (
                                         <div className="flex items-center justify-between gap-2 w-full">
-                                            <span className="font-medium text-blue-700">Đang xử lý</span>
+                                            <span className="font-medium text-blue-700">🔄 Đang xử lý</span>
                                             <span className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${statusCounts.IN_PROGRESS > 0 ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>
                                                 {statusCounts.IN_PROGRESS}
                                             </span>
@@ -835,7 +892,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 {
                                     label: (
                                         <div className="flex items-center justify-between gap-2 w-full">
-                                            <span className="font-medium text-purple-700">Chờ chuyển giao</span>
+                                            <span className="font-medium text-purple-700">🔀 Chờ chuyển giao</span>
                                             <span className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${statusCounts.TRANSFERRING > 0 ? 'bg-purple-100 text-purple-700' : 'bg-slate-100 text-slate-500'}`}>
                                                 {statusCounts.TRANSFERRING}
                                             </span>
@@ -846,7 +903,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 {
                                     label: (
                                         <div className="flex items-center justify-between gap-2 w-full">
-                                            <span className="font-medium text-emerald-700">Hoàn thành</span>
+                                            <span className="font-medium text-emerald-700">✅ Hoàn thành</span>
                                             <span className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${statusCounts.RESOLVED > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
                                                 {statusCounts.RESOLVED}
                                             </span>
@@ -862,9 +919,9 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                     <Button
                         type={onlyUnread ? 'primary' : 'default'}
                         onClick={() => setOnlyUnread(!onlyUnread)}
-                        className={`rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition-all shadow-sm shrink-0 px-2.5 sm:px-3 h-[38px] ${onlyUnread
+                        className={`rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition-all shrink-0 px-2.5 sm:px-3 h-[38px] ${onlyUnread
                             ? 'bg-amber-600 hover:bg-amber-500 border-amber-600 text-white'
-                            : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                            : 'bg-slate-50/90 hover:bg-slate-100 border-slate-200/70 text-slate-700'
                             }`}
                         title="Bấm để chỉ lọc các yêu cầu có tin nhắn thảo luận chưa đọc"
                     >
@@ -881,10 +938,10 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                     {/* Ô check gọn: Chưa hoàn thành (giải thích trong Tooltip để giữ gọn 1 dòng không bể layout) */}
                     <Tooltip title={unfinishedTooltipText} placement="top">
                         <label
-                            className={`h-[38px] w-[38px] rounded-xl border flex items-center justify-center transition-all shadow-sm shrink-0 cursor-pointer select-none ${
+                            className={`h-[38px] w-[38px] rounded-xl border flex items-center justify-center transition-all shrink-0 cursor-pointer select-none ${
                                 onlyUnfinished
                                     ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-200'
-                                    : 'bg-white hover:bg-slate-50 border-slate-200'
+                                    : 'bg-slate-50/90 hover:bg-slate-100 border-slate-200/70'
                             }`}
                         >
                             <Checkbox
@@ -908,7 +965,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 {/* 3. Bộ lọc khoảng ngày + Nút bấm chọn chế độ hiển thị: Tối ưu 2 tầng trên Mobile, 1 hàng trên Desktop */}
                 <div className="w-full sm:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2">
                     {/* Hộp chứa RangePicker + Các nút preset */}
-                    <div className={`flex flex-col sm:flex-row items-stretch sm:items-center gap-1 sm:gap-1.5 bg-white p-1 sm:p-1.5 rounded-xl border border-slate-100 shadow-sm w-full sm:w-auto transition-opacity ${onlyUnfinished ? 'opacity-65' : ''}`}>
+                    <div className={`flex flex-col sm:flex-row items-stretch sm:items-center gap-1 sm:gap-1.5 bg-slate-50/90 p-1 sm:p-1.5 rounded-xl border border-slate-200/70 w-full sm:w-auto transition-opacity ${onlyUnfinished ? 'opacity-65' : ''}`}>
                         {/* Hàng 1 (Mobile) / Khối RangePicker: Co giãn full width trên mobile, 330px trên desktop */}
                         <div className="flex items-center gap-1 w-full sm:w-auto">
                             <Tooltip title="Chọn khoảng ngày giờ để lọc yêu cầu (Bấm 'x' hoặc nút 'Tất cả' để xem toàn bộ lịch sử)">
@@ -971,7 +1028,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                     <Tooltip title={`Chế độ hiển thị: ${viewMode === 'CARD' ? 'Dạng Thẻ' : viewMode === 'TABLE' ? 'Dạng Bảng' : 'Tự động theo thiết bị'}`}>
                                         <Button
                                             size="middle"
-                                            className="bg-white hover:bg-slate-50 border-slate-200 rounded-xl px-2 text-xs text-slate-600 hover:text-blue-600 shadow-sm flex items-center justify-center gap-1 shrink-0 h-[32px]"
+                                            className="bg-slate-50/90 hover:bg-slate-100 border-slate-200/70 rounded-xl px-2 text-xs text-slate-600 hover:text-blue-600 flex items-center justify-center gap-1 shrink-0 h-[32px]"
                                         >
                                             {viewMode === 'CARD' ? <AppstoreOutlined className="text-blue-600 text-sm" /> : viewMode === 'TABLE' ? <TableOutlined className="text-blue-600 text-sm" /> : <DesktopOutlined className="text-slate-600 text-sm" />}
                                             <DownOutlined className="text-[9px] text-slate-400" />
@@ -1073,7 +1130,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             <Tooltip title={`Chế độ hiển thị: ${viewMode === 'CARD' ? 'Dạng Thẻ' : viewMode === 'TABLE' ? 'Dạng Bảng' : 'Tự động theo thiết bị'}`}>
                                 <Button
                                     size="middle"
-                                    className="bg-white hover:bg-slate-50 border-slate-200 rounded-xl px-2 text-xs text-slate-600 hover:text-blue-600 shadow-sm flex items-center justify-center gap-1 shrink-0 h-[32px]"
+                                    className="bg-slate-50/90 hover:bg-slate-100 border-slate-200/70 rounded-xl px-2 text-xs text-slate-600 hover:text-blue-600 flex items-center justify-center gap-1 shrink-0 h-[32px]"
                                 >
                                     {viewMode === 'CARD' ? <AppstoreOutlined className="text-blue-600 text-sm" /> : viewMode === 'TABLE' ? <TableOutlined className="text-blue-600 text-sm" /> : <DesktopOutlined className="text-slate-600 text-sm" />}
                                     <DownOutlined className="text-[9px] text-slate-400" />
@@ -1084,107 +1141,168 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 </div>
             </div>
 
-            {/* Thanh nút lọc nhanh theo nguồn yêu cầu: Chỉ hiển thị khi có việc Kế hoạch hoặc XML */}
-            {(sourceFilter !== 'ALL' || sourceCounts.KE_HOACH > 0 || sourceCounts.XML > 0) && (
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                    <Button
-                        size="small"
-                        type={sourceFilter === 'ALL' ? 'primary' : 'default'}
-                        onClick={() => setSourceFilter('ALL')}
-                        className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
-                            sourceFilter === 'ALL'
-                                ? 'bg-slate-800 hover:bg-slate-700 border-slate-800 text-white'
-                                : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
-                        }`}
-                    >
-                        <span>Tất cả nguồn</span>
-                        <span
-                            className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
-                                sourceFilter === 'ALL'
-                                    ? 'bg-white/20 text-white'
-                                    : 'bg-slate-100 text-slate-600'
-                            }`}
-                        >
-                            {sourceCounts.ALL}
-                        </span>
-                    </Button>
-
-                    {(sourceCounts.KHOA > 0 || sourceFilter === 'KHOA') && (
-                        <Button
-                            size="small"
-                            type={sourceFilter === 'KHOA' ? 'primary' : 'default'}
-                            onClick={() => setSourceFilter(sourceFilter === 'KHOA' ? 'ALL' : 'KHOA')}
-                            className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
-                                sourceFilter === 'KHOA'
-                                    ? 'bg-cyan-600 hover:bg-cyan-500 border-cyan-600 text-white'
-                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
-                            }`}
-                        >
-                            <BankOutlined className={sourceFilter === 'KHOA' ? 'text-white' : 'text-cyan-600'} />
-                            <span>Khoa phòng gửi</span>
-                            <span
-                                className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
-                                    sourceFilter === 'KHOA'
-                                        ? 'bg-white text-cyan-700'
-                                        : 'bg-cyan-50 text-cyan-700'
+            {/* Row dưới cùng khối lọc: Trạng thái đối tác & Nguồn yêu cầu (đồng bộ nền trắng + pill xám/xanh như hàng trên) */}
+            {(statusFilter === 'WAITING_VENDOR' || sourceFilter !== 'ALL' || sourceCounts.KE_HOACH > 0 || sourceCounts.XML > 0) && (
+                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    {/* Thanh lọc nguồn yêu cầu */}
+                    {(sourceFilter !== 'ALL' || sourceCounts.KE_HOACH > 0 || sourceCounts.XML > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 bg-slate-50/90 p-1 rounded-xl border border-slate-200/70">
+                            <Button
+                                size="small"
+                                type={sourceFilter === 'ALL' ? 'primary' : 'text'}
+                                onClick={() => setSourceFilter('ALL')}
+                                className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                    sourceFilter === 'ALL'
+                                        ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                        : 'bg-white/80 hover:bg-white text-slate-600 border border-slate-200/60'
                                 }`}
                             >
-                                {sourceCounts.KHOA}
-                            </span>
-                        </Button>
+                                <AppstoreOutlined className={sourceFilter === 'ALL' ? 'text-white' : 'text-slate-500'} />
+                                <span>Tất cả</span>
+                                <span
+                                    className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                        sourceFilter === 'ALL'
+                                            ? 'bg-white/25 text-white'
+                                            : 'bg-slate-100 text-slate-600'
+                                    }`}
+                                >
+                                    {sourceCounts.ALL}
+                                </span>
+                            </Button>
+
+                            {(sourceCounts.KHOA > 0 || sourceFilter === 'KHOA') && (
+                                <Button
+                                    size="small"
+                                    type={sourceFilter === 'KHOA' ? 'primary' : 'text'}
+                                    onClick={() => setSourceFilter(sourceFilter === 'KHOA' ? 'ALL' : 'KHOA')}
+                                    className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                        sourceFilter === 'KHOA'
+                                            ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                            : 'bg-white/80 hover:bg-white text-slate-700 border border-slate-200/60'
+                                    }`}
+                                >
+                                    <BankOutlined className={sourceFilter === 'KHOA' ? 'text-white' : 'text-blue-600'} />
+                                    <span>Khoa phòng gửi</span>
+                                    <span
+                                        className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                            sourceFilter === 'KHOA'
+                                                ? 'bg-white text-blue-700'
+                                                : 'bg-blue-50 text-blue-700'
+                                        }`}
+                                    >
+                                        {sourceCounts.KHOA}
+                                    </span>
+                                </Button>
+                            )}
+
+                            {(sourceCounts.KE_HOACH > 0 || sourceFilter === 'KE_HOACH') && (
+                                <Button
+                                    size="small"
+                                    type={sourceFilter === 'KE_HOACH' ? 'primary' : 'text'}
+                                    onClick={() => setSourceFilter(sourceFilter === 'KE_HOACH' ? 'ALL' : 'KE_HOACH')}
+                                    className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                        sourceFilter === 'KE_HOACH'
+                                            ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                            : 'bg-white/80 hover:bg-white text-slate-700 border border-slate-200/60'
+                                    }`}
+                                >
+                                    <AimOutlined className={sourceFilter === 'KE_HOACH' ? 'text-white' : 'text-purple-600'} />
+                                    <span>Kế hoạch</span>
+                                    <span
+                                        className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                            sourceFilter === 'KE_HOACH'
+                                                ? 'bg-white text-blue-700'
+                                                : 'bg-purple-50 text-purple-700'
+                                        }`}
+                                    >
+                                        {sourceCounts.KE_HOACH}
+                                    </span>
+                                </Button>
+                            )}
+
+                            {(sourceCounts.XML > 0 || sourceFilter === 'XML') && (
+                                <Button
+                                    size="small"
+                                    type={sourceFilter === 'XML' ? 'primary' : 'text'}
+                                    onClick={() => setSourceFilter(sourceFilter === 'XML' ? 'ALL' : 'XML')}
+                                    className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                        sourceFilter === 'XML'
+                                            ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                            : 'bg-white/80 hover:bg-white text-slate-700 border border-slate-200/60'
+                                    }`}
+                                >
+                                    <FileTextOutlined className={sourceFilter === 'XML' ? 'text-white' : 'text-blue-600'} />
+                                    <span>Xử lý hồ sơ XML</span>
+                                    <span
+                                        className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                                            sourceFilter === 'XML'
+                                                ? 'bg-white text-blue-700'
+                                                : 'bg-blue-50 text-blue-700'
+                                        }`}
+                                    >
+                                        {sourceCounts.XML}
+                                    </span>
+                                </Button>
+                            )}
+                        </div>
                     )}
 
-                    {(sourceCounts.KE_HOACH > 0 || sourceFilter === 'KE_HOACH') && (
-                        <Button
-                            size="small"
-                            type={sourceFilter === 'KE_HOACH' ? 'primary' : 'default'}
-                            onClick={() => setSourceFilter(sourceFilter === 'KE_HOACH' ? 'ALL' : 'KE_HOACH')}
-                            className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
-                                sourceFilter === 'KE_HOACH'
-                                    ? 'bg-purple-600 hover:bg-purple-500 border-purple-600 text-white'
-                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
-                            }`}
-                        >
-                            <AimOutlined className={sourceFilter === 'KE_HOACH' ? 'text-white' : 'text-purple-600'} />
-                            <span>Kế hoạch</span>
-                            <span
-                                className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
-                                    sourceFilter === 'KE_HOACH'
-                                        ? 'bg-white text-purple-700'
-                                        : 'bg-purple-50 text-purple-700'
+                    {/* Thanh lọc trạng thái bên đối tác: chỉ hiện khi chọn lọc Chờ đối tác */}
+                    {statusFilter === 'WAITING_VENDOR' && (
+                        <div className="flex flex-wrap items-center gap-1.5 bg-slate-50/90 p-1 rounded-xl border border-slate-200/70">
+                            <span className="text-[11px] font-semibold text-slate-500 px-2 select-none">
+                                Đối tác:
+                            </span>
+                            <Button
+                                size="small"
+                                type={vendorStatusFilter === 'ALL' ? 'primary' : 'text'}
+                                onClick={() => setVendorStatusFilter('ALL')}
+                                className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                    vendorStatusFilter === 'ALL'
+                                        ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                        : 'bg-white/80 hover:bg-white text-slate-600 border border-slate-200/60'
                                 }`}
                             >
-                                {sourceCounts.KE_HOACH}
-                            </span>
-                        </Button>
-                    )}
-
-                    {(sourceCounts.XML > 0 || sourceFilter === 'XML') && (
-                        <Button
-                            size="small"
-                            type={sourceFilter === 'XML' ? 'primary' : 'default'}
-                            onClick={() => setSourceFilter(sourceFilter === 'XML' ? 'ALL' : 'XML')}
-                            className={`rounded-xl text-xs font-medium h-[32px] px-3 flex items-center gap-1.5 shadow-sm ${
-                                sourceFilter === 'XML'
-                                    ? 'bg-blue-600 hover:bg-blue-500 border-blue-600 text-white'
-                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
-                            }`}
-                        >
-                            <FileTextOutlined className={sourceFilter === 'XML' ? 'text-white' : 'text-blue-600'} />
-                            <span>Xử lý hồ sơ XML</span>
-                            <span
-                                className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
-                                    sourceFilter === 'XML'
-                                        ? 'bg-white text-blue-700'
-                                        : 'bg-blue-50 text-blue-700'
+                                <span>🏢 Tất cả</span>
+                                <span className={`text-[11px] px-1.5 rounded-full font-semibold ${vendorStatusFilter === 'ALL' ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                                    {vendorStatusCounts.ALL}
+                                </span>
+                            </Button>
+                            <Button
+                                size="small"
+                                type={vendorStatusFilter === 'IN_PROCESSING' ? 'primary' : 'text'}
+                                onClick={() => setVendorStatusFilter(vendorStatusFilter === 'IN_PROCESSING' ? 'ALL' : 'IN_PROCESSING')}
+                                className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                    vendorStatusFilter === 'IN_PROCESSING'
+                                        ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                        : 'bg-white/80 hover:bg-white text-amber-700 border border-slate-200/60'
                                 }`}
                             >
-                                {sourceCounts.XML}
-                            </span>
-                        </Button>
+                                <span>⏳ Chờ đối tác xử lý</span>
+                                <span className={`text-[11px] px-1.5 rounded-full font-semibold ${vendorStatusFilter === 'IN_PROCESSING' ? 'bg-white text-blue-700' : 'bg-amber-50 text-amber-700'}`}>
+                                    {vendorStatusCounts.IN_PROCESSING}
+                                </span>
+                            </Button>
+                            <Button
+                                size="small"
+                                type={vendorStatusFilter === 'VENDOR_DONE' ? 'primary' : 'text'}
+                                onClick={() => setVendorStatusFilter(vendorStatusFilter === 'VENDOR_DONE' ? 'ALL' : 'VENDOR_DONE')}
+                                className={`rounded-lg text-xs font-medium h-[28px] px-2.5 flex items-center gap-1.5 ${
+                                    vendorStatusFilter === 'VENDOR_DONE'
+                                        ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                                        : 'bg-white/80 hover:bg-white text-emerald-700 border border-slate-200/60'
+                                }`}
+                            >
+                                <span>✅ Đối tác báo đã xong</span>
+                                <span className={`text-[11px] px-1.5 rounded-full font-semibold ${vendorStatusFilter === 'VENDOR_DONE' ? 'bg-white text-blue-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                                    {vendorStatusCounts.VENDOR_DONE}
+                                </span>
+                            </Button>
+                        </div>
                     )}
                 </div>
             )}
+            </div>
 
             <Card className="shadow-sm rounded-2xl overflow-hidden border-slate-100" styles={{ body: { padding: 0 } }}>
                 <TicketTable
@@ -1237,10 +1355,64 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                             });
                         }
                     }}
+                    onOpenXmlPage={handleOpenXmlPage}
                     targetDepartment={targetDepartment}
                     viewMode={viewMode}
                 />
             </Card>
+        </div>
+    );
+
+    return (
+        <div className="w-full max-w-full sm:max-w-[98%] mx-auto px-3 sm:px-[30px] py-3 sm:py-6 space-y-3 sm:space-y-4 overflow-x-hidden">
+            {xmlTabs.length > 0 ? (
+                <Tabs
+                    type="card"
+                    activeKey={activeWorkspaceTab}
+                    onChange={setActiveWorkspaceTab}
+                    className="custom-tabs"
+                    items={[
+                        {
+                            key: 'REQUESTS',
+                            label: (
+                                <span className="font-semibold text-xs sm:text-sm">
+                                    📋 Quản lý yêu cầu ({targetDepartment})
+                                </span>
+                            ),
+                            children: mainRequestsContent,
+                        },
+                        ...xmlTabs.map((tab) => ({
+                            key: tab.key,
+                            label: (
+                                <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium">
+                                    <span>📄 {tab.title}</span>
+                                    <CloseOutlined
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleCloseXmlTab(tab.key);
+                                        }}
+                                        className="text-[11px] text-slate-400 hover:text-red-500 ml-1"
+                                        title="Đóng tab"
+                                    />
+                                </span>
+                            ),
+                            children: (
+                                <Suspense fallback={<div className="p-6 text-center text-slate-500">Đang tải...</div>}>
+                                    <XmlErrorManager
+                                        embeddedMode
+                                        initialSourceType={tab.sourceType}
+                                        filterXmlErrorIds={tab.xmlErrorIds}
+                                        filterTicketIds={tab.ticketIds}
+                                        filterMaLk={tab.maLk}
+                                    />
+                                </Suspense>
+                            ),
+                        })),
+                    ]}
+                />
+            ) : (
+                mainRequestsContent
+            )}
 
             {xmlBatchTarget && (
                 <XmlBatchDetailModal
@@ -1258,6 +1430,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                         setSelectedTicket(ticket);
                         setIsActionModalVisible(true);
                     }}
+                    onOpenXmlPage={handleOpenXmlPage}
                 />
             )}
 

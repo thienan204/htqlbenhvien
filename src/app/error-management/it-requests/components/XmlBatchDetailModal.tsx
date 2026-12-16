@@ -13,7 +13,7 @@ import {
 import dayjs from 'dayjs';
 import { Ticket } from '../types';
 import { getBasePath } from '@/utils/config';
-import { buildXmlErrorPageUrl, isUnfinishedTicket } from '../utils/xmlTicketUtils';
+import { isUnfinishedTicket, openXmlErrorDestination } from '../utils/xmlTicketUtils';
 
 interface XmlErrorDetailRecord {
     id: string;
@@ -76,6 +76,7 @@ interface XmlBatchDetailModalProps {
     } | null;
     onRefresh: () => void;
     onProcessClick: (ticket: Ticket) => void;
+    onOpenXmlPage?: (tickets: Ticket[]) => void;
 }
 
 function formatDateTimeValue(val: unknown): string {
@@ -114,6 +115,7 @@ export const XmlBatchDetailModal: React.FC<XmlBatchDetailModalProps> = ({
     user,
     onRefresh,
     onProcessClick,
+    onOpenXmlPage,
 }) => {
     const [busyId, setBusyId] = useState<string | null>(null);
     const [batchLoading, setBatchLoading] = useState(false);
@@ -172,7 +174,11 @@ export const XmlBatchDetailModal: React.FC<XmlBatchDetailModalProps> = ({
                 maBn: String(dbRec?.ma_bn || df['Mã BN'] || '').trim(),
                 hoTen: String(
                     dbRec?.ho_ten ||
-                        ticket.ten_loi?.replace('[Hỗ trợ Lỗi Hồ sơ] Bệnh nhân: ', '').replace('[Hỗ trợ Lỗi Hồ sơ] ', '') ||
+                        ticket.ten_loi
+                            ?.replace('[Hỗ trợ Lỗi Hồ sơ] Bệnh nhân: ', '')
+                            .replace('[Hỗ trợ Lỗi Hồ sơ] ', '')
+                            .replace('[Khoa tự xử lý - Duyệt lại BA] Bệnh nhân: ', '')
+                            .replace('[Khoa tự xử lý - Duyệt lại BA] ', '') ||
                         ''
                 ).trim(),
                 maThe: String(dbRec?.ma_the || df['Mã thẻ'] || '').trim(),
@@ -369,7 +375,6 @@ export const XmlBatchDetailModal: React.FC<XmlBatchDetailModalProps> = ({
             key: 'patient',
             width: 245,
             render: (_: unknown, row: MergedXmlRow) => {
-                const xmlUrl = buildXmlErrorPageUrl(row.ticket);
                 return (
                     <div className="space-y-1 text-xs">
                         <div className="flex flex-wrap items-center gap-1">
@@ -386,15 +391,18 @@ export const XmlBatchDetailModal: React.FC<XmlBatchDetailModalProps> = ({
                             {row.maThe && copyablePill('Thẻ', row.maThe, 'bg-teal-50 text-teal-700 border-teal-200')}
                         </div>
                         <div>
-                            <a
-                                href={xmlUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-800 hover:underline"
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    onOpenXmlPage
+                                        ? onOpenXmlPage([row.ticket])
+                                        : openXmlErrorDestination([row.ticket])
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-800 hover:underline cursor-pointer bg-transparent border-0 p-0"
                             >
                                 <span>Mở lỗi XML</span>
                                 <ExportOutlined className="text-[10px]" />
-                            </a>
+                            </button>
                         </div>
                     </div>
                 );
@@ -504,11 +512,11 @@ export const XmlBatchDetailModal: React.FC<XmlBatchDetailModalProps> = ({
             width: 110,
             render: (_: unknown, row: MergedXmlRow) => {
                 const { status } = row.ticket;
-                if (status === 'IN_PROGRESS') return <Tag color="blue">Đang xử lý</Tag>;
-                if (status === 'PAUSED') return <Tag color="purple">Tạm dừng</Tag>;
-                if (status === 'WAITING_VENDOR') return <Tag color="orange">Chờ đối tác</Tag>;
-                if (status === 'RESOLVED') return <Tag color="success">Hoàn thành</Tag>;
-                return <Tag color="warning">Chờ xử lý</Tag>;
+                if (status === 'IN_PROGRESS') return <Tag color="blue">🔄 Đang xử lý</Tag>;
+                if (status === 'PAUSED') return <Tag color="purple">⏸️ Tạm dừng</Tag>;
+                if (status === 'WAITING_VENDOR') return <Tag color="orange">🏢 Chờ đối tác</Tag>;
+                if (status === 'RESOLVED') return <Tag color="success">✅ Hoàn thành</Tag>;
+                return <Tag color="warning">⏳ Chờ xử lý</Tag>;
             },
         },
         {
@@ -600,15 +608,18 @@ export const XmlBatchDetailModal: React.FC<XmlBatchDetailModalProps> = ({
                         >
                             Copy toàn bộ bảng (HIS / Excel)
                         </Button>
-                        <a
-                            href={`${getBasePath()}/error-management/xml-errors`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-xs font-medium text-blue-600 hover:underline inline-flex items-center gap-1"
+                        <button
+                            type="button"
+                            onClick={() =>
+                                onOpenXmlPage
+                                    ? onOpenXmlPage(tickets)
+                                    : openXmlErrorDestination(tickets)
+                            }
+                            className="text-xs font-medium text-blue-600 hover:underline inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
                         >
                             <span>Mở trang Danh sách lỗi XML</span>
                             <ExportOutlined />
-                        </a>
+                        </button>
                     </Space>
                 </div>
             }

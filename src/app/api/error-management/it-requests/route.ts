@@ -129,12 +129,26 @@ export async function GET(request: Request) {
         }
 
         const maBaList = requests.map(req => req.ma_ba).filter(Boolean) as string[];
-        const existingXmls = await prisma.xml1.findMany({
-            where: { MA_LK: { in: maBaList } },
-            select: { MA_LK: true },
-            distinct: ['MA_LK']
-        });
+        const requestIds = requests.map(req => req.id);
+        const [existingXmls, linkedXmlErrors] = await Promise.all([
+            prisma.xml1.findMany({
+                where: { MA_LK: { in: maBaList } },
+                select: { MA_LK: true },
+                distinct: ['MA_LK']
+            }),
+            requestIds.length > 0
+                ? prisma.xmlErrorRecord.findMany({
+                      where: { itRequestId: { in: requestIds } },
+                      select: { id: true, itRequestId: true }
+                  })
+                : Promise.resolve([])
+        ]);
         const existingXmlSet = new Set(existingXmls.map(xml => xml.MA_LK));
+        const xmlErrorIdMap = new Map(
+            linkedXmlErrors
+                .filter((x): x is { id: string; itRequestId: string } => Boolean(x.itRequestId))
+                .map(x => [x.itRequestId, x.id])
+        );
 
         const enrichedRequests = requests.map(req => {
             const allMessages = (req as any).messages || [];
@@ -162,6 +176,7 @@ export async function GET(request: Request) {
                 unreadInternalCount: unreadList.filter((m: any) => m.channel === 'INTERNAL').length,
                 unreadVendorCount: unreadList.filter((m: any) => m.channel === 'VENDOR').length,
                 hasXml: req.ma_ba ? existingXmlSet.has(req.ma_ba) : false,
+                xmlErrorId: xmlErrorIdMap.get(req.id) || null,
                 messages: undefined // Không gửi toàn bộ object messages ra list để giảm payload
             };
         });

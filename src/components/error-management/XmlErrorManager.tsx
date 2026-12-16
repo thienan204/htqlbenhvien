@@ -11,12 +11,27 @@ import { getBasePath } from '@/utils/config';
 import dayjs from 'dayjs';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { FileExcelOutlined, TeamOutlined, UploadOutlined } from '@ant-design/icons';
+import { EditOutlined, FileExcelOutlined, TeamOutlined, UploadOutlined } from '@ant-design/icons';
 import BulkDistributeXmlModal from './_components/BulkDistributeXmlModal';
 import ImportPortalXmlModal from './_components/ImportPortalXmlModal';
+import DeptSelfProcessModal, { DeptXmlErrorRecord } from './_components/DeptSelfProcessModal';
 import { ExistingXmlErrorItem, PortalXmlErrorInput } from './_components/distributeHelpers';
 
-export default function XmlErrorManager() {
+export interface XmlErrorManagerProps {
+    initialSourceType?: string;
+    filterXmlErrorIds?: string[];
+    filterTicketIds?: string[];
+    filterMaLk?: string;
+    embeddedMode?: boolean;
+}
+
+export default function XmlErrorManager({
+    initialSourceType: propSourceType,
+    filterXmlErrorIds,
+    filterTicketIds,
+    filterMaLk,
+    embeddedMode = false,
+}: XmlErrorManagerProps = {}) {
     const { user } = useAuth();
     const isAdmin = user?.role === 'ADMIN' || user?.role === 'CNTT';
     const canBulkDistribute = user?.role === 'ADMIN' || Boolean(user?.isITLeader);
@@ -24,6 +39,10 @@ export default function XmlErrorManager() {
 
     const isRecordSentToIT = (record: any) => {
         return Boolean(record.itRequestId) || Boolean(record.departmentNote?.includes('[Đã gửi Yêu cầu IT]'));
+    };
+
+    const isRecordPendingReviewBA = (record: any) => {
+        return Boolean(record.departmentNote?.includes('[Chờ CNTT duyệt BA]'));
     };
 
     const canDeleteRecord = (record: any) => {
@@ -37,22 +56,64 @@ export default function XmlErrorManager() {
     const searchParams = useSearchParams();
     const router = useRouter();
     
-    // Đọc URL params để lọc nếu có
-    const initialSourceType = searchParams.get('sourceType') || 'XML';
-    const paramKhoa = searchParams.get('ma_khoa');
-    const paramDetail = searchParams.get('detail');
-    const paramStatus = searchParams.get('status');
-    const paramSearch = searchParams.get('search') || searchParams.get('ma_lk') || '';
+    // Đọc URL params để lọc nếu có (khi chạy nhúng trong tab App thì ưu tiên dùng props)
+    const initialSourceType = propSourceType || (!embeddedMode ? searchParams.get('sourceType') : null) || 'XML';
+    const paramKhoa = !embeddedMode ? searchParams.get('ma_khoa') : null;
+    const paramDetail = !embeddedMode ? searchParams.get('detail') : null;
+    const paramStatus = !embeddedMode ? searchParams.get('status') : null;
+    const paramSearch = filterMaLk || (!embeddedMode ? searchParams.get('search') || searchParams.get('ma_lk') : null) || '';
+
+    const initialXmlIds = useMemo(() => {
+        if (filterXmlErrorIds && filterXmlErrorIds.length > 0) return filterXmlErrorIds;
+        if (embeddedMode) return [];
+        const singleId = searchParams.get('xmlErrorId');
+        const multiIds = searchParams.get('xmlErrorIds');
+        const combined = [
+            ...(singleId ? [singleId] : []),
+            ...(multiIds ? multiIds.split(',') : []),
+        ]
+            .map((s) => s.trim())
+            .filter(Boolean);
+        return Array.from(new Set(combined));
+    }, [filterXmlErrorIds, embeddedMode, searchParams]);
+
+    const initialTicketIds = useMemo(() => {
+        if (filterTicketIds && filterTicketIds.length > 0) return filterTicketIds;
+        if (embeddedMode) return [];
+        const singleId = searchParams.get('ticketId');
+        const multiIds = searchParams.get('ticketIds');
+        const combined = [
+            ...(singleId ? [singleId] : []),
+            ...(multiIds ? multiIds.split(',') : []),
+        ]
+            .map((s) => s.trim())
+            .filter(Boolean);
+        return Array.from(new Set(combined));
+    }, [filterTicketIds, embeddedMode, searchParams]);
 
     const [errors, setErrors] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
     const [sourceType, setSourceType] = useState(initialSourceType); // XML or CHUYEN_DE
+    const [exactXmlIds, setExactXmlIds] = useState<string[]>(initialXmlIds);
+    const [exactTicketIds, setExactTicketIds] = useState<string[]>(initialTicketIds);
     const [departments, setDepartments] = useState<Record<string, string>>({});
     const [staffList, setStaffList] = useState<any[]>([]);
     const [deptFilter, setDeptFilter] = useState<string>(paramKhoa || 'ALL');
     const [chuyenDeFilter, setChuyenDeFilter] = useState<string>('ALL'); // Lọc chuyên đề
     const [statusFilter, setStatusFilter] = useState<string>(paramStatus || 'ALL'); // Lọc trạng thái
     const [searchText, setSearchText] = useState<string>(paramSearch);
+
+    useEffect(() => {
+        setExactXmlIds(initialXmlIds);
+    }, [initialXmlIds]);
+
+    useEffect(() => {
+        setExactTicketIds(initialTicketIds);
+    }, [initialTicketIds]);
+
+    useEffect(() => {
+        if (propSourceType) setSourceType(propSourceType);
+    }, [propSourceType]);
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     
     const [isModalVisible, setIsModalVisible] = useState(false);
@@ -66,6 +127,8 @@ export default function XmlErrorManager() {
     const [isBulkDistributeOpen, setIsBulkDistributeOpen] = useState(false);
     const [isImportPortalOpen, setIsImportPortalOpen] = useState(false);
     const [portalRowsToDistribute, setPortalRowsToDistribute] = useState<PortalXmlErrorInput[]>([]);
+    const [isDeptSelfModalOpen, setIsDeptSelfModalOpen] = useState(false);
+    const [selectedErrorForDeptSelf, setSelectedErrorForDeptSelf] = useState<DeptXmlErrorRecord | null>(null);
 
     useEffect(() => {
         const fetchDepts = async () => {
@@ -194,9 +257,13 @@ export default function XmlErrorManager() {
         return Array.from(rules).sort();
     }, [errors, sourceType]);
 
-    // Lọc dữ liệu theo Khoa, Chuyên đề, Tìm kiếm trước khi lọc trạng thái
+    // Lọc dữ liệu theo ID chính xác, Khoa, Chuyên đề, Tìm kiếm trước khi lọc trạng thái
     const baseErrors = useMemo(() => {
         return errors.filter(e => {
+            if (exactXmlIds.length > 0 && !exactXmlIds.includes(e.id)) return false;
+            if (exactXmlIds.length === 0 && exactTicketIds.length > 0) {
+                if (!e.itRequestId || !exactTicketIds.includes(e.itRequestId)) return false;
+            }
             if (deptFilter !== 'ALL' && e.ma_khoa !== deptFilter) return false;
             if (paramDetail && !e.chi_tiet_loi?.toLowerCase().includes(paramDetail.toLowerCase())) return false;
             if (chuyenDeFilter !== 'ALL') {
@@ -215,7 +282,7 @@ export default function XmlErrorManager() {
             }
             return true;
         });
-    }, [errors, deptFilter, paramDetail, chuyenDeFilter, searchText]);
+    }, [errors, exactXmlIds, exactTicketIds, deptFilter, paramDetail, chuyenDeFilter, searchText]);
 
     const filteredErrors = useMemo(() => {
         if (statusFilter === 'SENT_IT') {
@@ -289,6 +356,11 @@ export default function XmlErrorManager() {
             if (selectedErrorForIT.ma_bn) {
                 dynamicFields['Mã BN'] = selectedErrorForIT.ma_bn;
             }
+            if (selectedErrorForIT.ma_dv) dynamicFields['Mã DV'] = selectedErrorForIT.ma_dv;
+            if (selectedErrorForIT.ten_dv) dynamicFields['Dịch vụ'] = selectedErrorForIT.ten_dv;
+            if (selectedErrorForIT.ngay_yl) dynamicFields['NGAY_YL'] = String(selectedErrorForIT.ngay_yl);
+            if (selectedErrorForIT.ngay_th_yl) dynamicFields['NGAY_TH_YL'] = String(selectedErrorForIT.ngay_th_yl);
+            if (selectedErrorForIT.ngay_kq) dynamicFields['NGAY_KQ'] = String(selectedErrorForIT.ngay_kq);
 
             const payload = {
                 ma_ba: selectedErrorForIT.ma_lk || '',
@@ -606,69 +678,101 @@ export default function XmlErrorManager() {
         {
             title: 'Thao tác',
             key: 'action',
-            width: 140,
+            width: 165,
             fixed: 'right' as const,
-            render: (_: any, record: any) => {
-                const isSent = isRecordSentToIT(record);
-                const canDel = canDeleteRecord(record);
-                return (
-                    <div className="flex flex-col gap-1.5 py-1 items-stretch">
-                        <Tag 
-                            color={record.status === 'PENDING' ? 'warning' : 'success'} 
-                            className="w-full text-center m-0 py-0.5 font-semibold border-transparent text-xs"
-                        >
-                            {record.status === 'PENDING' ? '⏳ Chờ xử lý' : '✓ Đã xử lý'}
-                        </Tag>
-                        {isSent && (
-                            <Tag color="processing" className="w-full text-center m-0 py-0.5 font-medium border-transparent text-[11px] bg-blue-50 text-blue-600">
-                                📩 Đã gửi CNTT
-                            </Tag>
-                        )}
-                        <Button 
-                            size="small" 
-                            type={record.status === 'PENDING' ? 'primary' : 'default'}
-                            className={record.status === 'PENDING' ? "bg-blue-600 hover:bg-blue-700 text-xs text-white" : "bg-white text-xs"}
-                            onClick={() => {
-                                if (!isAdmin) {
-                                    setSelectedErrorForIT(record);
-                                    itForm.resetFields();
-                                    if (user?.staffId) itForm.setFieldsValue({ nguoi_bao_id: user.staffId });
-                                    setIsITModalVisible(true);
-                                } else {
-                                    setSelectedError(record);
-                                    form.setFieldsValue({
-                                        status: record.status,
-                                        departmentNote: record.departmentNote,
-                                        adminNote: record.adminNote
-                                    });
-                                    setIsModalVisible(true);
-                                }
-                            }}
-                        >
-                            {isAdmin ? 'Xử lý' : (isSent ? 'Gửi lại CNTT' : 'Gửi CNTT')}
-                        </Button>
-                        {canDel ? (
-                            <Button 
-                                size="small" 
-                                danger 
-                                type="text" 
-                                className="hover:bg-red-50 text-xs text-red-600" 
-                                onClick={() => handleDelete([record.id])}
-                            >
-                                Xóa phiếu
-                            </Button>
-                        ) : (
-                            !isAdmin && isSent && (
-                                <span className="text-[11px] text-center text-slate-400 italic">
-                                    🔒 Không thể xóa
-                                </span>
-                            )
-                        )}
-                    </div>
-                );
-            }
+            render: (_: any, record: any) => renderActionCell(record, true)
         }
     ];
+
+    function renderActionCell(record: any, isCompact = false) {
+        const isSent = isRecordSentToIT(record);
+        const isPendingBAReview = isRecordPendingReviewBA(record);
+        const canDel = canDeleteRecord(record);
+        return (
+            <div className={`flex flex-col ${isCompact ? 'gap-1.5 py-1' : 'gap-2 py-2'} items-stretch`}>
+                <Tag
+                    color={record.status === 'PENDING' ? 'warning' : 'success'}
+                    className={`w-full text-center m-0 ${isCompact ? 'py-0.5 text-xs' : 'py-1'} font-semibold border-transparent`}
+                >
+                    {record.status === 'PENDING' ? '⏳ Chờ xử lý' : '✅ Đã xử lý'}
+                </Tag>
+                {record.status === 'PENDING' && isPendingBAReview ? (
+                    <Tag color="purple" className="w-full text-center m-0 py-0.5 font-medium border-transparent text-[11px] bg-purple-50 text-purple-700">
+                        🔍 Chờ CNTT duyệt BA
+                    </Tag>
+                ) : isSent ? (
+                    <Tag color="processing" className="w-full text-center m-0 py-0.5 font-medium border-transparent text-[11px] bg-blue-50 text-blue-600">
+                        📩 Đã gửi CNTT
+                    </Tag>
+                ) : null}
+
+                {isAdmin ? (
+                    <Button
+                        size="small"
+                        type={record.status === 'PENDING' ? 'primary' : 'default'}
+                        className={record.status === 'PENDING' ? 'bg-blue-600 hover:bg-blue-700 text-xs text-white' : 'bg-white text-xs'}
+                        onClick={() => {
+                            setSelectedError(record);
+                            form.setFieldsValue({
+                                status: record.status,
+                                departmentNote: record.departmentNote,
+                                adminNote: record.adminNote
+                            });
+                            setIsModalVisible(true);
+                        }}
+                    >
+                        Xử lý
+                    </Button>
+                ) : (
+                    <>
+                        <Button
+                            size="small"
+                            type="default"
+                            icon={<EditOutlined />}
+                            className="border-emerald-400 text-emerald-700 hover:bg-emerald-50 text-xs font-medium"
+                            onClick={() => {
+                                setSelectedErrorForDeptSelf(record);
+                                setIsDeptSelfModalOpen(true);
+                            }}
+                        >
+                            Khoa tự xử lý
+                        </Button>
+                        <Button
+                            size="small"
+                            type={record.status === 'PENDING' && !isSent ? 'primary' : 'default'}
+                            className={record.status === 'PENDING' && !isSent ? 'bg-blue-600 hover:bg-blue-700 text-xs text-white' : 'bg-white text-xs'}
+                            onClick={() => {
+                                setSelectedErrorForIT(record);
+                                itForm.resetFields();
+                                if (user?.staffId) itForm.setFieldsValue({ nguoi_bao_id: user.staffId });
+                                setIsITModalVisible(true);
+                            }}
+                        >
+                            {isSent ? 'Gửi lại CNTT' : 'Gửi CNTT xử lý'}
+                        </Button>
+                    </>
+                )}
+
+                {canDel ? (
+                    <Button
+                        size="small"
+                        danger
+                        type="text"
+                        className="hover:bg-red-50 text-xs text-red-600"
+                        onClick={() => handleDelete([record.id])}
+                    >
+                        Xóa phiếu
+                    </Button>
+                ) : (
+                    !isAdmin && isSent && (
+                        <span className="text-[11px] text-center text-slate-400 italic">
+                            🔒 Không thể xóa
+                        </span>
+                    )
+                )}
+            </div>
+        );
+    }
 
     const columns = [
         {
@@ -766,62 +870,9 @@ export default function XmlErrorManager() {
         {
             title: 'Thao tác',
             key: 'action',
-            width: 140,
+            width: 165,
             fixed: 'right' as const,
-            render: (_: any, record: any) => {
-                const isSent = isRecordSentToIT(record);
-                const canDel = canDeleteRecord(record);
-                return (
-                    <div className="flex flex-col gap-2 py-2 items-stretch">
-                        <Tag 
-                            color={record.status === 'PENDING' ? 'warning' : 'success'} 
-                            className="w-full text-center m-0 py-1 font-semibold border-transparent"
-                        >
-                            {record.status === 'PENDING' ? '⏳ Chờ xử lý' : '✅ Đã xử lý'}
-                        </Tag>
-                        {isSent && (
-                            <Tag color="processing" className="w-full text-center m-0 py-0.5 font-medium border-transparent text-xs bg-blue-50 text-blue-600">
-                                📩 Đã gửi CNTT
-                            </Tag>
-                        )}
-                        <Button 
-                            size="small" 
-                            type={record.status === 'PENDING' ? 'primary' : 'default'}
-                            className={record.status === 'PENDING' ? "bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-200 text-white" : "bg-white"}
-                            onClick={() => {
-                                if (!isAdmin) {
-                                    setSelectedErrorForIT(record);
-                                    itForm.resetFields();
-                                    if (user?.staffId) itForm.setFieldsValue({ nguoi_bao_id: user.staffId });
-                                    setIsITModalVisible(true);
-                                } else {
-                                    setSelectedError(record);
-                                    form.setFieldsValue({
-                                        status: record.status,
-                                        departmentNote: record.departmentNote,
-                                        adminNote: record.adminNote
-                                    });
-                                    setIsModalVisible(true);
-                                }
-                            }}
-                        >
-                            {isAdmin ? 'Xử lý' : (isSent ? 'Gửi lại CNTT' : 'Gửi CNTT')}
-                        </Button>
-                        
-                        {canDel ? (
-                            <Button size="small" danger type="text" className="hover:bg-red-50 text-xs text-red-600" onClick={() => handleDelete([record.id])}>
-                                Xóa phiếu
-                            </Button>
-                        ) : (
-                            !isAdmin && isSent && (
-                                <span className="text-[11px] text-center text-slate-400 italic">
-                                    🔒 Không thể xóa
-                                </span>
-                            )
-                        )}
-                    </div>
-                );
-            }
+            render: (_: any, record: any) => renderActionCell(record, false)
         }
     ];
 
@@ -839,7 +890,27 @@ export default function XmlErrorManager() {
                     color: #2563eb !important;
                 }
             `}</style>
-        <div className="w-full px-4 sm:px-6 py-4 sm:py-6 space-y-6 bg-slate-50/50 min-h-screen pb-12">
+        <div className={`w-full px-4 sm:px-6 ${embeddedMode ? 'py-2 pb-6' : 'py-4 sm:py-6 min-h-screen pb-12'} space-y-6 bg-slate-50/50`}>
+            {/* Banner thông báo khi đang lọc đích danh 1 hoặc nhóm ID lỗi XML */}
+            {(exactXmlIds.length > 0 || exactTicketIds.length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800">
+                    <span>
+                        🔍 Đang lọc chính xác <b>{baseErrors.length}</b> hồ sơ lỗi XML theo yêu cầu đã chọn.
+                    </span>
+                    <Button
+                        size="small"
+                        type="link"
+                        onClick={() => {
+                            setExactXmlIds([]);
+                            setExactTicketIds([]);
+                            setSearchText('');
+                        }}
+                        className="p-0 h-auto font-semibold text-blue-700"
+                    >
+                        Xem tất cả hồ sơ lỗi
+                    </Button>
+                </div>
+            )}
             {/* Header & Stats */}
             <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-6">
                 <div>
@@ -1041,6 +1112,7 @@ export default function XmlErrorManager() {
             </div>
 
             <Modal
+                forceRender
                 title="Xử lý Lỗi"
                 open={isModalVisible}
                 onCancel={() => setIsModalVisible(false)}
@@ -1069,6 +1141,7 @@ export default function XmlErrorManager() {
             </Modal>
 
             <Modal
+                forceRender
                 title="Gửi Yêu cầu IT"
                 open={isITModalVisible}
                 onCancel={() => setIsITModalVisible(false)}
@@ -1148,6 +1221,23 @@ export default function XmlErrorManager() {
                         : []
                 }
                 portalErrors={portalRowsToDistribute}
+            />
+
+            <DeptSelfProcessModal
+                open={isDeptSelfModalOpen}
+                record={selectedErrorForDeptSelf}
+                sourceType={sourceType}
+                staffList={staffList}
+                currentUser={user}
+                onCancel={() => {
+                    setIsDeptSelfModalOpen(false);
+                    setSelectedErrorForDeptSelf(null);
+                }}
+                onSuccess={() => {
+                    setIsDeptSelfModalOpen(false);
+                    setSelectedErrorForDeptSelf(null);
+                    fetchErrors();
+                }}
             />
         </div>
         </>

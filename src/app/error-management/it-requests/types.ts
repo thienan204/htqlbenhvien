@@ -17,6 +17,7 @@ export interface Ticket {
     unreadInternalCount?: number;
     unreadVendorCount?: number;
     hasXml?: boolean;
+    xmlErrorId?: string | null;
     ten_khoa?: string;
     nguoi_bao?: string;
     sdt?: string | null;
