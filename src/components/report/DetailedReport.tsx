@@ -461,16 +461,33 @@ export default function DetailedReport() {
         }
 
         const errorsToSave = errorRows.map(item => {
-            const parseDateString = (d: string) => {
+            const parseDateString = (d: any) => {
                 if (!d) return null;
-                // format in table is DD/MM/YYYY or DD/MM/YYYY HH:mm
-                const parts = d.split(' ');
-                const dateParts = parts[0].split('/');
-                if (dateParts.length === 3) {
-                    const timeStr = parts[1] ? `T${parts[1]}:00` : 'T00:00:00';
-                    return new Date(`${dateParts[2]}-${dateParts[1]}-${dateParts[0]}${timeStr}`);
+                if (d instanceof Date) return isNaN(d.getTime()) ? null : d;
+                const dStr = String(d).trim();
+                if (!dStr) return null;
+                if (/^\d{14}$/.test(dStr)) {
+                    return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${dStr.slice(8, 10)}:${dStr.slice(10, 12)}:${dStr.slice(12, 14)}`);
                 }
-                return null;
+                if (/^\d{12}$/.test(dStr)) {
+                    return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${dStr.slice(8, 10)}:${dStr.slice(10, 12)}:00`);
+                }
+                if (/^\d{8}$/.test(dStr)) {
+                    return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T00:00:00`);
+                }
+                const vnMatch = dStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+                if (vnMatch) {
+                    const day = vnMatch[1].padStart(2, '0');
+                    const month = vnMatch[2].padStart(2, '0');
+                    const year = vnMatch[3];
+                    const hour = (vnMatch[4] || '00').padStart(2, '0');
+                    const min = (vnMatch[5] || '00').padStart(2, '0');
+                    const sec = (vnMatch[6] || '00').padStart(2, '0');
+                    const parsed = new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}`);
+                    return isNaN(parsed.getTime()) ? null : parsed;
+                }
+                const parsed = new Date(dStr);
+                return isNaN(parsed.getTime()) ? null : parsed;
             };
 
             return {

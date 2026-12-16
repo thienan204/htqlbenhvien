@@ -270,24 +270,42 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
         const errorsToSave = targetRecords.map((item: any) => {
             const parseDateString = (d: any) => {
                 if (!d) return null;
-                if (d instanceof Date) return d;
-                const dStr = String(d);
-                if (dStr.length === 12 && !dStr.includes("-")) {
+                if (d instanceof Date) return isNaN(d.getTime()) ? null : d;
+                const dStr = String(d).trim();
+                if (!dStr) return null;
+                if (/^\d{14}$/.test(dStr)) {
+                    return new Date(`${dStr.substring(0,4)}-${dStr.substring(4,6)}-${dStr.substring(6,8)}T${dStr.substring(8,10)}:${dStr.substring(10,12)}:${dStr.substring(12,14)}`);
+                }
+                if (/^\d{12}$/.test(dStr)) {
                     return new Date(`${dStr.substring(0,4)}-${dStr.substring(4,6)}-${dStr.substring(6,8)}T${dStr.substring(8,10)}:${dStr.substring(10,12)}:00`);
                 }
-                const parsed = new Date(d);
+                if (/^\d{8}$/.test(dStr)) {
+                    return new Date(`${dStr.substring(0,4)}-${dStr.substring(4,6)}-${dStr.substring(6,8)}T00:00:00`);
+                }
+                const vnMatch = dStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+                if (vnMatch) {
+                    const day = vnMatch[1].padStart(2, '0');
+                    const month = vnMatch[2].padStart(2, '0');
+                    const year = vnMatch[3];
+                    const hour = (vnMatch[4] || '00').padStart(2, '0');
+                    const min = (vnMatch[5] || '00').padStart(2, '0');
+                    const sec = (vnMatch[6] || '00').padStart(2, '0');
+                    return new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}`);
+                }
+                const parsed = new Date(dStr);
                 return isNaN(parsed.getTime()) ? null : parsed;
             };
+
+            const parentRec = (item.recordId || item.MA_LK || item.ma_lk)
+                ? records.find(r => r.id === item.recordId || r.summary?.MA_LK === (item.MA_LK || item.ma_lk))
+                : undefined;
 
             // Tìm mã khoa ra viện
             let maKhoaRv = item.MA_KHOA_RV || item.ma_khoa_rv || '';
             let tenKhoaRv = item.TEN_KHOA_RV || item.ten_khoa_rv || '';
-            if (!maKhoaRv && (item.recordId || item.MA_LK || item.ma_lk)) {
-                const rec = records.find(r => r.id === item.recordId || r.summary?.MA_LK === (item.MA_LK || item.ma_lk));
-                if (rec) {
-                    maKhoaRv = extractMaKhoaRv(rec);
-                    tenKhoaRv = deptMap[maKhoaRv] || '';
-                }
+            if (!maKhoaRv && parentRec) {
+                maKhoaRv = extractMaKhoaRv(parentRec);
+                tenKhoaRv = deptMap[maKhoaRv] || '';
             }
             if (maKhoaRv && !tenKhoaRv) {
                 tenKhoaRv = deptMap[maKhoaRv] || '';
@@ -298,12 +316,12 @@ export default function SpecializedRuleRunner({ rule }: SpecializedRuleRunnerPro
                 ma_bn: item.MA_BN || item.ma_bn || "",
                 ma_khoa: item.MA_KHOA || item.ma_khoa || "",
                 ho_ten: item.HO_TEN || item.ho_ten || "",
-                ngay_vao: parseDateString(item.NGAY_VAO || item.ngay_vao),
-                ngay_ra: parseDateString(item.NGAY_RA || item.ngay_ra),
+                ngay_vao: parseDateString(item.NGAY_VAO || item.ngay_vao || parentRec?.summary?.NGAY_VAO),
+                ngay_ra: parseDateString(item.NGAY_RA || item.ngay_ra || parentRec?.summary?.NGAY_RA),
                 ngay_yl: parseDateString(item.NGAY_YL || item.ngay_yl || item._start),
                 ngay_th_yl: parseDateString(item.NGAY_TH_YL || item.ngay_th_yl),
                 ngay_kq: parseDateString(item.NGAY_KQ || item.ngay_kq || item._end),
-                ngay_vao_noi_tru: parseDateString(item.NGAY_VAO_NOI_TRU || item.ngay_vao_noi_tru),
+                ngay_vao_noi_tru: parseDateString(item.NGAY_VAO_NOI_TRU || item.ngay_vao_noi_tru || parentRec?.summary?.NGAY_VAO_NOI_TRU),
                 ma_dv: item.MA_DICH_VU || item.MA_THUOC || item.MA_VAT_TU || item.ma_dv || "",
                 ten_dv: item.TEN_DICH_VU || item.TEN_THUOC || item.TEN_VAT_TU || item.ten_dv || "",
                 don_gia_bh: item.DON_GIA || item.don_gia_bh || "",

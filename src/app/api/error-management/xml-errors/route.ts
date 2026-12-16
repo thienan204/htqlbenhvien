@@ -2,6 +2,63 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUser } from '@/actions/auth';
 
+function safeParseXmlDate(d: unknown): Date | null {
+    if (!d) return null;
+    if (d instanceof Date) return isNaN(d.getTime()) ? null : d;
+    if (typeof d === 'string') {
+        const s = d.trim();
+        if (!s) return null;
+        if (/^\d{14}$/.test(s)) {
+            const parsed = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}`);
+            return isNaN(parsed.getTime()) ? null : parsed;
+        }
+        if (/^\d{12}$/.test(s)) {
+            const parsed = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:00`);
+            return isNaN(parsed.getTime()) ? null : parsed;
+        }
+        if (/^\d{8}$/.test(s)) {
+            const parsed = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T00:00:00`);
+            return isNaN(parsed.getTime()) ? null : parsed;
+        }
+        const vnMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+        if (vnMatch) {
+            const day = vnMatch[1].padStart(2, '0');
+            const month = vnMatch[2].padStart(2, '0');
+            const year = vnMatch[3];
+            const hour = (vnMatch[4] || '00').padStart(2, '0');
+            const min = (vnMatch[5] || '00').padStart(2, '0');
+            const sec = (vnMatch[6] || '00').padStart(2, '0');
+            const parsed = new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}`);
+            return isNaN(parsed.getTime()) ? null : parsed;
+        }
+    }
+    const parsed = new Date(String(d));
+    return isNaN(parsed.getTime()) ? null : parsed;
+}
+
+async function fetchXml1DatesByMaLk(maLks: string[]) {
+    const map = new Map<string, { NGAY_RA: string | null; NGAY_VAO: string | null; NGAY_VAO_NOI_TRU: string | null }>();
+    const unique = Array.from(new Set(maLks.map((m) => m.trim()).filter(Boolean)));
+    const chunkSize = 2000;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+        const chunk = unique.slice(i, i + chunkSize);
+        const rows = await prisma.xml1.findMany({
+            where: { MA_LK: { in: chunk }, isLatest: true },
+            select: { MA_LK: true, NGAY_RA: true, NGAY_VAO: true, NGAY_VAO_NOI_TRU: true },
+        });
+        for (const r of rows) {
+            if (r.MA_LK) {
+                map.set(r.MA_LK, {
+                    NGAY_RA: r.NGAY_RA,
+                    NGAY_VAO: r.NGAY_VAO,
+                    NGAY_VAO_NOI_TRU: r.NGAY_VAO_NOI_TRU,
+                });
+            }
+        }
+    }
+    return map;
+}
+
 export async function POST(req: NextRequest) {
     try {
         const user = await getCurrentUser();
@@ -17,34 +74,18 @@ export async function POST(req: NextRequest) {
         }
 
         const createData = errors.map((e: any) => {
-            const safeDate = (d: any) => {
-                if (!d) return null;
-                // handle weird date strings
-                if (typeof d === 'string' && d.length === 12 && !d.includes('-')) {
-                    // YYYYMMDDHHmm
-                    const y = d.substring(0,4);
-                    const m = d.substring(4,6);
-                    const day = d.substring(6,8);
-                    const h = d.substring(8,10);
-                    const min = d.substring(10,12);
-                    return new Date(`${y}-${m}-${day}T${h}:${min}:00`);
-                }
-                const parsed = new Date(d);
-                return isNaN(parsed.getTime()) ? null : parsed;
-            };
-
             return {
                 ma_lk: e.ma_lk || null,
                 ma_bn: e.ma_bn || null,
                 ma_khoa: e.ma_khoa || null,
                 ho_ten: e.ho_ten || null,
                 ma_the: e.ma_the || null,
-                ngay_vao: safeDate(e.ngay_vao),
-                ngay_ra: safeDate(e.ngay_ra),
-                ngay_yl: safeDate(e.ngay_yl),
-                ngay_th_yl: safeDate(e.ngay_th_yl),
-                ngay_kq: safeDate(e.ngay_kq),
-                ngay_vao_noi_tru: safeDate(e.ngay_vao_noi_tru),
+                ngay_vao: safeParseXmlDate(e.ngay_vao),
+                ngay_ra: safeParseXmlDate(e.ngay_ra),
+                ngay_yl: safeParseXmlDate(e.ngay_yl),
+                ngay_th_yl: safeParseXmlDate(e.ngay_th_yl),
+                ngay_kq: safeParseXmlDate(e.ngay_kq),
+                ngay_vao_noi_tru: safeParseXmlDate(e.ngay_vao_noi_tru),
                 ma_dv: e.ma_dv || null,
                 ten_dv: e.ten_dv || null,
                 ma_doituong_kcb: e.ma_doituong_kcb || null,
@@ -63,6 +104,25 @@ export async function POST(req: NextRequest) {
                 status: 'PENDING',
             };
         });
+
+        // Tự động đối chiếu bảng Xml1 (isLatest) để điền bù NGAY_RA / NGAY_VAO nếu bản ghi gửi lên bị thiếu
+        const maLksNeedingDates = createData
+            .filter((d) => d.ma_lk && (!d.ngay_ra || !d.ngay_vao || !d.ngay_vao_noi_tru))
+            .map((d) => d.ma_lk as string);
+
+        if (maLksNeedingDates.length > 0) {
+            const xml1Map = await fetchXml1DatesByMaLk(maLksNeedingDates);
+            for (const d of createData) {
+                if (!d.ma_lk) continue;
+                const xml1 = xml1Map.get(d.ma_lk);
+                if (!xml1) continue;
+                if (!d.ngay_ra && xml1.NGAY_RA) d.ngay_ra = safeParseXmlDate(xml1.NGAY_RA);
+                if (!d.ngay_vao && xml1.NGAY_VAO) d.ngay_vao = safeParseXmlDate(xml1.NGAY_VAO);
+                if (!d.ngay_vao_noi_tru && xml1.NGAY_VAO_NOI_TRU) {
+                    d.ngay_vao_noi_tru = safeParseXmlDate(xml1.NGAY_VAO_NOI_TRU);
+                }
+            }
+        }
 
         const maLks = createData.map(d => d.ma_lk).filter(Boolean);
         const existingErrors = await prisma.xmlErrorRecord.findMany({
@@ -128,7 +188,24 @@ export async function GET(req: NextRequest) {
             orderBy: { createdAt: 'desc' }
         });
 
-        return NextResponse.json(errors);
+        const maLks = errors.map((e) => e.ma_lk).filter((m): m is string => Boolean(m));
+        const xml1Map = maLks.length > 0 ? await fetchXml1DatesByMaLk(maLks) : new Map();
+
+        const enriched = errors.map((e) => {
+            const xml1 = e.ma_lk ? xml1Map.get(e.ma_lk) : undefined;
+            const xml1NgayRa = xml1?.NGAY_RA ? safeParseXmlDate(xml1.NGAY_RA) : null;
+            const xml1NgayVao = xml1?.NGAY_VAO ? safeParseXmlDate(xml1.NGAY_VAO) : null;
+            const xml1NgayVaoNt = xml1?.NGAY_VAO_NOI_TRU ? safeParseXmlDate(xml1.NGAY_VAO_NOI_TRU) : null;
+            return {
+                ...e,
+                xml1_ngay_ra: xml1NgayRa,
+                ngay_ra: xml1NgayRa || e.ngay_ra,
+                ngay_vao: e.ngay_vao || xml1NgayVao,
+                ngay_vao_noi_tru: e.ngay_vao_noi_tru || xml1NgayVaoNt,
+            };
+        });
+
+        return NextResponse.json(enriched);
     } catch (error: any) {
         console.error("Fetch XML errors failed", error);
         return NextResponse.json({ error: error.message }, { status: 500 });

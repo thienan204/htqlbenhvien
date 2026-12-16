@@ -3,7 +3,7 @@
 import { showNoStaffWarningModal } from '@/components/common/NoStaffWarningModal';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Table, Button, Tag, Modal, Form, Input, Select, message, Segmented, Card, Space, Statistic, Typography, Tabs } from 'antd';
+import { Table, Button, Tag, Modal, Form, Input, Select, message, Segmented, Card, Space, Statistic, Typography, Tabs, DatePicker } from 'antd';
 const { Text } = Typography;
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -101,6 +101,7 @@ export default function XmlErrorManager({
     const [deptFilter, setDeptFilter] = useState<string>(paramKhoa || 'ALL');
     const [chuyenDeFilter, setChuyenDeFilter] = useState<string>('ALL'); // Lọc chuyên đề
     const [statusFilter, setStatusFilter] = useState<string>(paramStatus || 'ALL'); // Lọc trạng thái
+    const [ngayRaRange, setNgayRaRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null);
     const [searchText, setSearchText] = useState<string>(paramSearch);
 
     useEffect(() => {
@@ -269,6 +270,16 @@ export default function XmlErrorManager({
             if (chuyenDeFilter !== 'ALL') {
                 if (!e.chi_tiet_loi?.includes(chuyenDeFilter)) return false;
             }
+            if (ngayRaRange && (ngayRaRange[0] || ngayRaRange[1])) {
+                const rawNgayRa = e.xml1_ngay_ra || e.ngay_ra;
+                if (!rawNgayRa) return false;
+                const d = dayjs(rawNgayRa);
+                if (!d.isValid()) return false;
+                const start = ngayRaRange[0] ? ngayRaRange[0].startOf('day') : null;
+                const end = ngayRaRange[1] ? ngayRaRange[1].endOf('day') : null;
+                if (start && d.isBefore(start)) return false;
+                if (end && d.isAfter(end)) return false;
+            }
             if (searchText.trim()) {
                 const q = searchText.trim().toLowerCase();
                 const matchName = e.ho_ten?.toLowerCase().includes(q);
@@ -282,7 +293,7 @@ export default function XmlErrorManager({
             }
             return true;
         });
-    }, [errors, exactXmlIds, exactTicketIds, deptFilter, paramDetail, chuyenDeFilter, searchText]);
+    }, [errors, exactXmlIds, exactTicketIds, deptFilter, paramDetail, chuyenDeFilter, ngayRaRange, searchText]);
 
     const filteredErrors = useMemo(() => {
         if (statusFilter === 'SENT_IT') {
@@ -597,8 +608,17 @@ export default function XmlErrorManager({
 
     const chuyenDeColumns = [
         {
-            title: 'Mã LK', dataIndex: 'ma_lk', key: 'ma_lk', width: 110,
-            render: (text: string) => <span className="font-semibold text-blue-600">{text || '-'}</span>
+            title: 'Mã LK', dataIndex: 'ma_lk', key: 'ma_lk', width: 120,
+            render: (text: string, record: any) => (
+                <div className="flex flex-col gap-0.5">
+                    <span className="font-semibold text-blue-600">{text || '-'}</span>
+                    {(record.xml1_ngay_ra || record.ngay_ra) && (
+                        <span className="text-[11px] text-slate-500">
+                            Ra: {dayjs(record.xml1_ngay_ra || record.ngay_ra).format('DD/MM/YY')}
+                        </span>
+                    )}
+                </div>
+            )
         },
         { title: 'Mã BN', dataIndex: 'ma_bn', key: 'ma_bn', width: 100 },
         {
@@ -983,8 +1003,8 @@ export default function XmlErrorManager({
                 {/* Unified Card: Toolbar + Table */}
                 <div className="bg-white rounded-b-2xl rounded-tr-2xl shadow-sm border border-slate-200 overflow-hidden">
                     {/* Row 2: Filter & Search Toolbar */}
-                    <div className="p-3 sm:p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-white">
-                        <div className="flex flex-wrap items-center gap-3">
+                    <div className="p-3 sm:p-4 border-b border-slate-100 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2.5 bg-white">
+                        <div className="flex flex-wrap items-center gap-2">
                             <Segmented
                                 options={statusOptions}
                                 value={statusFilter}
@@ -1046,7 +1066,7 @@ export default function XmlErrorManager({
                                     onChange={setDeptFilter}
                                     showSearch
                                     placeholder="Lọc theo khoa"
-                                    style={{ minWidth: 180, maxWidth: 240 }}
+                                    style={{ minWidth: 160, maxWidth: 195 }}
                                     optionFilterProp="label"
                                     options={[
                                         { value: 'ALL', label: 'Tất cả khoa phòng' },
@@ -1072,13 +1092,27 @@ export default function XmlErrorManager({
                             )}
                         </div>
 
-                        <div className="flex items-center gap-2 w-full sm:w-auto">
+                        <div className="flex flex-col sm:flex-row sm:flex-nowrap items-stretch sm:items-center gap-2 w-full xl:w-auto shrink-0">
+                            <DatePicker.RangePicker
+                                value={ngayRaRange}
+                                onChange={(dates) => setNgayRaRange(dates as [dayjs.Dayjs | null, dayjs.Dayjs | null] | null)}
+                                format="DD/MM/YYYY"
+                                allowClear
+                                placeholder={['Ngày ra từ', 'Ngày ra đến']}
+                                className="w-full sm:w-[215px] shrink-0"
+                                presets={[
+                                    { label: 'Hôm nay', value: [dayjs(), dayjs()] },
+                                    { label: '7 ngày qua', value: [dayjs().subtract(6, 'day'), dayjs()] },
+                                    { label: 'Tháng này', value: [dayjs().startOf('month'), dayjs().endOf('month')] },
+                                    { label: 'Tháng trước', value: [dayjs().subtract(1, 'month').startOf('month'), dayjs().subtract(1, 'month').endOf('month')] },
+                                ]}
+                            />
                             <Input.Search
                                 placeholder="Tìm mã LK, BN, họ tên, mã DV..."
                                 value={searchText}
                                 onChange={e => setSearchText(e.target.value)}
                                 allowClear
-                                className="w-full sm:w-[280px]"
+                                className="w-full sm:w-[225px] shrink-0"
                             />
                         </div>
                     </div>
