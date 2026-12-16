@@ -1207,7 +1207,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                     }`}
                                 >
                                     <AimOutlined className={sourceFilter === 'KE_HOACH' ? 'text-white' : 'text-purple-600'} />
-                                    <span>Kế hoạch</span>
+                                    <span>Kế hoạch / Tập trung</span>
                                     <span
                                         className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
                                             sourceFilter === 'KE_HOACH'
