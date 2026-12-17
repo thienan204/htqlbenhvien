@@ -13,9 +13,9 @@ export async function POST(request: Request) {
             }, { status: 400 });
         }
 
-        // 2. Tìm mã khoa (ma_khoa) từ userHIS
-        const user = await prisma.user.findUnique({
-            where: { userHIS },
+        // 2. Tìm mã khoa (ma_khoa) từ userHIS (không phân biệt chữ hoa/thường)
+        const user = await prisma.user.findFirst({
+            where: { userHIS: { equals: String(userHIS).trim(), mode: 'insensitive' } },
             include: { staff: true }
         });
 

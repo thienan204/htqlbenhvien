@@ -78,6 +78,17 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Tên đăng nhập đã tồn tại' }, { status: 400 });
         }
 
+        const normalizedUserHIS = typeof userHIS === 'string' && userHIS.trim() ? userHIS.trim() : null;
+        if (normalizedUserHIS) {
+            const existingUserHIS = await prisma.user.findFirst({
+                where: { userHIS: { equals: normalizedUserHIS, mode: 'insensitive' } },
+                select: { id: true }
+            });
+            if (existingUserHIS) {
+                return NextResponse.json({ error: 'Tên đăng nhập HIS đã được liên kết với tài khoản khác' }, { status: 400 });
+            }
+        }
+
         const hashedPassword = await bcrypt.hash(password, 10);
 
         const newUser = await prisma.user.create({
@@ -87,7 +98,7 @@ export async function POST(request: Request) {
                 name,
                 role,
                 telegram_id: telegram_id || null,
-                userHIS: userHIS || null,
+                userHIS: normalizedUserHIS,
                 idHIS: idHIS || null,
                 staffId: staffId || null,
                 isActive: isActive !== undefined ? isActive : true,
@@ -112,6 +123,12 @@ export async function POST(request: Request) {
             if (target && target.includes('staffId')) {
                 return NextResponse.json({ error: 'Nhân viên này đã được liên kết với tài khoản khác' }, { status: 400 });
             }
+            if (target && target.includes('userHIS')) {
+                return NextResponse.json({ error: 'Tên đăng nhập HIS đã được liên kết với tài khoản khác' }, { status: 400 });
+            }
+            if (target && target.includes('idHIS')) {
+                return NextResponse.json({ error: 'ID HIS đã được liên kết với tài khoản khác' }, { status: 400 });
+            }
         }
         if (error.message === 'Unauthorized') return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
         return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -128,7 +145,21 @@ export async function PUT(request: Request) {
             return NextResponse.json({ error: 'Thiếu ID user cần cập nhật' }, { status: 400 });
         }
 
-        const dataToUpdate: any = { username, name, role, ma_khoa: role === 'KHOA' ? ma_khoa : null, telegram_id: telegram_id || null, userHIS: userHIS || null, idHIS: idHIS || null, staffId: staffId || null, isActive: isActive !== undefined ? isActive : true };
+        const normalizedUserHIS = typeof userHIS === 'string' && userHIS.trim() ? userHIS.trim() : null;
+        if (normalizedUserHIS) {
+            const existingUserHIS = await prisma.user.findFirst({
+                where: {
+                    userHIS: { equals: normalizedUserHIS, mode: 'insensitive' },
+                    id: { not: id }
+                },
+                select: { id: true }
+            });
+            if (existingUserHIS) {
+                return NextResponse.json({ error: 'Tên đăng nhập HIS đã được liên kết với tài khoản khác' }, { status: 400 });
+            }
+        }
+
+        const dataToUpdate: any = { username, name, role, ma_khoa: role === 'KHOA' ? ma_khoa : null, telegram_id: telegram_id || null, userHIS: normalizedUserHIS, idHIS: idHIS || null, staffId: staffId || null, isActive: isActive !== undefined ? isActive : true };
 
         // Nếu có nhập password mới thì hash và cập nhật
         if (password && password.trim() !== '') {
@@ -157,6 +188,12 @@ export async function PUT(request: Request) {
             const target = error.meta?.target as string[];
             if (target && target.includes('staffId')) {
                 return NextResponse.json({ error: 'Nhân viên này đã được liên kết với tài khoản khác' }, { status: 400 });
+            }
+            if (target && target.includes('userHIS')) {
+                return NextResponse.json({ error: 'Tên đăng nhập HIS đã được liên kết với tài khoản khác' }, { status: 400 });
+            }
+            if (target && target.includes('idHIS')) {
+                return NextResponse.json({ error: 'ID HIS đã được liên kết với tài khoản khác' }, { status: 400 });
             }
             return NextResponse.json({ error: 'Tên đăng nhập đã tồn tại' }, { status: 400 });
         }

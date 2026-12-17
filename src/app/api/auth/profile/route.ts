@@ -79,7 +79,20 @@ export async function PUT(request: Request) {
 
         const updateData: any = { name, telegram_id };
         if (userHIS !== undefined) {
-            updateData.userHIS = userHIS?.trim() ? userHIS.trim() : null;
+            const normalizedUserHIS = typeof userHIS === 'string' && userHIS.trim() ? userHIS.trim() : null;
+            if (normalizedUserHIS) {
+                const existingUserHIS = await prisma.user.findFirst({
+                    where: {
+                        userHIS: { equals: normalizedUserHIS, mode: 'insensitive' },
+                        id: { not: user.id }
+                    },
+                    select: { id: true }
+                });
+                if (existingUserHIS) {
+                    return NextResponse.json({ error: 'Tên đăng nhập HIS này đã được liên kết với tài khoản khác' }, { status: 400 });
+                }
+            }
+            updateData.userHIS = normalizedUserHIS;
         }
         if (isAvailable !== undefined) {
             updateData.isAvailable = isAvailable;

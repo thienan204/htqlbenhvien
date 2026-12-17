@@ -76,6 +76,18 @@ export async function POST(request: Request) {
                     // Update user
                     // Chỉ cập nhật nếu có userHIS (theo yêu cầu: "nếu có userhis thì mới update nhé")
                     if (userHIS) {
+                        const duplicateUserHIS = await prisma.user.findFirst({
+                            where: {
+                                userHIS: { equals: userHIS, mode: 'insensitive' },
+                                id: { not: existingUser.id }
+                            },
+                            select: { id: true }
+                        });
+                        if (duplicateUserHIS) {
+                            results.errors.push(`Dòng ${rowIndex}: Tên đăng nhập HIS '${userHIS}' đã được dùng cho tài khoản khác`);
+                            continue;
+                        }
+
                         const dataToUpdate: any = { userHIS };
                         
                         if (role) dataToUpdate.role = role;
@@ -102,6 +114,17 @@ export async function POST(request: Request) {
                     if (checkUsername) {
                         results.errors.push(`Dòng ${rowIndex}: Tên đăng nhập '${username}' đã tồn tại cho người khác`);
                         continue;
+                    }
+
+                    if (userHIS) {
+                        const duplicateUserHIS = await prisma.user.findFirst({
+                            where: { userHIS: { equals: userHIS, mode: 'insensitive' } },
+                            select: { id: true }
+                        });
+                        if (duplicateUserHIS) {
+                            results.errors.push(`Dòng ${rowIndex}: Tên đăng nhập HIS '${userHIS}' đã được dùng cho tài khoản khác`);
+                            continue;
+                        }
                     }
 
                     const hashedPassword = password ? await bcrypt.hash(password, 10) : await bcrypt.hash('123456', 10);

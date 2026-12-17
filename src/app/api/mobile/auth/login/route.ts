@@ -44,14 +44,16 @@ export async function POST(request: Request) {
             finalUserName = 'Quản trị viên';
             finalRole = 'ADMIN';
         } else {
-            const cccdHash = generateBlindIndex(username);
+            const trimmedUser = username.trim();
+            const cccdHash = generateBlindIndex(trimmedUser);
             const user = await prisma.user.findFirst({
                 where: {
                     OR: [
-                        { username },
-                        { staff: { ma_nv: username } },
+                        { username: { equals: trimmedUser, mode: 'insensitive' } },
+                        { userHIS: { equals: trimmedUser, mode: 'insensitive' } },
+                        { staff: { ma_nv: { equals: trimmedUser, mode: 'insensitive' } } },
                         ...(cccdHash ? [{ staff: { cccd_hash: cccdHash } }] : []),
-                        { staff: { cccd: username } }
+                        { staff: { cccd: { equals: trimmedUser, mode: 'insensitive' } } }
                     ]
                 },
             });
