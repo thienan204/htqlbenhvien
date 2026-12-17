@@ -311,6 +311,41 @@ export class ValidationEngine {
                         return;
                     }
 
+                    // Xử lý chuyên biệt cho Rule Rà soát Mã đối tượng KCB (Phụ lục 5 & QĐ 3276)
+                    // Báo tổng hợp trên XML1 và đẩy chi tiết từng dòng sai MUC_HUONG về XML2 / XML3
+                    if (isDoiTuongPl5Rule) {
+                        const pl2Set = this.masterData?.['ICD10_PL2_TT01'];
+                        const pl1Set = this.masterData?.['ICD10_PL1_TT25'];
+                        const opts = { ...loadDoiTuongAuditOptionsFromStorage(), checkDrugDelivery07: false };
+                        const audit = auditDoiTuongKcbForRecord(record, pl2Set, pl1Set, opts);
+                        if (audit.isError) {
+                            results.push({
+                                ruleId: rule.id,
+                                ruleName: rule.name,
+                                type: rule.type,
+                                xmlType: 'XML1',
+                                field: rule.field || 'MA_DOITUONG_KCB',
+                                message: audit.summaryReason || rule.errorMessage || rule.name,
+                                isError: rule.type === 'Xuất toán'
+                            });
+                            if (opts.checkBenefitRate && audit.mucHuongViolations && audit.mucHuongViolations.length > 0) {
+                                audit.mucHuongViolations.forEach(v => {
+                                    results.push({
+                                        ruleId: rule.id,
+                                        ruleName: rule.name,
+                                        type: rule.type,
+                                        xmlType: v.xmlType,
+                                        field: v.field || 'MUC_HUONG',
+                                        message: v.message,
+                                        isError: rule.type === 'Xuất toán',
+                                        index: v.index
+                                    });
+                                });
+                            }
+                        }
+                        return;
+                    }
+
                     let isError = false;
 
                     if (rule.code && rule.code.trim()) {
@@ -1958,15 +1993,15 @@ export const DEFAULT_RULES: ValidationRule[] = [
     },
     {
         id: 'rule_doituong_113_rate_audit',
-        active: true,
+        active: false,
         checkNotNull: false,
         type: 'Xuất toán',
         xmlType: 'XML1',
         field: 'MA_DOITUONG_KCB',
-        name: 'Kiểm tra Tỷ lệ thanh toán BHYT của đối tượng 1.13 (Chuẩn 50%, cấm >= 80%)',
-        code: 'CHECK_DOITUONG_113_RATE(MA_DOITUONG_KCB, TYLE_TT_BH)',
-        description: 'Kiểm tra mức hưởng BHYT đối tượng 1.13: Quỹ BHYT thanh toán chuẩn 50%. Bắt lỗi xuất toán nếu có dòng thuốc (XML2) hoặc DVKT (XML3) kê khai TYLE_TT_BH >= 80% (hoặc khác 50%).',
-        errorMessage: 'Đối tượng KCB 1.13 chỉ được thanh toán BHYT 50%, nhưng có dòng kê khai tỷ lệ >= 80%'
+        name: 'Kiểm tra Mức hưởng BHYT (MUC_HUONG) của đối tượng 1.13 theo QĐ 3276/QĐ-BYT (Đã gộp vào PL5)',
+        code: 'CHECK_DOITUONG_113_RATE(MA_DOITUONG_KCB, MUC_HUONG)',
+        description: 'Kiểm tra mức hưởng BHYT (MUC_HUONG) đối tượng 1.13 theo QĐ 3276/QĐ-BYT (01/01/2025-30/06/2026: 0%; từ 01/07/2026: 50% × Mức hưởng thẻ). Đã gộp vào rule Rà soát Mã đối tượng KCB (rule_doituong_kcb_pl5_audit) để tránh báo trùng.',
+        errorMessage: 'Đối tượng KCB 1.13 kê khai sai MUC_HUONG theo quy định QĐ 3276/QĐ-BYT'
     },
     {
         id: 'rule_loai_kcb_tt25_audit',

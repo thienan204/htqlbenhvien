@@ -73,13 +73,10 @@ export function parseBhytCards(summary: any): BhytCardItem[] {
     const tuList = rawTu.split(';').map(s => s.trim()).filter(Boolean);
     const denList = rawDen.split(';').map(s => s.trim()).filter(Boolean);
 
-    const maDoiTuongKcb = String(summary?.MA_DOITUONG_KCB || summary?.MA_DOITUONG || '').trim();
-    const isDoiTuong113 = maDoiTuongKcb === '1.13';
-
     return cardList.map((cardCode, idx) => {
         const tu = tuList[idx] || tuList[0] || '';
         const den = denList[idx] || denList[0] || '';
-        const standardRate = isDoiTuong113 ? 50 : (getStandardRateFromCard(cardCode) ?? 80);
+        const standardRate = getStandardRateFromCard(cardCode) ?? 80;
         return {
             cardCode,
             standardRate,
@@ -301,20 +298,6 @@ export function auditBhytRatesForRecord(record: HosoRecord): BhytRateAuditResult
                         cardCode: card.cardCode,
                         message: `Tính sớm 100% cho [${line.xmlType}] ${line.code} (${line.name || 'Dịch vụ'}) ngày ${formatXmlDateTime(line.ngayYl)} trước thời điểm miễn CCT (Mức chuẩn thẻ ${card.cardCode}: ${card.standardRate}%).`
                     });
-                } else if (card.standardRate === 50 || String(summary?.MA_DOITUONG_KCB || '').trim() === '1.13') {
-                    errors.push({
-                        type: 'WRONG_DOITUONG_113_RATE',
-                        xmlType: line.xmlType,
-                        index: line.index,
-                        field: 'TYLE_TT_BH',
-                        code: line.code,
-                        name: line.name,
-                        ngayYl: line.ngayYl,
-                        actualRate: line.actualRate,
-                        expectedRate: 50,
-                        cardCode: card.cardCode,
-                        message: `Áp sai mức hưởng đối tượng 1.13: [${line.xmlType}] ${line.code} (${line.name || 'Dịch vụ'}) tính ${line.actualRate}% (sai quy định khi >= 80%), đối tượng 1.13 chỉ được thanh toán BHYT 50%.`
-                    });
                 } else {
                     errors.push({
                         type: 'WRONG_CARD_RATE',
@@ -431,20 +414,6 @@ export function auditBhytRatesForRecord(record: HosoRecord): BhytRateAuditResult
                             expectedRate: matchingCard.standardRate,
                             cardCode: matchingCard.cardCode,
                             message: `Tính sớm 100% cho [${line.xmlType}] ${line.code} (${line.name || 'Dịch vụ'}) ngày ${formatXmlDateTime(line.ngayYl)} trước thời điểm miễn CCT (Mức chuẩn thẻ ${matchingCard.cardCode}: ${matchingCard.standardRate}%).`
-                        });
-                    } else if (matchingCard.standardRate === 50 || String(summary?.MA_DOITUONG_KCB || '').trim() === '1.13') {
-                        errors.push({
-                            type: 'WRONG_DOITUONG_113_RATE',
-                            xmlType: line.xmlType,
-                            index: line.index,
-                            field: 'TYLE_TT_BH',
-                            code: line.code,
-                            name: line.name,
-                            ngayYl: line.ngayYl,
-                            actualRate: line.actualRate,
-                            expectedRate: 50,
-                            cardCode: matchingCard.cardCode,
-                            message: `Áp sai mức hưởng đối tượng 1.13: [${line.xmlType}] ${line.code} (${line.name || 'Dịch vụ'}) tính ${line.actualRate}% (sai quy định khi >= 80%), đối tượng 1.13 chỉ được thanh toán BHYT 50%.`
                         });
                     } else {
                         errors.push({

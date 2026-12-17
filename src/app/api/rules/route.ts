@@ -140,21 +140,47 @@ export async function GET() {
             }
         }
 
-        // Tự động bổ sung rule_doituong_113_rate_audit vào DB nếu chưa có
+        // Đồng bộ rule_doituong_113_rate_audit sang chuẩn QĐ 3276 và tắt trùng lặp (đã gộp vào rule_doituong_kcb_pl5_audit)
         const existingDoiTuong113Rule = rules.find(r => r.id === 'rule_doituong_113_rate_audit');
-        if (!existingDoiTuong113Rule && rules.length > 0) {
+        const next113Name = 'Kiểm tra Mức hưởng BHYT (MUC_HUONG) của đối tượng 1.13 theo QĐ 3276/QĐ-BYT (Đã gộp vào PL5)';
+        const next113Code = 'CHECK_DOITUONG_113_RATE(MA_DOITUONG_KCB, MUC_HUONG)';
+        const next113Desc = 'Kiểm tra mức hưởng BHYT (MUC_HUONG) đối tượng 1.13 theo QĐ 3276/QĐ-BYT (01/01/2025-30/06/2026: 0%; từ 01/07/2026: 50% × Mức hưởng thẻ). Đã gộp vào rule Rà soát Mã đối tượng KCB (rule_doituong_kcb_pl5_audit) để tránh báo trùng.';
+        const next113ErrMsg = 'Đối tượng KCB 1.13 kê khai sai MUC_HUONG theo quy định QĐ 3276/QĐ-BYT';
+        if (existingDoiTuong113Rule) {
+            if (existingDoiTuong113Rule.code === 'CHECK_DOITUONG_113_RATE(MA_DOITUONG_KCB, TYLE_TT_BH)') {
+                try {
+                    await prisma.validationRule.update({
+                        where: { id: 'rule_doituong_113_rate_audit' },
+                        data: {
+                            active: false,
+                            name: next113Name,
+                            description: next113Desc,
+                            code: next113Code,
+                            errorMessage: next113ErrMsg
+                        }
+                    });
+                    existingDoiTuong113Rule.active = false;
+                    existingDoiTuong113Rule.name = next113Name;
+                    existingDoiTuong113Rule.description = next113Desc;
+                    existingDoiTuong113Rule.code = next113Code;
+                    existingDoiTuong113Rule.errorMessage = next113ErrMsg;
+                } catch (updateErr) {
+                    console.warn('Could not migrate rule_doituong_113_rate_audit:', updateErr);
+                }
+            }
+        } else if (rules.length > 0) {
             try {
                 const created = await prisma.validationRule.create({
                     data: {
                         id: 'rule_doituong_113_rate_audit',
-                        active: true,
+                        active: false,
                         type: 'Xuất toán',
                         xmlType: 'XML1',
                         field: 'MA_DOITUONG_KCB',
-                        name: 'Kiểm tra Tỷ lệ thanh toán BHYT của đối tượng 1.13 (Chuẩn 50%, cấm >= 80%)',
-                        description: 'Kiểm tra mức hưởng BHYT đối tượng 1.13: Quỹ BHYT thanh toán chuẩn 50%. Bắt lỗi xuất toán nếu có dòng thuốc (XML2) hoặc DVKT (XML3) kê khai TYLE_TT_BH >= 80% (hoặc khác 50%).',
-                        code: 'CHECK_DOITUONG_113_RATE(MA_DOITUONG_KCB, TYLE_TT_BH)',
-                        errorMessage: 'Đối tượng KCB 1.13 chỉ được thanh toán BHYT 50%, nhưng có dòng kê khai tỷ lệ >= 80%',
+                        name: next113Name,
+                        description: next113Desc,
+                        code: next113Code,
+                        errorMessage: next113ErrMsg,
                         checkNotNull: false
                     }
                 });

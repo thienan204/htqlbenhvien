@@ -9,6 +9,7 @@ import {
     DEFAULT_BASE_SALARY_SCHEDULES,
     evaluatePl5MucHuongForRecord,
     normalizeSalaryEffectiveDate,
+    Pl5MucHuongLineViolation,
     resolveBaseSalaryForDate,
 } from './bhytRateCalculator';
 import {
@@ -697,6 +698,7 @@ export interface DoiTuongKcbRecordAudit {
     primaryErrorType: DoiTuongKcbErrorType | null;
     suggestedCode: string;
     violations: DoiTuongKcbViolationDetail[];
+    mucHuongViolations: Pl5MucHuongLineViolation[];
     summaryReason: string;
     rawRecord: HosoRecord;
 }
@@ -1353,6 +1355,7 @@ export function auditDoiTuongKcbForRecord(
         primaryErrorType,
         suggestedCode,
         violations,
+        mucHuongViolations: Boolean(maDoiTuongKcb && meta && options.checkBenefitRate) ? mucHuongEval.violations : [],
         summaryReason,
         rawRecord: record,
     };
