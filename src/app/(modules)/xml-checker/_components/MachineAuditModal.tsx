@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
     Modal, Table, Tag, Card, Row, Col, Statistic, Select, Input,
-    Button, Space, Tooltip, Badge, Alert, Typography, Spin, message, Checkbox
+    Button, Space, Tooltip, Badge, Alert, Typography, Spin, message, Checkbox, Tabs
 } from 'antd';
 import {
     FileExcelOutlined, SearchOutlined, CheckCircleOutlined,
@@ -49,8 +49,10 @@ export default function MachineAuditModal({
     const [requiredServices, setRequiredServices] = useState<RequiredServiceItem[]>([]);
     const [traKqSauServiceCodes, setTraKqSauServiceCodes] = useState<Set<string>>(new Set());
 
-    // Filters
+    // Tabs & Filters
+    const [activeTab, setActiveTab] = useState<'ERRORS' | 'TRA_KQ_SAU'>('ERRORS');
     const [filterErrorType, setFilterErrorType] = useState<string>('ALL');
+    const [filterXml4Status, setFilterXml4Status] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
     const [filterNgayRa, setFilterNgayRa] = useState<string>('ALL');
     const [searchText, setSearchText] = useState<string>('');
@@ -61,8 +63,23 @@ export default function MachineAuditModal({
 
     // Tùy chọn đồng bộ điều kiện lọc & trạng thái từ Cấu hình Quy tắc (/rules)
     const [applyRules, setApplyRules] = useState<boolean>(true);
-    // Chế độ miễn trừ lỗi trống MA_MAY cho DV Mẫu 05 có Trả KQ sau (mặc định miễn trừ tất cả DV Trả KQ sau)
-    const [traKqSauMode, setTraKqSauMode] = useState<TraKqSauExemptionMode>('ALL_TRA_KQ_SAU');
+    // Chế độ xử lý DV Mẫu 05 có Trả KQ sau (mặc định đối chiếu XML4: có giá trị -> Tab 1, rỗng -> Tab 2)
+    const [traKqSauMode, setTraKqSauMode] = useState<TraKqSauExemptionMode>(() => {
+        if (typeof window !== 'undefined') {
+            const saved = window.localStorage.getItem('xml_checker_machine_tra_kq_sau_mode_v2');
+            if (saved === 'XML4_BASED' || saved === 'ALL_TRA_KQ_SAU' || saved === 'ONLY_AFTER_DISCHARGE' || saved === 'NONE') {
+                return saved;
+            }
+        }
+        return 'XML4_BASED';
+    });
+
+    const handleChangeTraKqSauMode = (val: TraKqSauExemptionMode) => {
+        setTraKqSauMode(val);
+        if (typeof window !== 'undefined') {
+            window.localStorage.setItem('xml_checker_machine_tra_kq_sau_mode_v2', val);
+        }
+    };
 
     // Lấy cấu hình 2 quy tắc mã máy từ trang /rules
     const mau06Rule = useMemo(() => {
@@ -114,6 +131,7 @@ export default function MachineAuditModal({
         if (!isOpen || records.length === 0) {
             return {
                 items: [] as MachineAuditItem[],
+                traKqSauItems: [] as MachineAuditItem[],
                 summary: {
                     totalXml3Scanned: 0,
                     totalErrors: 0,
@@ -137,24 +155,25 @@ export default function MachineAuditModal({
         });
     }, [records, mau06List, requiredServiceCodes, requiredServices, traKqSauServiceCodes, departments, isOpen, trimEnds, removeMiddle, applyRules, traKqSauMode, mau06Rule, mau05Rule]);
 
-    const { items: allAuditItems, summary } = auditResult;
+    const { items: allAuditItems, traKqSauItems, summary } = auditResult;
+    const currentTabSourceItems = activeTab === 'ERRORS' ? allAuditItems : traKqSauItems;
 
-    // 3. Danh sách các khoa xuất hiện trong dữ liệu lỗi
+    // 3. Danh sách các khoa xuất hiện trong tab đang xem
     const departmentOptions = useMemo(() => {
         const set = new Set<string>();
-        allAuditItems.forEach(item => {
+        currentTabSourceItems.forEach(item => {
             if (item.maKhoa) set.add(item.maKhoa);
         });
         return Array.from(set).map(k => ({
             value: k,
             label: `${k} - ${departments[k] || k}`
         }));
-    }, [allAuditItems, departments]);
+    }, [currentTabSourceItems, departments]);
 
-    // Danh sách các Ngày ra viện xuất hiện trong dữ liệu lỗi
+    // Danh sách các Ngày ra viện xuất hiện trong tab đang xem
     const ngayRaOptions = useMemo(() => {
         const map = new Map<string, number>();
-        allAuditItems.forEach(item => {
+        currentTabSourceItems.forEach(item => {
             const d = item.ngayRaDateOnly || 'Khong_Xac_Dinh';
             map.set(d, (map.get(d) || 0) + 1);
         });
@@ -162,26 +181,28 @@ export default function MachineAuditModal({
             .sort((a, b) => b[0].localeCompare(a[0]))
             .map(([date, count]) => ({
                 value: date,
-                label: `Ra viện ${date} (${count} lỗi)`
+                label: `Ra viện ${date} (${count} dòng)`
             }));
-    }, [allAuditItems]);
+    }, [currentTabSourceItems]);
 
-    // 4. Lọc dữ liệu hiển thị trên bảng
-    const filteredItems = useMemo(() => {
-        return allAuditItems.filter(item => {
-            // Lọc theo loại vi phạm
-            if (filterErrorType === 'NOT_IN_MAU06' && item.errorType !== 'NOT_IN_MAU06') return false;
-            if (filterErrorType === 'MISSING_REQUIRED' && item.errorType !== 'MISSING_REQUIRED') return false;
-            if (filterErrorType === 'HAS_SUGGESTION' && !item.suggestedMaMay) return false;
-            if (filterErrorType === 'NO_SUGGESTION' && item.suggestedMaMay) return false;
+    // 4. Lọc dữ liệu dùng chung cho cả 2 tab
+    const applyCommonFilters = (items: MachineAuditItem[], isErrorTab: boolean) => {
+        return items.filter(item => {
+            if (isErrorTab) {
+                if (filterErrorType === 'NOT_IN_MAU06' && item.errorType !== 'NOT_IN_MAU06') return false;
+                if (filterErrorType === 'MISSING_REQUIRED' && item.errorType !== 'MISSING_REQUIRED') return false;
+                if (filterErrorType === 'TRA_KQ_SAU_HAS_XML4' && !(item.isTraKqSauService && item.xml4HasResult)) return false;
+                if (filterErrorType === 'HAS_SUGGESTION' && !item.suggestedMaMay) return false;
+                if (filterErrorType === 'NO_SUGGESTION' && item.suggestedMaMay) return false;
+            } else {
+                if (filterXml4Status === 'XML4_EMPTY' && (!item.xml4HasRecord || item.xml4HasResult)) return false;
+                if (filterXml4Status === 'NO_XML4_ROW' && item.xml4HasRecord) return false;
+                if (filterXml4Status === 'XML4_HAS_RESULT' && !item.xml4HasResult) return false;
+            }
 
-            // Lọc theo Khoa
             if (filterDept !== 'ALL' && item.maKhoa !== filterDept) return false;
-
-            // Lọc theo Ngày ra viện
             if (filterNgayRa !== 'ALL' && item.ngayRaDateOnly !== filterNgayRa) return false;
 
-            // Tìm kiếm tự do
             if (searchText.trim()) {
                 const s = searchText.toLowerCase().trim();
                 const matchLk = item.maLk.toLowerCase().includes(s);
@@ -191,14 +212,27 @@ export default function MachineAuditModal({
                 const matchMayXml = item.maMayXml.toLowerCase().includes(s);
                 const matchMayDeXuat = item.suggestedMaMay.toLowerCase().includes(s) || item.suggestedTenTb.toLowerCase().includes(s) || item.suggestedTenBv.toLowerCase().includes(s) || item.suggestedKyHieu.toLowerCase().includes(s);
                 const matchDates = item.ngayThYlFormatted.toLowerCase().includes(s) || item.ngayKqFormatted.toLowerCase().includes(s);
-                if (!matchLk && !matchBn && !matchHoTen && !matchDv && !matchMayXml && !matchMayDeXuat && !matchDates) {
+                const matchXml4 = (item.xml4ResultText || '').toLowerCase().includes(s);
+                if (!matchLk && !matchBn && !matchHoTen && !matchDv && !matchMayXml && !matchMayDeXuat && !matchDates && !matchXml4) {
                     return false;
                 }
             }
 
             return true;
         });
-    }, [allAuditItems, filterErrorType, filterDept, filterNgayRa, searchText]);
+    };
+
+    const filteredItems = useMemo(
+        () => applyCommonFilters(allAuditItems, true),
+        [allAuditItems, filterErrorType, filterDept, filterNgayRa, searchText]
+    );
+
+    const filteredTraKqSauItems = useMemo(
+        () => applyCommonFilters(traKqSauItems, false),
+        [traKqSauItems, filterXml4Status, filterDept, filterNgayRa, searchText]
+    );
+
+    const displayedItems = activeTab === 'ERRORS' ? filteredItems : filteredTraKqSauItems;
 
     // 5. Thống kê theo Khoa để xuất sheet tổng hợp
     const departmentSummaries = useMemo(() => {
@@ -239,8 +273,8 @@ export default function MachineAuditModal({
 
     // 6. XUẤT EXCEL CHUYÊN NGHIỆP BẰNG EXCELJS (ĐÃ SẮP XẾP CHUẨN MA_LK -> MA_BN -> NGAY_YL -> MA_DICH_VU)
     const handleExportExcel = async () => {
-        if (allAuditItems.length === 0) {
-            message.warning('Không có dòng lỗi mã máy nào để xuất Excel.');
+        if (allAuditItems.length === 0 && traKqSauItems.length === 0) {
+            message.warning('Không có dòng dữ liệu mã máy nào để xuất Excel.');
             return;
         }
 
@@ -277,6 +311,7 @@ export default function MachineAuditModal({
                 { header: 'Tên khoa phòng', key: 'tenKhoa', width: 24 },
                 { header: 'Mã máy ở XML', key: 'maMayXml', width: 28 },
                 { header: 'Trạng thái vi phạm', key: 'errorLabel', width: 36 },
+                { header: 'Kết quả XML4', key: 'xml4ResultText', width: 34 },
                 { header: 'Mã máy đề xuất (Mẫu 06)', key: 'suggestedMaMay', width: 26 },
                 { header: 'Tên thiết bị đề xuất', key: 'suggestedTenTb', width: 32 },
                 { header: 'Tên BV (Mẫu 06)', key: 'suggestedTenBv', width: 28 },
@@ -318,6 +353,11 @@ export default function MachineAuditModal({
                     tenKhoa: item.tenKhoa,
                     maMayXml: item.maMayXml || '(Để trống)',
                     errorLabel: item.errorLabel,
+                    xml4ResultText: item.isTraKqSauService
+                        ? (item.xml4HasResult
+                            ? item.xml4ResultText
+                            : (item.xml4HasRecord ? '(XML4 rỗng - Chờ KQ)' : '(Chưa có dòng XML4)'))
+                        : '',
                     suggestedMaMay: item.suggestedMaMay || '(Chưa có)',
                     suggestedTenTb: item.suggestedTenTb || '',
                     suggestedTenBv: item.suggestedTenBv || '',
@@ -343,6 +383,7 @@ export default function MachineAuditModal({
                 row.getCell('maKhoa').alignment = { horizontal: 'center' };
                 row.getCell('maMayXml').alignment = { horizontal: 'center', wrapText: true };
                 row.getCell('errorLabel').alignment = { vertical: 'middle', wrapText: true };
+                row.getCell('xml4ResultText').alignment = { vertical: 'middle', wrapText: true };
                 row.getCell('suggestedMaMay').alignment = { horizontal: 'center', wrapText: true };
                 row.getCell('soLuong').numFmt = '#,##0.00';
                 row.getCell('donGia').numFmt = '#,##0';
@@ -390,7 +431,14 @@ export default function MachineAuditModal({
         // -------------------------------------------------------------
         // Sheet 1: Tất cả lỗi mã máy XML3 (kèm thông tin Ngày vào, Ngày ra)
         // -------------------------------------------------------------
-        buildDetailWorksheet(workbook, 'Tất cả lỗi mã máy', allAuditItems, 'FF1E3A8A');
+        if (allAuditItems.length > 0) {
+            buildDetailWorksheet(workbook, 'Tất cả lỗi mã máy', allAuditItems, 'FF1E3A8A');
+        }
+
+        // Sheet riêng cho danh sách Theo dõi DV Trả KQ sau (XML4) nếu có
+        if (traKqSauItems.length > 0) {
+            buildDetailWorksheet(workbook, 'DV Tra KQ sau (XML4)', traKqSauItems, 'FF7C3AED');
+        }
 
         // -------------------------------------------------------------
         // Sheet 2: Tổng hợp lỗi theo Khoa phòng
@@ -628,6 +676,21 @@ export default function MachineAuditModal({
                     <div className="text-xs text-slate-500 mt-0.5">
                         Khoa: <span className="text-slate-700">{r.tenKhoa || r.maKhoa}</span>
                     </div>
+                    {r.isTraKqSauService && (
+                        <div className="mt-1">
+                            {r.xml4HasResult ? (
+                                <Tooltip title={r.xml4ResultText}>
+                                    <Tag color="volcano" className="text-[11px] whitespace-normal break-words h-auto py-0.5 m-0 max-w-full">
+                                        XML4 có KQ: {r.xml4ResultText}
+                                    </Tag>
+                                </Tooltip>
+                            ) : (
+                                <Tag color="purple" className="text-[11px] m-0">
+                                    {r.xml4HasRecord ? 'Trả KQ sau • XML4 rỗng' : 'Trả KQ sau • Chưa có XML4'}
+                                </Tag>
+                            )}
+                        </div>
+                    )}
                 </div>
             )
         },
@@ -722,13 +785,13 @@ export default function MachineAuditModal({
             }
         },
         {
-            title: 'Lỗi vi phạm',
+            title: activeTab === 'ERRORS' ? 'Lỗi vi phạm' : 'Trạng thái theo dõi',
             dataIndex: 'errorLabel',
             key: 'errorLabel',
-            width: 185,
+            width: 195,
             render: (val: string, r: MachineAuditItem) => (
                 <Tag
-                    color={r.errorType === 'NOT_IN_MAU06' ? 'red' : 'orange'}
+                    color={activeTab === 'TRA_KQ_SAU' ? 'purple' : (r.errorType === 'NOT_IN_MAU06' ? 'red' : 'orange')}
                     className="font-medium whitespace-normal break-words h-auto py-0.5 m-0 max-w-full"
                 >
                     {val}
@@ -861,9 +924,9 @@ export default function MachineAuditModal({
                             icon={<FileExcelOutlined />}
                             style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}
                             onClick={handleExportExcel}
-                            disabled={allAuditItems.length === 0}
+                            disabled={allAuditItems.length === 0 && traKqSauItems.length === 0}
                         >
-                            Xuất Excel ({allAuditItems.length} lỗi)
+                            Xuất Excel ({allAuditItems.length} lỗi{traKqSauItems.length > 0 ? ` + ${traKqSauItems.length} KQ sau` : ''})
                         </Button>
                     </Space>
                 </div>
@@ -906,9 +969,12 @@ export default function MachineAuditModal({
                             />
                             <div className="text-[11px] text-red-600 mt-1">
                                 Ảnh hưởng {summary.totalHosoAffected} hồ sơ ({summary.totalNotInMau06} ngoài Mẫu 06, {summary.totalMissingRequired} thiếu)
-                                {summary.totalSkippedTraKqSau > 0 && (
-                                    <span className="block text-emerald-700 font-medium">
-                                        Đã miễn trừ {summary.totalSkippedTraKqSau} dòng DV trả KQ sau
+                                {traKqSauItems.length > 0 && (
+                                    <span
+                                        className="block text-purple-700 font-medium cursor-pointer hover:underline"
+                                        onClick={() => setActiveTab('TRA_KQ_SAU')}
+                                    >
+                                        Tab 2 (Theo dõi Trả KQ sau): {traKqSauItems.length} dòng &rarr;
                                     </span>
                                 )}
                             </div>
@@ -942,21 +1008,93 @@ export default function MachineAuditModal({
                     </Col>
                 </Row>
 
+                {/* Tabs phân tách Lỗi bắt buộc vs Theo dõi DV Trả KQ sau (XML4) */}
+                <Tabs
+                    type="card"
+                    activeKey={activeTab}
+                    onChange={(key) => {
+                        setActiveTab(key as 'ERRORS' | 'TRA_KQ_SAU');
+                        setFilterDept('ALL');
+                        setFilterNgayRa('ALL');
+                    }}
+                    className="mb-2"
+                    items={[
+                        {
+                            key: 'ERRORS',
+                            label: (
+                                <span className="font-semibold">
+                                    Lỗi thiếu &amp; sai mã máy{' '}
+                                    <Badge
+                                        count={allAuditItems.length}
+                                        showZero
+                                        overflowCount={99999}
+                                        style={{ backgroundColor: allAuditItems.length > 0 ? '#dc2626' : '#10b981' }}
+                                        className="ml-1"
+                                    />
+                                </span>
+                            )
+                        },
+                        {
+                            key: 'TRA_KQ_SAU',
+                            label: (
+                                <span className="font-semibold">
+                                    Theo dõi DV Trả KQ sau (XML4){' '}
+                                    <Badge
+                                        count={traKqSauItems.length}
+                                        showZero
+                                        overflowCount={99999}
+                                        style={{ backgroundColor: traKqSauItems.length > 0 ? '#7c3aed' : '#94a3b8' }}
+                                        className="ml-1"
+                                    />
+                                </span>
+                            )
+                        }
+                    ]}
+                />
+
+                {activeTab === 'TRA_KQ_SAU' && (
+                    <Alert
+                        type="info"
+                        showIcon
+                        className="mb-3"
+                        title={
+                            <span className="text-xs">
+                                Danh sách dịch vụ thuộc nhóm <b>Trả KQ sau (Mẫu 05)</b> đang để trống <b>MA_MAY</b> và <b>XML4 chưa có kết quả</b> (rỗng hoặc chưa có dòng XML4). Sau khi phòng XN cập nhật kết quả thật, hãy gắn lại Mã máy, ký số và gửi lại cổng BHXH. Nếu XML4 đã có giá trị kết quả, hệ thống tự động đẩy sang Tab 1 để báo lỗi thiếu mã máy.
+                            </span>
+                        }
+                    />
+                )}
+
                 {/* 2. Thanh lọc và tìm kiếm */}
                 <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 mb-4 flex flex-wrap items-center justify-between gap-3">
                     <Space wrap>
-                        <Select
-                            value={filterErrorType}
-                            onChange={setFilterErrorType}
-                            style={{ width: 230 }}
-                            options={[
-                                { value: 'ALL', label: `Tất cả lỗi vi phạm (${allAuditItems.length})` },
-                                { value: 'NOT_IN_MAU06', label: `Mã máy ngoài Mẫu 06 (${summary.totalNotInMau06})` },
-                                { value: 'MISSING_REQUIRED', label: `Thiếu mã máy bắt buộc (${summary.totalMissingRequired})` },
-                                { value: 'HAS_SUGGESTION', label: `Đã có đề xuất (${summary.totalWithSuggestions})` },
-                                { value: 'NO_SUGGESTION', label: `Chưa có đề xuất (${summary.totalErrors - summary.totalWithSuggestions})` }
-                            ]}
-                        />
+                        {activeTab === 'ERRORS' ? (
+                            <Select
+                                value={filterErrorType}
+                                onChange={setFilterErrorType}
+                                style={{ width: 250 }}
+                                options={[
+                                    { value: 'ALL', label: `Tất cả lỗi vi phạm (${allAuditItems.length})` },
+                                    { value: 'NOT_IN_MAU06', label: `Mã máy ngoài Mẫu 06 (${summary.totalNotInMau06})` },
+                                    { value: 'MISSING_REQUIRED', label: `Thiếu mã máy bắt buộc (${summary.totalMissingRequired})` },
+                                    { value: 'TRA_KQ_SAU_HAS_XML4', label: `Trả KQ sau nhưng XML4 có KQ (${allAuditItems.filter(i => i.isTraKqSauService && i.xml4HasResult).length})` },
+                                    { value: 'HAS_SUGGESTION', label: `Đã có đề xuất (${summary.totalWithSuggestions})` },
+                                    { value: 'NO_SUGGESTION', label: `Chưa có đề xuất (${summary.totalErrors - summary.totalWithSuggestions})` }
+                                ]}
+                            />
+                        ) : (
+                            <Select
+                                value={filterXml4Status}
+                                onChange={setFilterXml4Status}
+                                style={{ width: 250 }}
+                                options={[
+                                    { value: 'ALL', label: `Tất cả trạng thái XML4 (${traKqSauItems.length})` },
+                                    { value: 'XML4_EMPTY', label: `XML4 rỗng (${traKqSauItems.filter(i => i.xml4HasRecord && !i.xml4HasResult).length})` },
+                                    { value: 'NO_XML4_ROW', label: `Chưa có dòng XML4 (${traKqSauItems.filter(i => !i.xml4HasRecord).length})` },
+                                    { value: 'XML4_HAS_RESULT', label: `XML4 đã có KQ (${traKqSauItems.filter(i => i.xml4HasResult).length})` }
+                                ]}
+                            />
+                        )}
 
                         <Select
                             value={filterDept}
@@ -1033,11 +1171,12 @@ export default function MachineAuditModal({
                         <Tooltip
                             title={
                                 <div className="text-xs space-y-1">
-                                    <div>Chế độ miễn trừ lỗi thiếu mã máy (MA_MAY trống) theo danh mục Trả KQ sau của Mẫu 05 ({traKqSauServiceCodes.size} DV):</div>
-                                    <div>• Miễn trừ tất cả DV Trả KQ sau: phù hợp XML xuất lúc ra viện có NGAY_KQ &le; NGAY_RA</div>
-                                    <div>• Chỉ miễn trừ khi NGAY_KQ &gt; NGAY_RA: chỉ bỏ qua ca có ngày kết quả sau ngày ra viện</div>
-                                    <div>• Không miễn trừ: kiểm tra toàn bộ DV yêu cầu mã máy</div>
-                                    <div>* Nếu đã nhập MA_MAY sai Mẫu 06 vẫn báo lỗi bình thường.</div>
+                                    <div>Chế độ xử lý lỗi trống MA_MAY theo danh mục Trả KQ sau của Mẫu 05 ({traKqSauServiceCodes.size} DV):</div>
+                                    <div>• <b>Đối chiếu XML4 (Khuyến nghị)</b>: Nếu GIA_TRI/MO_TA/KET_LUAN trong XML4 đã có dữ liệu &rarr; đưa sang <b>Tab 1</b> (lỗi thiếu mã máy); nếu XML4 rỗng &rarr; đưa sang <b>Tab 2</b> để theo dõi cập nhật &amp; ký số lại.</div>
+                                    <div>• <b>Đưa tất cả sang Tab 2</b>: Tách toàn bộ DV Trả KQ sau sang Tab 2.</div>
+                                    <div>• <b>Chỉ đưa sang Tab 2 khi NGAY_KQ &gt; NGAY_RA</b>: Chỉ tách ca có ngày KQ sau ngày ra viện.</div>
+                                    <div>• <b>Không tách Tab 2</b>: Bắt lỗi toàn bộ tại Tab 1.</div>
+                                    <div>* Nếu đã nhập MA_MAY sai Mẫu 06 vẫn báo lỗi bình thường ở Tab 1.</div>
                                 </div>
                             }
                         >
@@ -1048,12 +1187,13 @@ export default function MachineAuditModal({
                                 <Select
                                     size="small"
                                     value={traKqSauMode}
-                                    onChange={(val: TraKqSauExemptionMode) => setTraKqSauMode(val)}
-                                    style={{ width: 245 }}
+                                    onChange={handleChangeTraKqSauMode}
+                                    style={{ width: 295 }}
                                     options={[
-                                        { value: 'ALL_TRA_KQ_SAU', label: 'Miễn trừ tất cả DV Trả KQ sau' },
-                                        { value: 'ONLY_AFTER_DISCHARGE', label: 'Chỉ miễn trừ khi NGAY_KQ > NGAY_RA' },
-                                        { value: 'NONE', label: 'Không miễn trừ (Check toàn bộ)' }
+                                        { value: 'XML4_BASED', label: 'Đối chiếu XML4 (Có KQ → Tab 1; Rỗng → Tab 2)' },
+                                        { value: 'ALL_TRA_KQ_SAU', label: 'Đưa tất cả DV Trả KQ sau sang Tab 2' },
+                                        { value: 'ONLY_AFTER_DISCHARGE', label: 'Chỉ tách Tab 2 khi NGAY_KQ > NGAY_RA' },
+                                        { value: 'NONE', label: 'Không tách Tab 2 (Check toàn bộ ở Tab 1)' }
                                     ]}
                                 />
                             </div>
@@ -1061,14 +1201,14 @@ export default function MachineAuditModal({
                     </Space>
 
                     <div className="text-xs text-slate-500 font-medium">
-                        Hiển thị <b className="text-blue-600">{filteredItems.length}</b> / <b>{allAuditItems.length}</b> dòng lỗi
+                        Hiển thị <b className="text-blue-600">{displayedItems.length}</b> / <b>{currentTabSourceItems.length}</b> {activeTab === 'ERRORS' ? 'dòng lỗi' : 'dòng chờ KQ'}
                     </div>
                 </div>
 
                 {/* 3. Bảng dữ liệu đối soát */}
                 <Table
                     columns={columns}
-                    dataSource={filteredItems}
+                    dataSource={displayedItems}
                     rowKey={(r) => `${r.maLk}_${r.ngayYl}_${r.maDichVu}_${r.stt}`}
                     size="small"
                     bordered
@@ -1077,18 +1217,22 @@ export default function MachineAuditModal({
                         pageSize: 15,
                         showSizeChanger: true,
                         pageSizeOptions: ['15', '30', '50', '100'],
-                        showTotal: (total, range) => `${range[0]}-${range[1]} / ${total} dòng vi phạm`
+                        showTotal: (total, range) => `${range[0]}-${range[1]} / ${total} ${activeTab === 'ERRORS' ? 'dòng vi phạm' : 'dòng theo dõi'}`
                     }}
-                    scroll={{ x: 2445, y: 460 }}
+                    scroll={{ x: 2485, y: 460 }}
                     locale={{
-                        emptyText: allAuditItems.length === 0 ? (
+                        emptyText: currentTabSourceItems.length === 0 ? (
                             <div className="py-8 text-center text-slate-400">
                                 <CheckCircleOutlined className="text-3xl text-emerald-500 mb-2" />
-                                <div>Tuyệt vời! Không phát hiện dòng dịch vụ XML3 nào bị sai mã máy.</div>
+                                <div>
+                                    {activeTab === 'ERRORS'
+                                        ? 'Tuyệt vời! Không phát hiện dòng dịch vụ XML3 nào bị sai mã máy.'
+                                        : 'Không có dịch vụ Trả kết quả sau nào đang chờ cập nhật mã máy.'}
+                                </div>
                             </div>
                         ) : (
                             <div className="py-8 text-center text-slate-400">
-                                Không tìm thấy dòng lỗi nào phù hợp với bộ lọc hiện tại.
+                                Không tìm thấy dòng dữ liệu nào phù hợp với bộ lọc hiện tại.
                             </div>
                         )
                     }}

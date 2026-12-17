@@ -6,7 +6,7 @@ import { splitMachineCodes } from '@/lib/machineCodeHelper';
 
 export type MachineAuditErrorType = 'NOT_IN_MAU06' | 'MISSING_REQUIRED';
 
-export type TraKqSauExemptionMode = 'ALL_TRA_KQ_SAU' | 'ONLY_AFTER_DISCHARGE' | 'NONE';
+export type TraKqSauExemptionMode = 'XML4_BASED' | 'ALL_TRA_KQ_SAU' | 'ONLY_AFTER_DISCHARGE' | 'NONE';
 
 export interface SuggestedMachineCandidate {
     maMay: string;
@@ -35,6 +35,9 @@ export interface MachineAuditItem {
     ngayKqFormatted: string;
     isTraKqSauService?: boolean;
     isKqAfterRa?: boolean;
+    xml4HasRecord?: boolean;
+    xml4HasResult?: boolean;
+    xml4ResultText?: string;
     maNhom: string;
     maDichVu: string;
     tenDichVu: string;
@@ -169,6 +172,85 @@ function extractItemField(item: any, fieldName: string): string {
         if (rawVal['#text'] !== undefined) return String(rawVal['#text']).trim();
     }
     return String(rawVal).trim();
+}
+
+interface Xml4RowEntry {
+    ngayKq: string;
+    resultText: string;
+    hasResult: boolean;
+}
+
+/**
+ * Tạo bảng tra cứu nhanh kết quả XML4 (CHI_TIET_CLS) theo MA_DICH_VU cho một hồ sơ.
+ * Kiểm tra đồng thời 3 thẻ GIA_TRI, MO_TA, KET_LUAN.
+ */
+function buildXml4ServiceMap(record: HosoRecord): Map<string, Xml4RowEntry[]> {
+    const map = new Map<string, Xml4RowEntry[]>();
+    const xml4Group = record.groups?.find(g => g.type === 'XML4');
+    if (!xml4Group) return map;
+
+    const xml4List = getXmlDataList(xml4Group);
+    if (!Array.isArray(xml4List)) return map;
+
+    for (const row of xml4List) {
+        const maDv = extractItemField(row, 'MA_DICH_VU').toUpperCase();
+        if (!maDv) continue;
+
+        const giaTri = extractItemField(row, 'GIA_TRI');
+        const moTa = extractItemField(row, 'MO_TA');
+        const ketLuan = extractItemField(row, 'KET_LUAN');
+        const ngayKq = extractItemField(row, 'NGAY_KQ');
+
+        const textParts: string[] = [];
+        for (const val of [giaTri, moTa, ketLuan]) {
+            if (val && !textParts.includes(val)) {
+                textParts.push(val);
+            }
+        }
+        const resultText = textParts.join(' | ');
+        const entry: Xml4RowEntry = {
+            ngayKq,
+            resultText,
+            hasResult: resultText.trim() !== ''
+        };
+
+        const arr = map.get(maDv) || [];
+        arr.push(entry);
+        map.set(maDv, arr);
+    }
+    return map;
+}
+
+/**
+ * Kiểm tra một dịch vụ XML3 đã có giá trị kết quả thực tế trong XML4 hay chưa.
+ * Nếu có nhiều lần làm cùng dịch vụ, ưu tiên khớp theo NGAY_KQ trước.
+ */
+function inspectXml4ServiceResult(
+    xml4Map: Map<string, Xml4RowEntry[]>,
+    maDichVu: string,
+    ngayKqXml3: string
+): { xml4HasRecord: boolean; xml4HasResult: boolean; xml4ResultText: string } {
+    const key = maDichVu.trim().toUpperCase();
+    if (!key) {
+        return { xml4HasRecord: false, xml4HasResult: false, xml4ResultText: '' };
+    }
+    const entries = xml4Map.get(key);
+    if (!entries || entries.length === 0) {
+        return { xml4HasRecord: false, xml4HasResult: false, xml4ResultText: '' };
+    }
+
+    const cleanKq = ngayKqXml3.trim();
+    const matchedByDate = cleanKq ? entries.filter(e => e.ngayKq === cleanKq) : [];
+    const targetEntries = matchedByDate.length > 0 ? matchedByDate : entries;
+
+    const nonEmptyTexts = Array.from(
+        new Set(targetEntries.filter(e => e.hasResult).map(e => e.resultText))
+    );
+    return {
+        xml4HasRecord: true,
+        xml4HasResult: nonEmptyTexts.length > 0,
+        xml4ResultText: nonEmptyTexts.join(' ; ')
+    };
 }
 
 /**
@@ -676,6 +758,7 @@ export function auditMachineRecords(
     options: MachineAuditOptions = {}
 ): {
     items: MachineAuditItem[];
+    traKqSauItems: MachineAuditItem[];
     summary: MachineAuditSummary;
 } {
     const trimEnds = Boolean(options.trimEnds);
@@ -685,7 +768,7 @@ export function auditMachineRecords(
         ? options.traKqSauMode
         : options.skipMissingIfTraKqSau === false
           ? 'NONE'
-          : 'ALL_TRA_KQ_SAU';
+          : 'XML4_BASED';
     const normalizedTraKqSauCodes = new Set<string>(
         Array.from(options.traKqSauServiceCodes || [])
             .map(c => String(c || '').trim().toUpperCase())
@@ -731,6 +814,8 @@ export function auditMachineRecords(
     for (const record of records) {
         const xml3Group = record.groups?.find(g => g.type === 'XML3');
         if (!xml3Group) continue;
+
+        const xml4Map = buildXml4ServiceMap(record);
         const xml3List = getXmlDataList(xml3Group);
         if (!Array.isArray(xml3List)) continue;
 
@@ -762,6 +847,7 @@ export function auditMachineRecords(
     };
 
     const errorItems: MachineAuditItem[] = [];
+    const traKqSauItems: MachineAuditItem[] = [];
     let totalXml3Scanned = 0;
     let totalNotInMau06 = 0;
     let totalMissingRequired = 0;
@@ -792,6 +878,8 @@ export function auditMachineRecords(
 
         const xml3Group = record.groups?.find(g => g.type === 'XML3');
         if (!xml3Group) continue;
+
+        const xml4Map = buildXml4ServiceMap(record);
 
         const xml3List = getXmlDataList(xml3Group);
         if (!Array.isArray(xml3List) || xml3List.length === 0) continue;
@@ -824,6 +912,10 @@ export function auditMachineRecords(
 
             let errorType: MachineAuditErrorType | null = null;
             let errorLabel = '';
+            let moveToTraKqSauTab = false;
+            const xml4Info = isTraKqSauService
+                ? inspectXml4ServiceResult(xml4Map, maDichVu, ngayKq)
+                : { xml4HasRecord: false, xml4HasResult: false, xml4ResultText: '' };
 
             // Kiểm tra lỗi 1: Có mã máy nhưng có ít nhất 1 mã không thuộc Mẫu 06
             if (!evalResult.isEmpty) {
@@ -839,29 +931,47 @@ export function auditMachineRecords(
                 }
             } else {
                 // Kiểm tra lỗi 2: Không có mã máy nhưng dịch vụ bắt buộc có theo Mẫu 05
-                // Miễn trừ theo chế độ traKqSauMode (tất cả DV Trả KQ sau / chỉ khi NGAY_KQ > NGAY_RA / không miễn trừ)
+                // Đối chiếu XML4 & chế độ traKqSauMode cho các DV có cờ Trả KQ sau
                 const shouldCheckMau05 = applyRules
                     ? matchesRuleConditions(item, record, options.mau05Rule)
                     : true;
                 if (shouldCheckMau05 && maDichVu && requiredServiceCodes.has(maDichVu)) {
-                    const shouldExemptTraKqSau =
+                    if (isTraKqSauService && traKqSauMode === 'XML4_BASED') {
+                        if (xml4Info.xml4HasResult) {
+                            errorType = 'MISSING_REQUIRED';
+                            errorLabel = 'Thiếu mã máy (Trả KQ sau nhưng XML4 đã có KQ)';
+                            totalMissingRequired++;
+                        } else {
+                            moveToTraKqSauTab = true;
+                            errorLabel = xml4Info.xml4HasRecord
+                                ? 'Chờ cập nhật Trả KQ sau (XML4 rỗng)'
+                                : 'Chờ cập nhật Trả KQ sau (Chưa có XML4)';
+                            totalSkippedTraKqSau++;
+                        }
+                    } else if (
                         isTraKqSauService &&
                         (traKqSauMode === 'ALL_TRA_KQ_SAU' ||
-                            (traKqSauMode === 'ONLY_AFTER_DISCHARGE' && isKqAfterRa));
-                    if (shouldExemptTraKqSau) {
+                            (traKqSauMode === 'ONLY_AFTER_DISCHARGE' && isKqAfterRa))
+                    ) {
+                        moveToTraKqSauTab = true;
+                        errorLabel = xml4Info.xml4HasResult
+                            ? 'Miễn trừ Trả KQ sau (XML4 đã có KQ)'
+                            : xml4Info.xml4HasRecord
+                              ? 'Chờ cập nhật Trả KQ sau (XML4 rỗng)'
+                              : 'Chờ cập nhật Trả KQ sau (Chưa có XML4)';
                         totalSkippedTraKqSau++;
                     } else {
                         errorType = 'MISSING_REQUIRED';
-                        errorLabel = 'Thiếu mã máy bắt buộc (Mẫu 05)';
+                        errorLabel = isTraKqSauService && xml4Info.xml4HasResult
+                            ? 'Thiếu mã máy (Trả KQ sau nhưng XML4 đã có KQ)'
+                            : 'Thiếu mã máy bắt buộc (Mẫu 05)';
                         totalMissingRequired++;
                     }
                 }
             }
 
-            // Nếu phát hiện vi phạm mã máy
-            if (errorType) {
-                affectedHosoSet.add(maLk);
-
+            // Nếu phát hiện vi phạm mã máy hoặc cần theo dõi ở Tab Trả KQ sau
+            if (errorType || moveToTraKqSauTab) {
                 // Tìm đề xuất Mẫu 06 (ưu tiên khớp serial theo các mã bị lỗi nếu có nhiều mã)
                 const suggestion = findSuggestedMachine(
                     rawMaMay,
@@ -875,7 +985,7 @@ export function auditMachineRecords(
                     }
                 );
 
-                errorItems.push({
+                const auditItem: MachineAuditItem = {
                     maLk,
                     maBn,
                     hoTen,
@@ -894,6 +1004,9 @@ export function auditMachineRecords(
                     ngayKqFormatted: formatXmlDate(ngayKq),
                     isTraKqSauService,
                     isKqAfterRa,
+                    xml4HasRecord: xml4Info.xml4HasRecord,
+                    xml4HasResult: xml4Info.xml4HasResult,
+                    xml4ResultText: xml4Info.xml4ResultText,
                     maNhom,
                     maDichVu,
                     tenDichVu,
@@ -903,7 +1016,7 @@ export function auditMachineRecords(
                     maMayXml: rawMaMay,
                     validMaMayTokens: evalResult.validTokens,
                     invalidMaMayTokens: evalResult.invalidTokens,
-                    errorType,
+                    errorType: errorType || 'MISSING_REQUIRED',
                     errorLabel,
                     suggestedMaMay: suggestion.suggestedMaMay,
                     suggestedTenTb: suggestion.suggestedTenTb,
@@ -914,7 +1027,14 @@ export function auditMachineRecords(
                     soLuong,
                     donGia,
                     thanhTien
-                });
+                };
+
+                if (errorType) {
+                    affectedHosoSet.add(maLk);
+                    errorItems.push(auditItem);
+                } else {
+                    traKqSauItems.push(auditItem);
+                }
             }
         }
     }
@@ -922,27 +1042,26 @@ export function auditMachineRecords(
     // =========================================================================
     // SẮP XẾP THEO YÊU CẦU: MA_LK -> MA_BN -> NGAY_YL -> MA_DICH_VU
     // =========================================================================
-    errorItems.sort((a, b) => {
-        // 1. MA_LK
-        const cmpLk = a.maLk.localeCompare(b.maLk, undefined, { numeric: true });
-        if (cmpLk !== 0) return cmpLk;
+    const sortAuditItems = (arr: MachineAuditItem[]) => {
+        arr.sort((a, b) => {
+            const cmpLk = a.maLk.localeCompare(b.maLk, undefined, { numeric: true });
+            if (cmpLk !== 0) return cmpLk;
 
-        // 2. MA_BN
-        const cmpBn = a.maBn.localeCompare(b.maBn, undefined, { numeric: true });
-        if (cmpBn !== 0) return cmpBn;
+            const cmpBn = a.maBn.localeCompare(b.maBn, undefined, { numeric: true });
+            if (cmpBn !== 0) return cmpBn;
 
-        // 3. NGAY_YL
-        const cmpYl = a.ngayYl.localeCompare(b.ngayYl);
-        if (cmpYl !== 0) return cmpYl;
+            const cmpYl = a.ngayYl.localeCompare(b.ngayYl);
+            if (cmpYl !== 0) return cmpYl;
 
-        // 4. MA_DICH_VU
-        return a.maDichVu.localeCompare(b.maDichVu, undefined, { numeric: true });
-    });
+            return a.maDichVu.localeCompare(b.maDichVu, undefined, { numeric: true });
+        });
+        arr.forEach((item, index) => {
+            item.stt = index + 1;
+        });
+    };
 
-    // Đánh số thứ tự (STT) sau khi đã sắp xếp
-    errorItems.forEach((item, index) => {
-        item.stt = index + 1;
-    });
+    sortAuditItems(errorItems);
+    sortAuditItems(traKqSauItems);
 
     const totalWithSuggestions = errorItems.filter(i => Boolean(i.suggestedMaMay)).length;
 
@@ -958,6 +1077,7 @@ export function auditMachineRecords(
 
     return {
         items: errorItems,
+        traKqSauItems,
         summary
     };
 }
