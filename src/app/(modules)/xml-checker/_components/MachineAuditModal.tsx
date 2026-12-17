@@ -275,8 +275,8 @@ export default function MachineAuditModal({
                 { header: 'Tên dịch vụ kỹ thuật', key: 'tenDichVu', width: 36 },
                 { header: 'Mã khoa (XML3)', key: 'maKhoa', width: 15 },
                 { header: 'Tên khoa phòng', key: 'tenKhoa', width: 24 },
-                { header: 'Mã máy ở XML', key: 'maMayXml', width: 18 },
-                { header: 'Trạng thái vi phạm', key: 'errorLabel', width: 26 },
+                { header: 'Mã máy ở XML', key: 'maMayXml', width: 28 },
+                { header: 'Trạng thái vi phạm', key: 'errorLabel', width: 36 },
                 { header: 'Mã máy đề xuất (Mẫu 06)', key: 'suggestedMaMay', width: 26 },
                 { header: 'Tên thiết bị đề xuất', key: 'suggestedTenTb', width: 32 },
                 { header: 'Tên BV (Mẫu 06)', key: 'suggestedTenBv', width: 28 },
@@ -341,8 +341,9 @@ export default function MachineAuditModal({
                 row.getCell('maNhom').alignment = { horizontal: 'center' };
                 row.getCell('maDichVu').alignment = { horizontal: 'center' };
                 row.getCell('maKhoa').alignment = { horizontal: 'center' };
-                row.getCell('maMayXml').alignment = { horizontal: 'center' };
-                row.getCell('suggestedMaMay').alignment = { horizontal: 'center' };
+                row.getCell('maMayXml').alignment = { horizontal: 'center', wrapText: true };
+                row.getCell('errorLabel').alignment = { vertical: 'middle', wrapText: true };
+                row.getCell('suggestedMaMay').alignment = { horizontal: 'center', wrapText: true };
                 row.getCell('soLuong').numFmt = '#,##0.00';
                 row.getCell('donGia').numFmt = '#,##0';
                 row.getCell('thanhTien').numFmt = '#,##0';
@@ -663,12 +664,53 @@ export default function MachineAuditModal({
             title: 'Mã máy ở XML',
             dataIndex: 'maMayXml',
             key: 'maMayXml',
-            width: 170,
+            width: 210,
             align: 'center',
-            render: (val: string) => {
-                if (!val) {
+            render: (val: string, r: MachineAuditItem) => {
+                if (!val || !val.trim()) {
                     return <Tag color="warning" icon={<WarningOutlined />}>Để trống</Tag>;
                 }
+                const validTokens = r.validMaMayTokens || [];
+                const invalidTokens = r.invalidMaMayTokens || [];
+                const totalTokens = validTokens.length + invalidTokens.length;
+
+                if (totalTokens > 1) {
+                    return (
+                        <div className="w-full flex flex-col gap-1 items-center overflow-hidden">
+                            {validTokens.map((tok, i) => (
+                                <Tooltip key={`v_${i}_${tok}`} title="Có trong Mẫu 06">
+                                    <Tag color="success" className="font-mono font-semibold whitespace-normal break-all m-0 max-w-full">
+                                        {tok}
+                                    </Tag>
+                                </Tooltip>
+                            ))}
+                            {invalidTokens.map((tok, i) => (
+                                <Tooltip key={`inv_${i}_${tok}`} title="Ngoài Mẫu 06">
+                                    <Tag color="error" className="font-mono font-semibold whitespace-normal break-all m-0 max-w-full">
+                                        {tok}
+                                    </Tag>
+                                </Tooltip>
+                            ))}
+                            <div className="text-[11px] text-red-500 mt-0.5">
+                                {validTokens.length > 0
+                                    ? `${invalidTokens.length}/${totalTokens} mã ngoài Mẫu 06`
+                                    : `${invalidTokens.length} mã ngoài Mẫu 06`}
+                            </div>
+                        </div>
+                    );
+                }
+
+                if (r.errorType === 'MISSING_REQUIRED') {
+                    return (
+                        <div className="w-full overflow-hidden">
+                            <Tag color="warning" icon={<WarningOutlined />} className="font-mono m-0 max-w-full">
+                                {val}
+                            </Tag>
+                            <div className="text-[11px] text-amber-600 mt-0.5">Giá trị rỗng</div>
+                        </div>
+                    );
+                }
+
                 return (
                     <div className="w-full overflow-hidden">
                         <Tag color="error" className="font-mono font-semibold whitespace-normal break-all m-0 max-w-full">

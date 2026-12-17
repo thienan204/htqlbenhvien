@@ -3,6 +3,7 @@ import { calculateBedDaysForRecord, parseAllowedMaNhom, parseExcludedMaBenh } fr
 import { auditBhytRatesForRecord, auditNhanThuocTheoHenForRecord, auditDoiTuong113RateForRecord } from '@/app/(modules)/xml-checker/_components/bhytRateCalculator';
 import { auditKcbTypeForRecord, loadKcbAuditOptionsFromStorage } from '@/app/(modules)/xml-checker/_components/kcbTypeCalculator';
 import { auditDoiTuongKcbForRecord, loadDoiTuongAuditOptionsFromStorage } from '@/app/(modules)/xml-checker/_components/doiTuongKcbCalculator';
+import { splitMachineCodes } from './machineCodeHelper';
 
 export type RuleType = 'Xuất toán' | 'Cảnh báo';
 
@@ -1366,7 +1367,12 @@ export class ValidationEngine {
 
                     // 3. Nếu cả chuỗi không khớp và có dấu ';', kiểm tra từng phần tử con
                     if (!exists) {
-                        const parts = trimmed.split(';').map(s => s.trim()).filter(Boolean);
+                        const isMachineCatalog =
+                            listName.toUpperCase().includes('MAU06') ||
+                            field.trim().toUpperCase().endsWith('MA_MAY');
+                        const parts = isMachineCatalog
+                            ? splitMachineCodes(trimmed).map(s => s.trim()).filter(Boolean)
+                            : trimmed.split(';').map(s => s.trim()).filter(Boolean);
                         if (parts.length > 1) {
                             exists = parts.every(p => {
                                 if (set.has(p) || set.has(p.toUpperCase())) return true;

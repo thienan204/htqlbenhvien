@@ -2,6 +2,7 @@ import { HosoRecord, getXmlDataList } from '@/lib/xml';
 import { MachineCatalogItem, RequiredServiceItem } from '@/app/api/xml-checker/machine-audit-data/route';
 import type { ValidationRule } from '@/lib/validation';
 import { MA_LOAI_RV_MAP } from './bedDaysCalculator';
+import { splitMachineCodes } from '@/lib/machineCodeHelper';
 
 export type MachineAuditErrorType = 'NOT_IN_MAU06' | 'MISSING_REQUIRED';
 
@@ -41,6 +42,8 @@ export interface MachineAuditItem {
     maKhoaXml3: string;
     tenKhoa: string;
     maMayXml: string;
+    validMaMayTokens?: string[];
+    invalidMaMayTokens?: string[];
     errorType: MachineAuditErrorType;
     errorLabel: string;
     suggestedMaMay: string;
@@ -310,11 +313,13 @@ export interface MachineSuggestContext {
     machineServiceMap: Map<string, Set<string>>;
     serviceMachineTypeMap: Map<string, string>;
     learnedDeptServiceMap: Map<string, MachineCatalogItem[]>;
+    invalidTokens?: string[];
 }
 
 /**
  * Tìm đề xuất mã máy Mẫu 06 cho 1 dòng dịch vụ XML3
  * - Hỗ trợ đề xuất nhiều máy nếu khoa có >= 2 máy cùng đáp ứng dịch vụ
+ * - Khi XML3 chứa nhiều mã máy độc lập, ưu tiên đối chiếu serial cho từng mã bị lỗi
  * - Chỉ tìm trong đúng MA_KHOA của XML3 (nếu khoa không có thì để trống để người dùng tự gắn)
  */
 export function findSuggestedMachine(
@@ -333,45 +338,64 @@ export function findSuggestedMachine(
     suggestedReason: string;
 } {
     const rawXmlMachine = maMayXml.trim();
-    const normXmlMachine = normalizeSerial(rawXmlMachine);
+    const candidateRawTokens = ctx?.invalidTokens && ctx.invalidTokens.length > 0
+        ? ctx.invalidTokens
+        : splitMachineCodes(rawXmlMachine);
+    const searchNormTokens = Array.from(
+        new Set(
+            (candidateRawTokens.length > 0 ? candidateRawTokens : [rawXmlMachine])
+                .map(t => normalizeSerial(t))
+                .filter(Boolean)
+        )
+    );
 
     // =========================================================================
     // Cấp 1: Khớp chính xác Ký hiệu / Serial (KY_HIEU)
     // =========================================================================
-    if (normXmlMachine.length >= 2) {
+    const exactMatchedAll: MachineCatalogItem[] = [];
+    for (const normToken of searchNormTokens) {
+        if (normToken.length < 2) continue;
         const exactMatches = mau06List.filter(m => {
             const normKyHieu = normalizeSerial(m.KY_HIEU);
-            return normKyHieu && normKyHieu === normXmlMachine;
+            return normKyHieu && normKyHieu === normToken;
         });
-
         if (exactMatches.length > 0) {
             const sameDeptMatches = maKhoa ? exactMatches.filter(m => m.ma_khoa_su_dung === maKhoa) : [];
             const chosen = sameDeptMatches.length > 0 ? sameDeptMatches : [exactMatches[0]];
-            return buildSuggestionResult(
-                chosen,
-                `Khớp chính xác Serial/Ký hiệu (${chosen[0].KY_HIEU})`
-            );
+            exactMatchedAll.push(...chosen);
         }
+    }
+    if (exactMatchedAll.length > 0) {
+        const matchedLabels = Array.from(new Set(exactMatchedAll.map(m => m.KY_HIEU).filter(Boolean))).join(', ');
+        return buildSuggestionResult(
+            exactMatchedAll,
+            `Khớp chính xác Serial/Ký hiệu (${matchedLabels})`
+        );
     }
 
     // =========================================================================
     // Cấp 2: Khớp tương đối / chuỗi con Serial / Model (KY_HIEU)
     // =========================================================================
-    if (normXmlMachine.length >= 4) {
+    const subMatchedAll: MachineCatalogItem[] = [];
+    for (const normToken of searchNormTokens) {
+        if (normToken.length < 4) continue;
         const subMatches = mau06List.filter(m => {
             const normKyHieu = normalizeSerial(m.KY_HIEU);
             if (!normKyHieu || normKyHieu.length < 3) return false;
-            return normXmlMachine.includes(normKyHieu) || normKyHieu.includes(normXmlMachine);
+            return normToken.includes(normKyHieu) || normKyHieu.includes(normToken);
         });
-
         if (subMatches.length > 0) {
             const sameDeptMatches = maKhoa ? subMatches.filter(m => m.ma_khoa_su_dung === maKhoa) : [];
             const chosen = sameDeptMatches.length > 0 ? sameDeptMatches : [subMatches[0]];
-            return buildSuggestionResult(
-                chosen,
-                `Khớp tương đối Serial/Ký hiệu (${chosen[0].KY_HIEU})`
-            );
+            subMatchedAll.push(...chosen);
         }
+    }
+    if (subMatchedAll.length > 0) {
+        const matchedLabels = Array.from(new Set(subMatchedAll.map(m => m.KY_HIEU).filter(Boolean))).join(', ');
+        return buildSuggestionResult(
+            subMatchedAll,
+            `Khớp tương đối Serial/Ký hiệu (${matchedLabels})`
+        );
     }
 
     // Các cấp tiếp theo dựa theo Khoa phòng (MA_KHOA của XML3) — nếu không có ở đúng khoa thì để trống
@@ -583,6 +607,64 @@ export interface MachineAuditOptions {
 }
 
 /**
+ * Đánh giá chuỗi MA_MAY của 1 dòng XML3 đối chiếu với tập mã máy Mẫu 06:
+ * - Ưu tiên 1: Khớp nguyên chuỗi sau khi áp dụng quy tắc khoảng trắng.
+ * - Ưu tiên 2: Tách các mã máy độc lập theo chuẩn XX.n.Z (giữ nguyên cụm nhiều serial)
+ *   và kiểm tra từng mã với Mẫu 06.
+ */
+function evaluateXmlMachineCodes(
+    rawMaMay: string,
+    mau06MaMaySet: Set<string>,
+    trimEnds: boolean,
+    removeMiddle: boolean
+): {
+    isEmpty: boolean;
+    tokens: string[];
+    validTokens: string[];
+    invalidTokens: string[];
+} {
+    const comparedFull = normalizeMachineWhitespace(rawMaMay, trimEnds, removeMiddle);
+    if (comparedFull.trim() === '') {
+        return { isEmpty: true, tokens: [], validTokens: [], invalidTokens: [] };
+    }
+
+    if (mau06MaMaySet.has(comparedFull)) {
+        return {
+            isEmpty: false,
+            tokens: [comparedFull],
+            validTokens: [comparedFull],
+            invalidTokens: []
+        };
+    }
+
+    const rawTokens = splitMachineCodes(rawMaMay);
+    const normalizedTokens = rawTokens
+        .map(t => normalizeMachineWhitespace(t, trimEnds, removeMiddle))
+        .filter(t => t.trim() !== '');
+
+    if (normalizedTokens.length === 0) {
+        return { isEmpty: true, tokens: [], validTokens: [], invalidTokens: [] };
+    }
+
+    const validTokens: string[] = [];
+    const invalidTokens: string[] = [];
+    for (const token of normalizedTokens) {
+        if (mau06MaMaySet.has(token)) {
+            validTokens.push(token);
+        } else {
+            invalidTokens.push(token);
+        }
+    }
+
+    return {
+        isEmpty: false,
+        tokens: normalizedTokens,
+        validTokens,
+        invalidTokens
+    };
+}
+
+/**
  * Quét toàn bộ hồ sơ XML, đối soát mã máy và sắp xếp kết quả chuẩn theo:
  * MA_LK -> MA_BN -> NGAY_YL -> MA_DICH_VU
  */
@@ -656,9 +738,11 @@ export function auditMachineRecords(
             const maDichVu = String(item.MA_DICH_VU || '').trim();
             const maKhoa = String(item.MA_KHOA || record.summary?.MA_KHOA || '').trim();
             const rawMaMay = item.MA_MAY !== undefined && item.MA_MAY !== null ? String(item.MA_MAY) : '';
-            const comparedMaMay = normalizeMachineWhitespace(rawMaMay, trimEnds, removeMiddle);
-            if (maKhoa && maDichVu && comparedMaMay && mau06MaMaySet.has(comparedMaMay)) {
-                const matchedMachine = mau06ByNormalizedCode.get(comparedMaMay);
+            if (!maKhoa || !maDichVu || !rawMaMay.trim()) continue;
+
+            const evalRes = evaluateXmlMachineCodes(rawMaMay, mau06MaMaySet, trimEnds, removeMiddle);
+            for (const validCode of evalRes.validTokens) {
+                const matchedMachine = mau06ByNormalizedCode.get(validCode);
                 if (matchedMachine && (!matchedMachine.ma_khoa_su_dung || matchedMachine.ma_khoa_su_dung === maKhoa)) {
                     const key = `${maKhoa}|||${maDichVu}`;
                     const arr = learnedDeptServiceMap.get(key) || [];
@@ -727,8 +811,8 @@ export function auditMachineRecords(
             const isKqAfterRa = isNgayKqAfterNgayRa(ngayKq, ngayRa);
             // Lấy nguyên chuỗi gốc không tự ý trim khoảng trắng (có như thế nào kiểm tra thế)
             const rawMaMay = item.MA_MAY !== undefined && item.MA_MAY !== null ? String(item.MA_MAY) : '';
-            // Chuỗi mã máy sau khi áp dụng tuỳ chọn khoảng trắng để so khớp
-            const comparedMaMay = normalizeMachineWhitespace(rawMaMay, trimEnds, removeMiddle);
+            // Đánh giá chuỗi mã máy (ưu tiên khớp nguyên chuỗi, sau đó tách mã độc lập theo chuẩn XX.n.Z)
+            const evalResult = evaluateXmlMachineCodes(rawMaMay, mau06MaMaySet, trimEnds, removeMiddle);
 
             const maKhoaXml3 = String(item.MA_KHOA || '').trim();
             const maKhoa = maKhoaXml3 || String(record.summary?.MA_KHOA || '').trim();
@@ -741,14 +825,16 @@ export function auditMachineRecords(
             let errorType: MachineAuditErrorType | null = null;
             let errorLabel = '';
 
-            // Kiểm tra lỗi 1: Có mã máy nhưng không thuộc Mẫu 06
-            if (comparedMaMay !== '' && comparedMaMay.trim() !== '') {
+            // Kiểm tra lỗi 1: Có mã máy nhưng có ít nhất 1 mã không thuộc Mẫu 06
+            if (!evalResult.isEmpty) {
                 const shouldCheckMau06 = applyRules
                     ? matchesRuleConditions(item, record, options.mau06Rule)
                     : true;
-                if (shouldCheckMau06 && !mau06MaMaySet.has(comparedMaMay)) {
+                if (shouldCheckMau06 && evalResult.invalidTokens.length > 0) {
                     errorType = 'NOT_IN_MAU06';
-                    errorLabel = 'Mã máy không thuộc Mẫu 06';
+                    errorLabel = evalResult.tokens.length > 1
+                        ? `Mã máy không thuộc Mẫu 06 (${evalResult.invalidTokens.join('; ')})`
+                        : 'Mã máy không thuộc Mẫu 06';
                     totalNotInMau06++;
                 }
             } else {
@@ -776,14 +862,17 @@ export function auditMachineRecords(
             if (errorType) {
                 affectedHosoSet.add(maLk);
 
-                // Tìm đề xuất Mẫu 06
+                // Tìm đề xuất Mẫu 06 (ưu tiên khớp serial theo các mã bị lỗi nếu có nhiều mã)
                 const suggestion = findSuggestedMachine(
                     rawMaMay,
                     maDichVu,
                     tenDichVu,
                     maKhoa,
                     mau06List,
-                    suggestContext
+                    {
+                        ...suggestContext,
+                        invalidTokens: evalResult.invalidTokens
+                    }
                 );
 
                 errorItems.push({
@@ -812,6 +901,8 @@ export function auditMachineRecords(
                     maKhoaXml3,
                     tenKhoa,
                     maMayXml: rawMaMay,
+                    validMaMayTokens: evalResult.validTokens,
+                    invalidMaMayTokens: evalResult.invalidTokens,
                     errorType,
                     errorLabel,
                     suggestedMaMay: suggestion.suggestedMaMay,
