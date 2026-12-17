@@ -70,6 +70,8 @@ export interface DoiTuongKcbAuditModalProps {
     records: ExtendedHosoRecord[];
     pl2IcdMap: Record<string, string>;
     pl1IcdMap: Record<string, string>;
+    pl2ConditionMap?: Record<string, string>;
+    pl1ConditionMap?: Record<string, string>;
     icdLoading?: boolean;
     departments?: Record<string, string>;
     options: DoiTuongKcbAuditOptions;
@@ -85,9 +87,13 @@ const ERROR_TYPE_LIST: DoiTuongKcbErrorType[] = [
     'OUTPATIENT_WITH_INPATIENT_CODE',
     'HAS_PL2_MUST_USE_116',
     '116_NOT_IN_PL2',
+    'PL2_CONDITION_NOT_MET',
+    'PL2_CONDITION_NEED_VERIFY',
     '116_INPATIENT_PRIORITY_115',
     'HAS_PL1_MUST_USE_117',
     '117_NOT_IN_PL1',
+    'PL1_CONDITION_NOT_MET',
+    'PL1_CONDITION_NEED_VERIFY',
     '11_MISMATCH_DKBD',
     'SHOULD_BE_11_PRIORITY',
     'WRONG_HOSPITAL_LEVEL',
@@ -103,6 +109,8 @@ export default function DoiTuongKcbAuditModal({
     records,
     pl2IcdMap,
     pl1IcdMap,
+    pl2ConditionMap = {},
+    pl1ConditionMap = {},
     icdLoading = false,
     departments = {},
     options,
@@ -115,16 +123,18 @@ export default function DoiTuongKcbAuditModal({
     const [filterCode, setFilterCode] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
     const [showErrorsOnly, setShowErrorsOnly] = useState<boolean>(true);
+    const [includeWarningsInFilter, setIncludeWarningsInFilter] = useState<boolean>(true);
     const [searchText, setSearchText] = useState<string>('');
     const [pl2SearchText, setPl2SearchText] = useState<string>('');
+    const [pl2OnlyWithCond, setPl2OnlyWithCond] = useState<boolean>(false);
     const [exporting, setExporting] = useState<boolean>(false);
 
     const batch = useMemo(() => {
         if (!isOpen || records.length === 0) {
-            return auditDoiTuongKcbBatch([], pl2IcdMap, pl1IcdMap, options, departments);
+            return auditDoiTuongKcbBatch([], pl2IcdMap, pl1IcdMap, options, departments, pl2ConditionMap, pl1ConditionMap);
         }
-        return auditDoiTuongKcbBatch(records, pl2IcdMap, pl1IcdMap, options, departments);
-    }, [isOpen, records, pl2IcdMap, pl1IcdMap, options, departments]);
+        return auditDoiTuongKcbBatch(records, pl2IcdMap, pl1IcdMap, options, departments, pl2ConditionMap, pl1ConditionMap);
+    }, [isOpen, records, pl2IcdMap, pl1IcdMap, pl2ConditionMap, pl1ConditionMap, options, departments]);
 
     const pl2Count = useMemo(() => Object.keys(pl2IcdMap || {}).length, [pl2IcdMap]);
     const currentProfileMeta = useMemo(
@@ -140,7 +150,11 @@ export default function DoiTuongKcbAuditModal({
         (batch.byErrorType.OUTPATIENT_WITH_INPATIENT_CODE || 0);
     const pl2MismatchCount =
         (batch.byErrorType.HAS_PL2_MUST_USE_116 || 0) +
-        (batch.byErrorType['116_NOT_IN_PL2'] || 0);
+        (batch.byErrorType['116_NOT_IN_PL2'] || 0) +
+        (batch.byErrorType.PL2_CONDITION_NOT_MET || 0);
+    const condVerifyCount =
+        (batch.byErrorType.PL2_CONDITION_NEED_VERIFY || 0) +
+        (batch.byErrorType.PL1_CONDITION_NEED_VERIFY || 0);
     const dkbdPriorityCount =
         (batch.byErrorType['11_MISMATCH_DKBD'] || 0) +
         (batch.byErrorType.SHOULD_BE_11_PRIORITY || 0);
@@ -153,7 +167,17 @@ export default function DoiTuongKcbAuditModal({
 
     const filteredRecords = useMemo(() => {
         return batch.records.filter(r => {
-            if (showErrorsOnly && !r.isError) return false;
+            if (filterErrorType === 'GROUP_COND_VERIFY') {
+                if (
+                    !r.errorTypes.includes('PL2_CONDITION_NEED_VERIFY') &&
+                    !r.errorTypes.includes('PL1_CONDITION_NEED_VERIFY')
+                ) {
+                    return false;
+                }
+            } else if (showErrorsOnly) {
+                const matchesDisplay = includeWarningsInFilter ? (r.isError || r.hasConditionWarning) : r.isError;
+                if (!matchesDisplay) return false;
+            }
 
             if (filterErrorType === 'GROUP_PAPER') {
                 if (!r.errorTypes.includes('MISSING_GIAY_CHUYEN_TUYEN_13') && !r.errorTypes.includes('MISSING_GIAY_HEN_15')) {
@@ -164,14 +188,18 @@ export default function DoiTuongKcbAuditModal({
                     return false;
                 }
             } else if (filterErrorType === 'GROUP_PL2') {
-                if (!r.errorTypes.includes('HAS_PL2_MUST_USE_116') && !r.errorTypes.includes('116_NOT_IN_PL2')) {
+                if (
+                    !r.errorTypes.includes('HAS_PL2_MUST_USE_116') &&
+                    !r.errorTypes.includes('116_NOT_IN_PL2') &&
+                    !r.errorTypes.includes('PL2_CONDITION_NOT_MET')
+                ) {
                     return false;
                 }
             } else if (filterErrorType === 'GROUP_DKBD') {
                 if (!r.errorTypes.includes('11_MISMATCH_DKBD') && !r.errorTypes.includes('SHOULD_BE_11_PRIORITY')) {
                     return false;
                 }
-            } else if (filterErrorType !== 'ALL') {
+            } else if (filterErrorType !== 'ALL' && filterErrorType !== 'GROUP_COND_VERIFY') {
                 if (!r.errorTypes.includes(filterErrorType as DoiTuongKcbErrorType)) return false;
             }
 
@@ -196,7 +224,7 @@ export default function DoiTuongKcbAuditModal({
             }
             return true;
         });
-    }, [batch.records, showErrorsOnly, filterErrorType, filterCode, filterDept, searchText]);
+    }, [batch.records, showErrorsOnly, includeWarningsInFilter, filterErrorType, filterCode, filterDept, searchText]);
 
     const deptOptions = useMemo(
         () =>
@@ -217,13 +245,27 @@ export default function DoiTuongKcbAuditModal({
     );
 
     const pl2CatalogList = useMemo(() => {
-        const entries = Object.entries(pl2IcdMap || {}).map(([code, name]) => ({ code, name }));
+        const seenNorm = new Set<string>();
+        const entries: Array<{ code: string; name: string; condition: string }> = [];
+        for (const [code, name] of Object.entries(pl2IcdMap || {})) {
+            const norm = code.replace(/[†*]/g, '').trim().toUpperCase();
+            if (seenNorm.has(norm) && code === norm) continue;
+            seenNorm.add(norm);
+            const condition = pl2ConditionMap[code] || pl2ConditionMap[norm] || '';
+            if (pl2OnlyWithCond && !condition) continue;
+            entries.push({ code, name, condition });
+        }
         if (!pl2SearchText.trim()) return entries.slice(0, 200);
         const q = pl2SearchText.trim().toLowerCase();
         return entries
-            .filter(item => item.code.toLowerCase().includes(q) || item.name.toLowerCase().includes(q))
+            .filter(
+                item =>
+                    item.code.toLowerCase().includes(q) ||
+                    item.name.toLowerCase().includes(q) ||
+                    item.condition.toLowerCase().includes(q)
+            )
             .slice(0, 200);
-    }, [pl2IcdMap, pl2SearchText]);
+    }, [pl2IcdMap, pl2ConditionMap, pl2SearchText, pl2OnlyWithCond]);
 
     const updateOption = <K extends keyof DoiTuongKcbAuditOptions>(key: K, val: DoiTuongKcbAuditOptions[K]) => {
         onOptionsChange({ ...options, [key]: val });
@@ -307,11 +349,13 @@ export default function DoiTuongKcbAuditModal({
                 });
             };
 
-            // Sheet 1: Chi tiết lỗi (hoặc danh sách đang lọc)
-            const detailSource = batch.errorRecords.length > 0 ? batch.errorRecords : batch.records;
+            // Sheet 1: Chi tiết lỗi & cảnh báo đối chiếu điều kiện
+            const flaggedRecords = batch.records.filter(r => r.isError || r.hasConditionWarning);
+            const detailSource = flaggedRecords.length > 0 ? flaggedRecords : batch.records;
             const wsDetail = wb.addWorksheet('Chi tiết lỗi Mã ĐT');
             wsDetail.columns = [
                 { header: 'STT', key: 'stt', width: 7 },
+                { header: 'Mức độ', key: 'severityLabel', width: 18 },
                 { header: 'Mã LK', key: 'maLk', width: 15 },
                 { header: 'Mã BN', key: 'maBn', width: 14 },
                 { header: 'Họ và tên', key: 'hoTen', width: 24 },
@@ -321,6 +365,7 @@ export default function DoiTuongKcbAuditModal({
                 { header: 'GIAY_CHUYEN_TUYEN', key: 'giayChuyenTuyen', width: 20 },
                 { header: 'Bệnh chính (XML1)', key: 'maBenhChinh', width: 15 },
                 { header: 'Bệnh Phụ lục II TT01', key: 'pl2Info', width: 28 },
+                { header: 'Tình trạng, điều kiện PL I/II', key: 'conditionInfo', width: 42 },
                 { header: 'TYLE_TT_BH (XML2/3)', key: 'tyleTtBh', width: 18 },
                 { header: 'TYLE_TT_DV (XML3)', key: 'tyleTtDv', width: 16 },
                 { header: 'MUC_HUONG (Thực tế)', key: 'actualMucHuong', width: 18 },
@@ -334,8 +379,22 @@ export default function DoiTuongKcbAuditModal({
             styleHeader(wsDetail.getRow(1), 'FF4338CA');
 
             detailSource.forEach((item, idx) => {
+                const condParts = [
+                    ...item.matchedPl2Diseases
+                        .filter(d => d.conditionEval?.rawCondition)
+                        .map(d => `[PL II - ${d.code}] ${d.conditionEval?.rawCondition}`),
+                    ...item.matchedPl1Diseases
+                        .filter(d => d.conditionEval?.rawCondition)
+                        .map(d => `[PL I - ${d.code}] ${d.conditionEval?.rawCondition}`),
+                ];
+                const severityLabel = item.isError
+                    ? 'Lỗi PL5'
+                    : item.hasConditionWarning
+                      ? 'Cần đối chiếu ĐK'
+                      : 'Hợp lệ';
                 const row = wsDetail.addRow({
                     stt: idx + 1,
+                    severityLabel,
                     maLk: item.maLk,
                     maBn: item.maBn,
                     hoTen: item.hoTen,
@@ -345,6 +404,7 @@ export default function DoiTuongKcbAuditModal({
                     giayChuyenTuyen: item.giayChuyenTuyen || '(Trống)',
                     maBenhChinh: item.maBenhChinh || '',
                     pl2Info: item.matchedPl2Diseases.map(d => `${d.code} (${d.name})`).join('; '),
+                    conditionInfo: condParts.join('\n') || '--',
                     tyleTtBh: item.tyleTtBhValues.join('; ') || '--',
                     tyleTtDv: item.tyleTtDvValues.join('; ') || '--',
                     actualMucHuong: item.actualMucHuongValues.join('; ') || '--',
@@ -364,6 +424,9 @@ export default function DoiTuongKcbAuditModal({
                         row.getCell('suggestedCode').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
                         row.getCell('suggestedCode').font = { bold: true, color: { argb: 'FF047857' } };
                     }
+                } else if (item.hasConditionWarning) {
+                    row.getCell('severityLabel').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+                    row.getCell('severityLabel').font = { bold: true, color: { argb: 'FFB45309' } };
                 }
                 applyRowBorders(row);
             });
@@ -499,9 +562,9 @@ export default function DoiTuongKcbAuditModal({
             },
         },
         {
-            title: 'Mã bệnh & Phụ lục II TT01',
+            title: 'Mã bệnh & Phụ lục I/II TT01',
             key: 'disease',
-            width: 215,
+            width: 260,
             render: (_: unknown, r: DoiTuongKcbRecordAudit) => (
                 <div className="text-xs space-y-1">
                     <div>
@@ -509,13 +572,48 @@ export default function DoiTuongKcbAuditModal({
                         <Tag color="blue" className="font-mono m-0">{r.maBenhChinh || '--'}</Tag>
                     </div>
                     {r.matchedPl2Diseases.length > 0 ? (
-                        <div>
-                            <Tag color="cyan" className="m-0 text-[11px] whitespace-normal h-auto py-0.5">
-                                PL II TT01: {r.matchedPl2Diseases.map(d => d.code).join(', ')}
-                            </Tag>
+                        <div className="space-y-1">
+                            {r.matchedPl2Diseases.map((d, idx) => {
+                                const evalRes = d.conditionEval;
+                                const condBadge = !evalRes || evalRes.status === 'UNCONDITIONAL' ? null : evalRes.status === 'AUTO_MET' ? (
+                                    <Tag color="green" className="m-0 text-[10px] px-1 py-0 leading-tight">
+                                        {evalRes.isImmediateBenefit && evalRes.clinicalChecksNeeded.length === 0
+                                            ? 'Hưởng ngay'
+                                            : 'Đạt ĐK (XML)'}
+                                    </Tag>
+                                ) : evalRes.status === 'AUTO_FAILED' ? (
+                                    <Tag color="red" className="m-0 text-[10px] px-1 py-0 leading-tight">Không đạt ĐK</Tag>
+                                ) : (
+                                    <Tag color="orange" className="m-0 text-[10px] px-1 py-0 leading-tight">Cần đối chiếu ĐK</Tag>
+                                );
+                                return (
+                                    <div key={`pl2_${d.code}_${idx}`} className="space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1">
+                                            <Tag color="cyan" className="m-0 text-[11px] whitespace-normal h-auto py-0.5">
+                                                PL II: {d.code}
+                                            </Tag>
+                                            {condBadge}
+                                        </div>
+                                        {evalRes?.rawCondition && evalRes.status !== 'AUTO_MET' && (
+                                            <Tooltip title={evalRes.rawCondition}>
+                                                <div className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 line-clamp-2">
+                                                    ĐK: {evalRes.rawCondition}
+                                                </div>
+                                            </Tooltip>
+                                        )}
+                                    </div>
+                                );
+                            })}
                         </div>
                     ) : (
                         <div className="text-[11px] text-slate-400">Không thuộc PL II TT01</div>
+                    )}
+                    {r.matchedPl1Diseases.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                            <Tag color="green" className="m-0 text-[10px] px-1 py-0">
+                                PL I: {r.matchedPl1Diseases.map(d => d.code).join(', ')}
+                            </Tag>
+                        </div>
                     )}
                     {r.maBenhKtList.length > 0 && (
                         <div className="text-[11px] text-slate-500 truncate" title={r.maBenhKtList.join('; ')}>
@@ -568,7 +666,7 @@ export default function DoiTuongKcbAuditModal({
             render: (_: unknown, r: DoiTuongKcbRecordAudit) => (
                 <div className="text-center">
                     <Tag
-                        color={r.isError ? 'red' : 'success'}
+                        color={r.isError ? 'red' : r.hasConditionWarning ? 'orange' : 'success'}
                         className="font-mono font-bold text-sm px-2.5 py-0.5 m-0"
                     >
                         {r.maDoiTuongKcb || '(Trống)'}
@@ -588,7 +686,10 @@ export default function DoiTuongKcbAuditModal({
             width: 115,
             align: 'center',
             render: (val: string, r: DoiTuongKcbRecordAudit) => {
-                if (!r.isError) return <Tag color="success">Hợp lệ</Tag>;
+                if (!r.isError && !r.hasConditionWarning) return <Tag color="success">Hợp lệ</Tag>;
+                if (!r.isError && r.hasConditionWarning) {
+                    return <Tag color="orange" className="m-0">Check ĐK ({val || r.maDoiTuongKcb})</Tag>;
+                }
                 return val ? (
                     <Tag color="green" className="font-mono font-bold text-sm px-2 py-0.5 m-0">
                         {val}
@@ -601,9 +702,9 @@ export default function DoiTuongKcbAuditModal({
         {
             title: 'Chi tiết lỗi & Căn cứ',
             key: 'violations',
-            width: 340,
+            width: 360,
             render: (_: unknown, r: DoiTuongKcbRecordAudit) => {
-                if (!r.isError) {
+                if (!r.isError && !r.hasConditionWarning) {
                     return <Text type="success" className="text-xs">Khớp quy định Phụ lục 5</Text>;
                 }
                 return (
@@ -703,7 +804,7 @@ export default function DoiTuongKcbAuditModal({
                         disabled={batch.totalRecords === 0}
                         style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}
                     >
-                        Xuất Excel Rà soát ({batch.totalErrorRecords})
+                        Xuất Excel Rà soát ({batch.totalErrorRecords + (batch.totalConditionWarningRecords > 0 && !options.countConditionWarningsAsError ? batch.totalConditionWarningRecords : 0)})
                     </Button>
                 </div>
             }
@@ -807,7 +908,34 @@ export default function DoiTuongKcbAuditModal({
                 </Col>
             </Row>
 
-            {/* Tùy chọn cấu hình */}
+            {batch.totalConditionWarningRecords > 0 && (
+                <Alert
+                    type="info"
+                    showIcon
+                    className="mb-3"
+                    title={
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span>
+                                Phát hiện <b>{batch.totalConditionWarningRecords}</b> hồ sơ có mã bệnh Phụ lục I/II kèm{' '}
+                                <b>&quot;Tình trạng, điều kiện&quot;</b> lâm sàng cần đối chiếu bệnh án (chưa tự khẳng định sai từ XML).
+                            </span>
+                            <Button
+                                size="small"
+                                type="primary"
+                                ghost
+                                onClick={() => {
+                                    setFilterErrorType('GROUP_COND_VERIFY');
+                                    setShowErrorsOnly(true);
+                                    setIncludeWarningsInFilter(true);
+                                    setActiveTab('detail');
+                                }}
+                            >
+                                Lọc xem {batch.totalConditionWarningRecords} HS cần đối chiếu ĐK
+                            </Button>
+                        </div>
+                    }
+                />
+            )}
             <Collapse
                 size="small"
                 className="mb-3 bg-slate-50 border-slate-200"
@@ -870,6 +998,18 @@ export default function DoiTuongKcbAuditModal({
                                                     onChange={e => updateOption('checkPl2Diseases', e.target.checked)}
                                                 >
                                                     Đối chiếu bệnh Phụ lục II (1.13 / 1.14 / 1.16)
+                                                </Checkbox>
+                                                <Checkbox
+                                                    checked={options.checkAppendixConditions}
+                                                    onChange={e => updateOption('checkAppendixConditions', e.target.checked)}
+                                                >
+                                                    Đối soát Tình trạng, điều kiện PL I &amp; II (TT01/2025)
+                                                </Checkbox>
+                                                <Checkbox
+                                                    checked={options.countConditionWarningsAsError}
+                                                    onChange={e => updateOption('countConditionWarningsAsError', e.target.checked)}
+                                                >
+                                                    Gộp cảnh báo &quot;Cần đối chiếu ĐK&quot; vào Tổng HS lỗi
                                                 </Checkbox>
                                                 <Checkbox
                                                     checked={options.includeMaBenhKtForPl2}
@@ -1052,6 +1192,7 @@ export default function DoiTuongKcbAuditModal({
                                                 { value: 'GROUP_PAPER', label: `Nhóm 1.3 / 1.5 Thiếu giấy (${paperMissingCount})` },
                                                 { value: 'GROUP_SCOPE', label: `Nhóm Ngoại/Nội trú 1.13–1.18 (${scopeMismatchCount})` },
                                                 { value: 'GROUP_PL2', label: `Nhóm bệnh Phụ lục II (${pl2MismatchCount})` },
+                                                { value: 'GROUP_COND_VERIFY', label: `Cần đối chiếu ĐK PL I/II (${condVerifyCount})` },
                                                 { value: 'GROUP_DKBD', label: `Nhóm 1.1 ĐKKCB / Ưu tiên (${dkbdPriorityCount})` },
                                                 ...ERROR_TYPE_LIST.map(t => ({
                                                     value: t,
@@ -1088,8 +1229,16 @@ export default function DoiTuongKcbAuditModal({
                                             allowClear
                                         />
                                         <Checkbox checked={showErrorsOnly} onChange={e => setShowErrorsOnly(e.target.checked)}>
-                                            Chỉ hiện hồ sơ có lỗi
+                                            Chỉ hiện HS lỗi / cảnh báo
                                         </Checkbox>
+                                        {showErrorsOnly && (
+                                            <Checkbox
+                                                checked={includeWarningsInFilter}
+                                                onChange={e => setIncludeWarningsInFilter(e.target.checked)}
+                                            >
+                                                Gồm cần đối chiếu ĐK ({batch.totalConditionWarningRecords})
+                                            </Checkbox>
+                                        )}
                                     </Space>
                                     <span className="text-xs text-slate-500">
                                         Hiển thị <b>{filteredRecords.length}</b> / {batch.totalRecords} HS
@@ -1185,14 +1334,22 @@ export default function DoiTuongKcbAuditModal({
                                         <span className="text-xs font-bold text-slate-700">
                                             ICD-10 Phụ lục II TT01 ({pl2Count.toLocaleString('vi-VN')} mã)
                                         </span>
-                                        <Input
-                                            size="small"
-                                            placeholder="Tìm mã/tên bệnh PL II..."
-                                            value={pl2SearchText}
-                                            onChange={e => setPl2SearchText(e.target.value)}
-                                            style={{ width: 210 }}
-                                            allowClear
-                                        />
+                                        <Space size="small">
+                                            <Checkbox
+                                                checked={pl2OnlyWithCond}
+                                                onChange={e => setPl2OnlyWithCond(e.target.checked)}
+                                            >
+                                                <span className="text-[11px]">Có ĐK</span>
+                                            </Checkbox>
+                                            <Input
+                                                size="small"
+                                                placeholder="Tìm mã/tên bệnh/ĐK PL II..."
+                                                value={pl2SearchText}
+                                                onChange={e => setPl2SearchText(e.target.value)}
+                                                style={{ width: 195 }}
+                                                allowClear
+                                            />
+                                        </Space>
                                     </div>
                                     <Table
                                         size="small"
@@ -1202,8 +1359,18 @@ export default function DoiTuongKcbAuditModal({
                                         rowKey={r => r.code}
                                         dataSource={pl2CatalogList}
                                         columns={[
-                                            { title: 'Mã ICD', dataIndex: 'code', width: 95, render: v => <Tag color="cyan" className="font-mono m-0">{v}</Tag> },
-                                            { title: 'Tên bệnh (Phụ lục II)', dataIndex: 'name' },
+                                            { title: 'Mã ICD', dataIndex: 'code', width: 85, render: v => <Tag color="cyan" className="font-mono m-0">{v}</Tag> },
+                                            { title: 'Tên bệnh (Phụ lục II)', dataIndex: 'name', width: 170 },
+                                            {
+                                                title: 'Tình trạng, điều kiện',
+                                                dataIndex: 'condition',
+                                                render: (val: string) =>
+                                                    val ? (
+                                                        <span className="text-[11px] text-amber-900 whitespace-pre-wrap">{val}</span>
+                                                    ) : (
+                                                        <span className="text-[11px] text-slate-400">—</span>
+                                                    ),
+                                            },
                                         ]}
                                     />
                                 </Col>

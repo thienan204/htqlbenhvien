@@ -162,16 +162,24 @@ export async function fetchMasterDataForRules(rules: ValidationRule[]): Promise<
             continue;
         }
 
-        if (ref === 'ICD10_PL1_TT25') {
+        if (ref === 'ICD10_PL1_TT25' || ref === 'ICD10_PL2_TT01') {
             try {
+                const isPl1 = ref === 'ICD10_PL1_TT25';
                 const data = await prisma.icd10Catalog.findMany({
-                    where: { is_phu_luc_1_tt25: true, isActive: true },
+                    where: isPl1
+                        ? { is_phu_luc_1_tt25: true, isActive: true }
+                        : { is_phu_luc_2_tt25: true, isActive: true },
                     select: { ma_chi_tiet: true, ten_benh: true }
                 });
-                const codes = data
-                    .map((d) => String(d.ma_chi_tiet || d.ten_benh || '').trim().toUpperCase())
-                    .filter(Boolean);
-                result[ref] = new Set(codes);
+                const codeSet = new Set<string>();
+                for (const d of data) {
+                    const raw = String(d.ma_chi_tiet || d.ten_benh || '').trim().toUpperCase();
+                    if (!raw) continue;
+                    codeSet.add(raw);
+                    const clean = raw.replace(/[†*]/g, '').trim();
+                    if (clean) codeSet.add(clean);
+                }
+                result[ref] = codeSet;
             } catch (e) {}
             continue;
         }

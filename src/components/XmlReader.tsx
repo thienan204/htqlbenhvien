@@ -483,6 +483,7 @@ export default function XmlReader() {
     // Modal Rà soát Mã loại KCB (Thông tư 25/2025/TT-BYT)
     const [isKcbTypeAuditModalOpen, setIsKcbTypeAuditModalOpen] = useState(false);
     const [pl1IcdMap, setPl1IcdMap] = useState<Record<string, string>>({});
+    const [pl1ConditionMap, setPl1ConditionMap] = useState<Record<string, string>>({});
     const [pl1Loading, setPl1Loading] = useState<boolean>(false);
     const [kcbAuditOptions, setKcbAuditOptions] = useState<KcbTypeAuditOptions>(DEFAULT_KCB_TYPE_AUDIT_OPTIONS);
 
@@ -508,6 +509,7 @@ export default function XmlReader() {
     // Modal Rà soát Mã đối tượng KCB (Phụ lục 5 QĐ-BYT 2025 & Phụ lục II TT01/2025)
     const [isDoiTuongAuditModalOpen, setIsDoiTuongAuditModalOpen] = useState(false);
     const [pl2IcdMap, setPl2IcdMap] = useState<Record<string, string>>({});
+    const [pl2ConditionMap, setPl2ConditionMap] = useState<Record<string, string>>({});
     const [pl2Loading, setPl2Loading] = useState<boolean>(false);
     const [doiTuongAuditOptions, setDoiTuongAuditOptions] = useState<DoiTuongKcbAuditOptions>(DEFAULT_DOITUONG_KCB_AUDIT_OPTIONS);
 
@@ -527,8 +529,20 @@ export default function XmlReader() {
 
     const doiTuongErrorCount = React.useMemo(() => {
         if (!isDoiTuongPl5RuleActive || records.length === 0) return 0;
-        return records.filter(r => auditDoiTuongKcbForRecord(r, pl2IcdMap, pl1IcdMap, doiTuongAuditOptions, departments).isError).length;
-    }, [records, isDoiTuongPl5RuleActive, pl2IcdMap, pl1IcdMap, doiTuongAuditOptions, departments]);
+        return records.filter(r =>
+            auditDoiTuongKcbForRecord(
+                r,
+                pl2IcdMap,
+                pl1IcdMap,
+                doiTuongAuditOptions,
+                departments,
+                undefined,
+                undefined,
+                pl2ConditionMap,
+                pl1ConditionMap
+            ).isError
+        ).length;
+    }, [records, isDoiTuongPl5RuleActive, pl2IcdMap, pl1IcdMap, pl2ConditionMap, pl1ConditionMap, doiTuongAuditOptions, departments]);
 
     const totalAuditErrorCount = machineErrorCount + bedErrorCount + kcbTypeErrorCount + doiTuongErrorCount;
 
@@ -888,6 +902,7 @@ export default function XmlReader() {
                     const json = await res.json();
                     if (!ignore && json?.map) {
                         setPl1IcdMap(json.map);
+                        if (json?.conditionMap) setPl1ConditionMap(json.conditionMap);
                     }
                 }
             } catch (e) {
@@ -906,6 +921,7 @@ export default function XmlReader() {
                     const json = await res.json();
                     if (!ignore && json?.map) {
                         setPl2IcdMap(json.map);
+                        if (json?.conditionMap) setPl2ConditionMap(json.conditionMap);
                     }
                 }
             } catch (e) {
@@ -3201,6 +3217,8 @@ export default function XmlReader() {
                 records={records}
                 pl2IcdMap={pl2IcdMap}
                 pl1IcdMap={pl1IcdMap}
+                pl2ConditionMap={pl2ConditionMap}
+                pl1ConditionMap={pl1ConditionMap}
                 icdLoading={pl1Loading || pl2Loading}
                 departments={departments}
                 options={doiTuongAuditOptions}

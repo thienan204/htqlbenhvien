@@ -1,14 +1,13 @@
 import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import prisma from '@/lib/prisma';
 
 export async function GET() {
     try {
         const chapters = await prisma.icd10Catalog.findMany({
+            where: { isActive: true },
             select: { ma_chuong: true, ten_chuong: true, fullData: true },
             distinct: ['ma_chuong'],
-            orderBy: { ma_chuong: 'asc' }
+            orderBy: { ma_chuong: 'asc' },
         });
 
         // Tùy chỉnh sắp xếp theo số La Mã (I, II, III...)
@@ -33,13 +32,17 @@ export async function GET() {
 
         const formattedChapters = sorted.map(c => {
             let chapterRange = '';
-            if (c.fullData && typeof c.fullData === 'object' && 'PHẠM VI MÃ NHÓM BỆNH' in c.fullData) {
-                chapterRange = (c.fullData as any)['PHẠM VI MÃ NHÓM BỆNH'];
+            if (c.fullData && typeof c.fullData === 'object' && !Array.isArray(c.fullData)) {
+                const fullDataObj = c.fullData as Record<string, unknown>;
+                const rangeVal = fullDataObj['PHẠM VI MÃ NHÓM BỆNH'];
+                if (typeof rangeVal === 'string') {
+                    chapterRange = rangeVal;
+                }
             }
             return {
                 ma_chuong: c.ma_chuong,
                 ten_chuong: c.ten_chuong,
-                ma_nhom: chapterRange
+                ma_nhom: chapterRange,
             };
         });
 
