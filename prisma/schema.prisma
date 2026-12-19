@@ -61,6 +61,7 @@ model User {
   staffId      String?           @unique
   userHIS      String?           @unique
   idHIS        String?           @unique
+  bypassIpRestriction Boolean    @default(false)
   staff        Staff?            @relation(fields: [staffId], references: [id])
   deviceTokens UserDeviceToken[]
   passkeys     UserPasskey[]
@@ -156,6 +157,7 @@ model Staff {
   updatedAt              DateTime                @updatedAt
   so_dien_thoai          String?
   so_dien_thoai_hash     String?
+  email                  String?
   chuc_danh_id           String?
   chuc_vu_id             String?
   gioi_tinh_id           String?
@@ -2625,4 +2627,60 @@ model AssetEquipmentStaging {
   @@index([asset_domain])
   @@index([staging_status])
   @@index([session_id])
+}
+
+// ============================================================
+// MODULE: KIỂM SOÁT TRUY CẬP IP TĨNH & PHÊ DUYỆT QUA EMAIL
+// ============================================================
+
+model AllowedIpRule {
+  id          String    @id @default(cuid())
+  ipOrCidr    String
+  label       String
+  ruleType    String    @default("PERMANENT") // PERMANENT | TEMPORARY
+  expiresAt   DateTime?
+  isActive    Boolean   @default(true)
+  note        String?
+  createdBy   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([isActive, ruleType])
+  @@index([ipOrCidr])
+}
+
+model IpAccessRequest {
+  id                String    @id @default(cuid())
+  ipAddress         String
+  requesterName     String
+  username          String?
+  reason            String
+  userAgent         String?
+  approvalTokenHash String?   @unique
+  tokenExpiresAt    DateTime?
+  status            String    @default("PENDING") // PENDING | APPROVED_TEMP | APPROVED_PERM | REJECTED
+  reviewedBy        String?
+  reviewedAt        DateTime?
+  reviewNote        String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([ipAddress, createdAt])
+  @@index([status, createdAt])
+}
+
+model IpBlockLog {
+  id        String   @id @default(cuid())
+  ipAddress String
+  path      String
+  method    String   @default("GET")
+  eventType String   @default("BLOCKED") // BLOCKED | BYPASS_LOGIN | BYPASS_LOGIN_DENIED | APPROVAL_ACTION | OTP_SENT
+  username  String?
+  userRole  String?
+  userAgent String?
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([ipAddress, createdAt])
+  @@index([eventType, createdAt])
 }
