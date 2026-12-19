@@ -77,6 +77,9 @@ export interface CatalogOption {
     code: string;
     standard_name: string;
     asset_domain: AssetDomain;
+    ky_hieu?: string | null;
+    hang_sx?: string | null;
+    nam_sx?: number | null;
 }
 
 interface UploadAndFormTabProps {

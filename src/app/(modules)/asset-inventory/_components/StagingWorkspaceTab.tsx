@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import {
     Alert,
+    AutoComplete,
     Button,
     Card,
     Col,
@@ -30,9 +32,11 @@ import {
     CloudDownloadOutlined,
     CloudUploadOutlined,
     DeleteOutlined,
+    ExportOutlined,
     FullscreenExitOutlined,
     FullscreenOutlined,
     MergeCellsOutlined,
+    PlusOutlined,
     ReloadOutlined,
     RollbackOutlined,
     SplitCellsOutlined,
@@ -93,6 +97,7 @@ interface StagingWorkspaceTabProps {
     departments: DeptOption[];
     catalogs: CatalogOption[];
     onCommittedToEquipment: () => void;
+    onReloadCatalogs?: () => Promise<void> | void;
     onInspectSession?: (sessionId: string) => void;
 }
 
@@ -102,6 +107,55 @@ const STAGING_STATUS_TAG: Record<string, { color: string; label: string }> = {
     COMMITTED: { color: 'green', label: 'Đã lưu vào Kho' },
 };
 
+function InlineAutoCompleteCell({
+    value,
+    options,
+    disabled,
+    placeholder,
+    onSave,
+}: {
+    value: string;
+    options: { value: string; label?: React.ReactNode }[];
+    disabled?: boolean;
+    placeholder?: string;
+    onSave: (nextValue: string | null) => void;
+}) {
+    const [draft, setDraft] = useState(value);
+
+    useEffect(() => {
+        setDraft(value);
+    }, [value]);
+
+    const commit = (raw: string) => {
+        const trimmed = raw.trim();
+        if (trimmed !== value) {
+            onSave(trimmed || null);
+        }
+    };
+
+    return (
+        <AutoComplete
+            size="small"
+            className="w-full"
+            disabled={disabled}
+            value={draft}
+            options={options}
+            placeholder={placeholder}
+            filterOption={(inputValue, option) =>
+                String(option?.value || '')
+                    .toLowerCase()
+                    .includes(inputValue.trim().toLowerCase())
+            }
+            onChange={(val) => setDraft(val)}
+            onSelect={(val) => {
+                setDraft(val);
+                commit(val);
+            }}
+            onBlur={() => commit(draft)}
+        />
+    );
+}
+
 export default function StagingWorkspaceTab({
     selectedYear,
     selectedDept,
@@ -109,15 +163,19 @@ export default function StagingWorkspaceTab({
     departments,
     catalogs,
     onCommittedToEquipment,
+    onReloadCatalogs,
 }: StagingWorkspaceTabProps) {
     const [loading, setLoading] = useState(false);
+    const [reloadingCatalogs, setReloadingCatalogs] = useState(false);
     const [rows, setRows] = useState<StagingRowDTO[]>([]);
+    const [manufacturers, setManufacturers] = useState<{ id: string; code: string; name: string }[]>([]);
     const [summary, setSummary] = useState({
         totalRows: 0,
         totalQty: 0,
         pendingCount: 0,
         cleanedCount: 0,
         committedCount: 0,
+        missingCatalogCount: 0,
         byDomain: { HANH_CHINH: 0, CNTT: 0, VTYT: 0, KHAC: 0 } as Record<string, number>,
     });
 
@@ -136,12 +194,50 @@ export default function StagingWorkspaceTab({
 
     // Bulk Clean Modal
     const [bulkModalOpen, setBulkModalOpen] = useState(false);
-    const [bulkMode, setBulkMode] = useState<'CATALOG' | 'NEW_CATALOG' | 'CUSTOM_NAME'>('CATALOG');
+    const [bulkMode, setBulkMode] = useState<'CATALOG' | 'NEW_CATALOG'>('CATALOG');
     const [bulkCatalogId, setBulkCatalogId] = useState<string | undefined>(undefined);
     const [bulkNewCatName, setBulkNewCatName] = useState<string>('');
-    const [bulkCustomName, setBulkCustomName] = useState<string>('');
+    const [bulkNewModel, setBulkNewModel] = useState<string>('');
+    const [bulkNewBrand, setBulkNewBrand] = useState<string>('');
     const [bulkDomain, setBulkDomain] = useState<AssetDomain>('CNTT');
     const [bulkSaving, setBulkSaving] = useState(false);
+
+    const brandOptions = useMemo(() => {
+        const seen = new Map<string, string>();
+        const addBrand = (raw?: string | null) => {
+            const clean = (raw || '').trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            if (!seen.has(key)) seen.set(key, clean);
+        };
+        manufacturers.forEach((m) => addBrand(m.name));
+        catalogs.forEach((c) => addBrand(c.hang_sx));
+        rows.forEach((r) => addBrand(r.hang_nam_sx));
+        return Array.from(seen.values())
+            .sort((a, b) => a.localeCompare(b, 'vi'))
+            .map((val) => ({ value: val, label: val }));
+    }, [manufacturers, catalogs, rows]);
+
+    const modelOptions = useMemo(() => {
+        const seen = new Map<string, { value: string; label: string }>();
+        catalogs.forEach((c) => {
+            const clean = (c.ky_hieu || '').trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            if (!seen.has(key)) {
+                seen.set(key, { value: clean, label: `${clean} — ${c.standard_name}` });
+            }
+        });
+        rows.forEach((r) => {
+            const clean = (r.kyhieu || '').trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            if (!seen.has(key)) {
+                seen.set(key, { value: clean, label: clean });
+            }
+        });
+        return Array.from(seen.values()).sort((a, b) => a.value.localeCompare(b.value, 'vi'));
+    }, [catalogs, rows]);
 
     // Compare sub-tab state
     const [compareLoading, setCompareLoading] = useState(false);
@@ -177,6 +273,7 @@ export default function StagingWorkspaceTab({
                 const data = await res.json();
                 setRows(data.rows || []);
                 if (data.summary) setSummary(data.summary);
+                if (Array.isArray(data.manufacturers)) setManufacturers(data.manufacturers);
             }
         } catch {
             message.error('Lỗi tải Bảng Tạm Chuẩn hóa');
@@ -281,6 +378,13 @@ export default function StagingWorkspaceTab({
             message.warning('Chọn ít nhất 1 dòng để đánh dấu Đã chuẩn hóa');
             return;
         }
+        const missingRows = rows.filter((r) => selectedRowKeys.includes(r.id) && !r.catalog_id);
+        if (missingRows.length > 0) {
+            message.warning(
+                `Có ${missingRows.length} dòng chưa gắn Danh mục chuẩn (trong /equipment-management/catalog). Vui lòng gắn Danh mục chuẩn trước!`
+            );
+            return;
+        }
         try {
             const res = await fetch('/api/asset-inventory/staging/bulk-clean', {
                 method: 'POST',
@@ -310,10 +414,6 @@ export default function StagingWorkspaceTab({
             message.warning('Vui lòng nhập tên Danh mục chuẩn mới');
             return;
         }
-        if (bulkMode === 'CUSTOM_NAME' && !bulkCustomName.trim()) {
-            message.warning('Vui lòng nhập Tên thiết bị chuẩn');
-            return;
-        }
 
         setBulkSaving(true);
         try {
@@ -323,8 +423,11 @@ export default function StagingWorkspaceTab({
                 mark_cleaned: true,
             };
             if (bulkMode === 'CATALOG') payload.catalog_id = bulkCatalogId;
-            if (bulkMode === 'NEW_CATALOG') payload.new_catalog_name = bulkNewCatName.trim();
-            if (bulkMode === 'CUSTOM_NAME') payload.ten_vttb = bulkCustomName.trim();
+            if (bulkMode === 'NEW_CATALOG') {
+                payload.new_catalog_name = bulkNewCatName.trim();
+                if (bulkNewModel.trim()) payload.ky_hieu = bulkNewModel.trim();
+                if (bulkNewBrand.trim()) payload.hang_sx = bulkNewBrand.trim();
+            }
 
             const res = await fetch('/api/asset-inventory/staging/bulk-clean', {
                 method: 'POST',
@@ -339,6 +442,7 @@ export default function StagingWorkspaceTab({
             message.success(data.message);
             setBulkModalOpen(false);
             setSelectedRowKeys([]);
+            await onReloadCatalogs?.();
             fetchStaging();
             fetchCompare();
             onCommittedToEquipment();
@@ -349,7 +453,27 @@ export default function StagingWorkspaceTab({
         }
     };
 
+    const handleReloadCatalogs = async () => {
+        if (!onReloadCatalogs) return;
+        setReloadingCatalogs(true);
+        try {
+            await onReloadCatalogs();
+            message.success('Đã cập nhật danh sách Danh mục chuẩn mới nhất');
+        } finally {
+            setReloadingCatalogs(false);
+        }
+    };
+
     const handleCommitToWarehouse = async (useSelected: boolean) => {
+        if (useSelected) {
+            const missingRows = rows.filter((r) => selectedRowKeys.includes(r.id) && !r.catalog_id);
+            if (missingRows.length > 0) {
+                message.warning(
+                    `Có ${missingRows.length} dòng đang chọn chưa gắn Danh mục chuẩn (từ /equipment-management/catalog), chưa thể lưu vào Kho!`
+                );
+                return;
+            }
+        }
         setCommitting(true);
         try {
             const res = await fetch('/api/asset-inventory/staging/commit', {
@@ -462,12 +586,32 @@ export default function StagingWorkspaceTab({
                     <Space wrap>
                         <span>Bảng Tạm Chuẩn hóa ({rows.length} dòng)</span>
                         <Tag color="orange">Chờ làm sạch: {summary.pendingCount}</Tag>
+                        <Tag color={summary.missingCatalogCount > 0 ? 'red' : 'default'}>
+                            Chưa gắn Danh mục: {summary.missingCatalogCount}
+                        </Tag>
                         <Tag color="cyan">Đã chuẩn hóa: {summary.cleanedCount}</Tag>
                         <Tag color="green">Đã lưu Kho: {summary.committedCount}</Tag>
                     </Space>
                 }
                 extra={
                     <Space wrap>
+                        <Link href="/equipment-management/catalog" target="_blank" rel="noopener noreferrer">
+                            <Button size="small" icon={<ExportOutlined />}>
+                                Mở Danh mục chuẩn
+                            </Button>
+                        </Link>
+                        {onReloadCatalogs && (
+                            <Tooltip title="Tải lại danh sách Danh mục chuẩn vừa khai báo ở /equipment-management/catalog">
+                                <Button
+                                    size="small"
+                                    icon={<ReloadOutlined />}
+                                    loading={reloadingCatalogs}
+                                    onClick={handleReloadCatalogs}
+                                >
+                                    Tải lại DM
+                                </Button>
+                            </Tooltip>
+                        )}
                         <Button
                             icon={<CloudDownloadOutlined />}
                             loading={pulling}
@@ -480,8 +624,11 @@ export default function StagingWorkspaceTab({
                             disabled={selectedRowKeys.length === 0}
                             onClick={() => {
                                 const first = rows.find((r) => selectedRowKeys.includes(r.id));
-                                setBulkCustomName(first?.ten_vttb || '');
-                                setBulkNewCatName(first?.ten_vttb || '');
+                                setBulkMode(catalogs.length === 0 ? 'NEW_CATALOG' : 'CATALOG');
+                                setBulkCatalogId(first?.catalog_id || undefined);
+                                setBulkNewCatName(first?.ten_vttb || first?.ten_goc || '');
+                                setBulkNewModel(first?.kyhieu || '');
+                                setBulkNewBrand(first?.hang_nam_sx || '');
                                 setBulkDomain(first?.asset_domain || 'CNTT');
                                 setBulkModalOpen(true);
                             }}
@@ -561,10 +708,11 @@ export default function StagingWorkspaceTab({
                         )}
                         <Select
                             value={statusFilter}
-                            className="w-40"
+                            className="w-48"
                             options={[
                                 { value: 'ALL', label: 'Mọi trạng thái' },
                                 { value: 'PENDING', label: 'Chờ làm sạch' },
+                                { value: 'MISSING_CATALOG', label: 'Chưa gắn Danh mục chuẩn' },
                                 { value: 'CLEANED', label: 'Đã chuẩn hóa' },
                                 { value: 'COMMITTED', label: 'Đã lưu vào Kho' },
                             ]}
@@ -658,64 +806,96 @@ export default function StagingWorkspaceTab({
                             render: (v) => <Text type="secondary" className="text-xs">{v}</Text>,
                         },
                         {
-                            title: 'Tên thiết bị chuẩn hóa (Lưu vào Kho)',
+                            title: 'Tên chuẩn hóa (Theo Danh mục)',
                             width: 230,
-                            render: (_, rec) => (
-                                <Input
-                                    size="small"
-                                    disabled={rec.staging_status === 'COMMITTED'}
-                                    defaultValue={rec.ten_vttb}
-                                    key={`${rec.id}_${rec.ten_vttb}`}
-                                    onBlur={(e) => {
-                                        const val = e.target.value.trim();
-                                        if (val && val !== rec.ten_vttb) {
-                                            handleUpdateRow(rec.id, { ten_vttb: val });
-                                        }
-                                    }}
-                                />
-                            ),
+                            render: (_, rec) =>
+                                rec.catalog_id ? (
+                                    <div>
+                                        <div className="font-medium text-xs text-slate-800">
+                                            {rec.catalog?.standard_name || rec.ten_vttb}
+                                        </div>
+                                        {rec.catalog?.code && (
+                                            <Text type="secondary" className="text-[11px]">
+                                                {rec.catalog.code}
+                                            </Text>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <div className="text-xs text-slate-500">{rec.ten_vttb}</div>
+                                        <Tag color="error" className="mt-1 text-[11px]">
+                                            Chưa gắn Danh mục chuẩn
+                                        </Tag>
+                                    </div>
+                                ),
                         },
                         {
-                            title: 'Danh mục chuẩn',
-                            width: 200,
+                            title: 'Danh mục chuẩn (/equipment-management/catalog)',
+                            width: 250,
                             render: (_, rec) => (
-                                <Select
-                                    size="small"
-                                    allowClear
-                                    showSearch
-                                    optionFilterProp="label"
-                                    disabled={rec.staging_status === 'COMMITTED'}
-                                    value={rec.catalog_id || undefined}
-                                    placeholder="Chọn danh mục..."
-                                    className="w-full"
-                                    options={catalogs.map((c) => ({ value: c.id, label: c.standard_name }))}
-                                    onChange={(val) => {
-                                        const found = catalogs.find((c) => c.id === val);
-                                        handleUpdateRow(rec.id, {
-                                            catalog_id: val || null,
-                                            ...(found
-                                                ? { ten_vttb: found.standard_name, asset_domain: found.asset_domain }
-                                                : {}),
-                                        });
-                                    }}
-                                />
+                                <Space.Compact className="w-full">
+                                    <Select
+                                        size="small"
+                                        allowClear
+                                        showSearch
+                                        optionFilterProp="label"
+                                        disabled={rec.staging_status === 'COMMITTED'}
+                                        value={rec.catalog_id || undefined}
+                                        placeholder="Chọn từ Danh mục chuẩn..."
+                                        className="w-full"
+                                        options={catalogs.map((c) => ({ value: c.id, label: c.standard_name }))}
+                                        onChange={(val) => {
+                                            const found = catalogs.find((c) => c.id === val);
+                                            const catBrandYear = found
+                                                ? [found.hang_sx, found.nam_sx].filter(Boolean).join(' - ')
+                                                : '';
+                                            handleUpdateRow(rec.id, {
+                                                catalog_id: val || null,
+                                                ...(found
+                                                    ? {
+                                                          ten_vttb: found.standard_name,
+                                                          asset_domain: found.asset_domain,
+                                                          ...(!rec.kyhieu && found.ky_hieu
+                                                              ? { kyhieu: found.ky_hieu }
+                                                              : {}),
+                                                          ...(!rec.hang_nam_sx && catBrandYear
+                                                              ? { hang_nam_sx: catBrandYear }
+                                                              : {}),
+                                                      }
+                                                    : {}),
+                                            });
+                                        }}
+                                    />
+                                    {rec.staging_status !== 'COMMITTED' && (
+                                        <Tooltip title="Tạo nhanh mục này vào Danh mục chuẩn">
+                                            <Button
+                                                size="small"
+                                                icon={<PlusOutlined />}
+                                                onClick={() => {
+                                                    setSelectedRowKeys([rec.id]);
+                                                    setBulkMode('NEW_CATALOG');
+                                                    setBulkNewCatName(rec.ten_vttb || rec.ten_goc);
+                                                    setBulkNewModel(rec.kyhieu || '');
+                                                    setBulkNewBrand(rec.hang_nam_sx || '');
+                                                    setBulkDomain(rec.asset_domain);
+                                                    setBulkModalOpen(true);
+                                                }}
+                                            />
+                                        </Tooltip>
+                                    )}
+                                </Space.Compact>
                             ),
                         },
                         {
                             title: 'Model',
-                            width: 120,
+                            width: 140,
                             render: (_, rec) => (
-                                <Input
-                                    size="small"
+                                <InlineAutoCompleteCell
+                                    value={rec.kyhieu || ''}
                                     disabled={rec.staging_status === 'COMMITTED'}
-                                    defaultValue={rec.kyhieu || ''}
-                                    key={`${rec.id}_m_${rec.kyhieu || ''}`}
-                                    onBlur={(e) => {
-                                        const val = e.target.value.trim();
-                                        if (val !== (rec.kyhieu || '')) {
-                                            handleUpdateRow(rec.id, { kyhieu: val || null });
-                                        }
-                                    }}
+                                    options={modelOptions}
+                                    placeholder="Chọn / nhập Model..."
+                                    onSave={(nextVal) => handleUpdateRow(rec.id, { kyhieu: nextVal })}
                                 />
                             ),
                         },
@@ -738,20 +918,15 @@ export default function StagingWorkspaceTab({
                             ),
                         },
                         {
-                            title: 'Hãng/Năm SX',
-                            width: 130,
+                            title: 'Hãng / Năm SX',
+                            width: 155,
                             render: (_, rec) => (
-                                <Input
-                                    size="small"
+                                <InlineAutoCompleteCell
+                                    value={rec.hang_nam_sx || ''}
                                     disabled={rec.staging_status === 'COMMITTED'}
-                                    defaultValue={rec.hang_nam_sx || ''}
-                                    key={`${rec.id}_h_${rec.hang_nam_sx || ''}`}
-                                    onBlur={(e) => {
-                                        const val = e.target.value.trim();
-                                        if (val !== (rec.hang_nam_sx || '')) {
-                                            handleUpdateRow(rec.id, { hang_nam_sx: val || null });
-                                        }
-                                    }}
+                                    options={brandOptions}
+                                    placeholder="Chọn hãng / năm..."
+                                    onSave={(nextVal) => handleUpdateRow(rec.id, { hang_nam_sx: nextVal })}
                                 />
                             ),
                         },
@@ -797,13 +972,27 @@ export default function StagingWorkspaceTab({
                                 rec.staging_status !== 'COMMITTED' ? (
                                     <Space size={4}>
                                         {rec.staging_status === 'PENDING' && (
-                                            <Tooltip title="Đánh dấu Đã chuẩn hóa">
+                                            <Tooltip
+                                                title={
+                                                    rec.catalog_id
+                                                        ? 'Đánh dấu Đã chuẩn hóa'
+                                                        : 'Cần gắn Danh mục chuẩn trước khi đánh dấu Đã chuẩn hóa'
+                                                }
+                                            >
                                                 <Button
                                                     size="small"
                                                     type="text"
-                                                    className="text-cyan-600"
+                                                    className={rec.catalog_id ? 'text-cyan-600' : 'text-slate-400'}
                                                     icon={<CheckCircleOutlined />}
-                                                    onClick={() => handleUpdateRow(rec.id, { staging_status: 'CLEANED' })}
+                                                    onClick={() => {
+                                                        if (!rec.catalog_id) {
+                                                            message.warning(
+                                                                'Vui lòng gắn Danh mục chuẩn (từ /equipment-management/catalog) hoặc bấm dấu + để tạo Danh mục chuẩn trước!'
+                                                            );
+                                                            return;
+                                                        }
+                                                        handleUpdateRow(rec.id, { staging_status: 'CLEANED' });
+                                                    }}
                                                 />
                                             </Tooltip>
                                         )}
@@ -839,7 +1028,7 @@ export default function StagingWorkspaceTab({
                 type="info"
                 showIcon
                 title="Quy trình làm sạch dữ liệu trước khi vào Kho chính thức của Khoa"
-                description="1) Kéo dữ liệu kiểm kê vào Bảng Tạm → 2) Bộ phận CNTT / Vật tư TBYT / Hành chính lọc đúng mảng của mình để sửa tên, gán danh mục, nhập Model/Serial → 3) Bấm 'Lưu vào Kho Khoa' để nhập vào Kho chính thức → 4) Chạy 'Tạo lại Kiểm kê sau làm sạch' để đối chiếu khớp 100%."
+                description="1) Kéo dữ liệu kiểm kê gốc vào Bảng Tạm → 2) Bộ phận CNTT / Vật tư TBYT / Hành chính lọc đúng mảng của mình, bắt buộc gắn Danh mục chuẩn (khai báo tại /equipment-management/catalog hoặc tạo nhanh bằng nút +) và bổ sung Model/Serial → 3) Bấm 'Lưu vào Kho Khoa' để nhập tồn vào Kho chính thức → 4) Chạy 'Tạo lại Kiểm kê sau làm sạch' để đối chiếu khớp 100%."
             />
 
             <Tabs
@@ -991,13 +1180,12 @@ export default function StagingWorkspaceTab({
                 width={620}
             >
                 <Form layout="vertical">
-                    <Form.Item label="Cách chuẩn hóa">
+                    <Form.Item label="Cách chuẩn hóa (Bắt buộc thuộc Danh mục chuẩn)">
                         <Radio.Group value={bulkMode} onChange={(e) => setBulkMode(e.target.value)}>
                             <Radio value="CATALOG" disabled={catalogs.length === 0}>
-                                Gán Danh mục chuẩn đã có
+                                Gán Danh mục chuẩn đã có (/equipment-management/catalog)
                             </Radio>
                             <Radio value="NEW_CATALOG">Tạo Danh mục chuẩn mới</Radio>
-                            <Radio value="CUSTOM_NAME">Chỉ sửa lại Tên thiết bị</Radio>
                         </Radio.Group>
                     </Form.Item>
 
@@ -1022,23 +1210,40 @@ export default function StagingWorkspaceTab({
                     )}
 
                     {bulkMode === 'NEW_CATALOG' && (
-                        <Form.Item label="Tên Danh mục chuẩn mới" required>
-                            <Input
-                                value={bulkNewCatName}
-                                onChange={(e) => setBulkNewCatName(e.target.value)}
-                                placeholder="VD: Màn hình máy tính HP 22 inch"
-                            />
-                        </Form.Item>
-                    )}
-
-                    {bulkMode === 'CUSTOM_NAME' && (
-                        <Form.Item label="Tên thiết bị chuẩn mới" required>
-                            <Input
-                                value={bulkCustomName}
-                                onChange={(e) => setBulkCustomName(e.target.value)}
-                                placeholder="VD: Màn hình vi tính HP"
-                            />
-                        </Form.Item>
+                        <>
+                            <Form.Item
+                                label="Tên Danh mục chuẩn mới (sẽ tự lưu vào /equipment-management/catalog)"
+                                required
+                            >
+                                <Input
+                                    value={bulkNewCatName}
+                                    onChange={(e) => setBulkNewCatName(e.target.value)}
+                                    placeholder="VD: Màn hình máy tính HP 22 inch"
+                                />
+                            </Form.Item>
+                            <Row gutter={12}>
+                                <Col span={12}>
+                                    <Form.Item label="Model mặc định (tùy chọn)">
+                                        <AutoComplete
+                                            value={bulkNewModel}
+                                            options={modelOptions}
+                                            onChange={setBulkNewModel}
+                                            placeholder="VD: LBP2900"
+                                        />
+                                    </Form.Item>
+                                </Col>
+                                <Col span={12}>
+                                    <Form.Item label="Hãng SX mặc định (tùy chọn)">
+                                        <AutoComplete
+                                            value={bulkNewBrand}
+                                            options={brandOptions}
+                                            onChange={setBulkNewBrand}
+                                            placeholder="VD: Canon, HP, ASUS..."
+                                        />
+                                    </Form.Item>
+                                </Col>
+                            </Row>
+                        </>
                     )}
 
                     <Form.Item label="Gán Mảng chuyên môn">

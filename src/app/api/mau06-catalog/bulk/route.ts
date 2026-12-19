@@ -2,13 +2,20 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { authorizeMau06Action, normalizeMaDichVuList } from '../_auth';
 import { createDeleteSnapshot, SnapshotLimitError } from '@/lib/deleteProtection';
+import type { LinkedSyncMode } from '@/lib/asset-inventory/mau06-catalog-sync';
 
 export async function PUT(request: Request) {
     try {
         const auth = await authorizeMau06Action(request, 'EDIT');
         if (auth.errorResponse) return auth.errorResponse;
 
-        const { ids, isActive, ma_dich_vu_thuc_hien, mergeMode } = await request.json();
+        const { ids, isActive, ma_dich_vu_thuc_hien, mergeMode, sync_mode } = (await request.json()) as {
+            ids: string[];
+            isActive?: boolean;
+            ma_dich_vu_thuc_hien?: unknown;
+            mergeMode?: string;
+            sync_mode?: LinkedSyncMode;
+        };
         
         if (!Array.isArray(ids) || ids.length === 0) {
             return NextResponse.json({ error: 'Invalid input, ids must be a non-empty array' }, { status: 400 });
@@ -45,12 +52,48 @@ export async function PUT(request: Request) {
             return NextResponse.json({ success: true, count: result.count });
         }
 
-        const result = await prisma.mau06Catalog.updateMany({
-            where: { id: { in: ids } },
-            data: { isActive }
+        const linkedCatalogs = await prisma.assetInventoryCatalog.findMany({
+            where: { mau06_id: { in: ids } },
+            select: { id: true, code: true, standard_name: true, system_category_id: true },
         });
 
-        return NextResponse.json({ success: true, count: result.count });
+        if (linkedCatalogs.length > 0 && !sync_mode) {
+            return NextResponse.json(
+                {
+                    requiresSyncConfirm: true,
+                    linkedCatalogs,
+                    message: `Có ${linkedCatalogs.length} mục trong Danh mục Thiết bị chuẩn đang liên kết với các dòng đã chọn. Bạn có muốn tự động cập nhật trạng thái hoạt động sang Danh mục chuẩn không?`,
+                },
+                { status: 409 }
+            );
+        }
+
+        const txResult = await prisma.$transaction(async (tx) => {
+            const updated = await tx.mau06Catalog.updateMany({
+                where: { id: { in: ids } },
+                data: { isActive: Boolean(isActive) },
+            });
+
+            let syncedCatalogCount = 0;
+            if (sync_mode === 'BOTH' && linkedCatalogs.length > 0) {
+                const catUpdate = await tx.assetInventoryCatalog.updateMany({
+                    where: { id: { in: linkedCatalogs.map((c) => c.id) } },
+                    data: { isActive: Boolean(isActive) },
+                });
+                syncedCatalogCount = catUpdate.count;
+                const sysIds = linkedCatalogs.map((c) => c.system_category_id).filter((x): x is string => Boolean(x));
+                if (sysIds.length > 0) {
+                    await tx.systemCategory.updateMany({
+                        where: { id: { in: sysIds } },
+                        data: { isActive: Boolean(isActive) },
+                    });
+                }
+            }
+
+            return { count: updated.count, syncedCatalogCount };
+        });
+
+        return NextResponse.json({ success: true, ...txResult });
     } catch (error) {
         console.error('Error in bulk update:', error);
         return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -62,10 +105,28 @@ export async function DELETE(request: Request) {
         const auth = await authorizeMau06Action(request, 'DELETE');
         if (auth.errorResponse) return auth.errorResponse;
 
-        const { ids } = await request.json();
+        const { ids, confirm_unlink } = (await request.json()) as {
+            ids: string[];
+            confirm_unlink?: boolean;
+        };
         
         if (!Array.isArray(ids) || ids.length === 0) {
             return NextResponse.json({ error: 'Danh sách ID không hợp lệ' }, { status: 400 });
+        }
+
+        const linkedCatalogs = await prisma.assetInventoryCatalog.findMany({
+            where: { mau06_id: { in: ids } },
+            select: { id: true, code: true, standard_name: true },
+        });
+        if (linkedCatalogs.length > 0 && !confirm_unlink) {
+            return NextResponse.json(
+                {
+                    requiresUnlinkConfirm: true,
+                    linkedCatalogs,
+                    message: `Có ${linkedCatalogs.length} mục ở Danh mục chuẩn (/equipment-management/catalog) đang liên kết với các thiết bị này. Khi xóa khỏi Mẫu 06, hệ thống sẽ gỡ liên kết mau06_id (không xóa Danh mục chuẩn).`,
+                },
+                { status: 409 }
+            );
         }
 
         const result = await prisma.$transaction(
@@ -81,10 +142,16 @@ export async function DELETE(request: Request) {
                     data: targetRows,
                     user: auth.user,
                 });
+                if (linkedCatalogs.length > 0) {
+                    await tx.assetInventoryCatalog.updateMany({
+                        where: { mau06_id: { in: ids } },
+                        data: { mau06_id: null },
+                    });
+                }
                 const deleted = await tx.mau06Catalog.deleteMany({
                     where: { id: { in: ids } }
                 });
-                return { count: deleted.count, snapshotId: snap.snapshotId };
+                return { count: deleted.count, unlinkedCatalogCount: linkedCatalogs.length, snapshotId: snap.snapshotId };
             },
             { timeout: 30000 }
         );

@@ -68,9 +68,15 @@ export default function SyncMau06ToEquipmentModal({
     const [serialRule, setSerialRule] = useState<SerialExtractRule>('LAST_SEGMENT');
     const [updateExisting, setUpdateExisting] = useState<boolean>(true);
     const [syncSystemCategory, setSyncSystemCategory] = useState<boolean>(true);
+    const [includeInactive, setIncludeInactive] = useState<boolean>(false);
 
     const [previewRows, setPreviewRows] = useState<PreviewRow[]>([]);
-    const [summary, setSummary] = useState({ total: 0, createCount: 0, updateCount: 0 });
+    const [summary, setSummary] = useState({
+        total: 0,
+        createCount: 0,
+        updateCount: 0,
+        inactiveConflictCount: 0,
+    });
     const [overrides, setOverrides] = useState<Record<string, RowOverride>>({});
 
     const reqSeqRef = useRef(0);
@@ -78,7 +84,8 @@ export default function SyncMau06ToEquipmentModal({
 
     const fetchPreview = async (
         targetScope: 'SELECTED' | 'ALL_ACTIVE',
-        targetSerialRule: SerialExtractRule
+        targetSerialRule: SerialExtractRule,
+        targetIncludeInactive = includeInactive
     ) => {
         const reqId = ++reqSeqRef.current;
         if (abortRef.current) {
@@ -94,7 +101,7 @@ export default function SyncMau06ToEquipmentModal({
                 params.set('ids', selectedIds.join(','));
                 params.set('only_active', 'false');
             } else {
-                params.set('only_active', 'true');
+                params.set('only_active', targetIncludeInactive ? 'false' : 'true');
             }
             params.set('serial_rule', targetSerialRule);
 
@@ -114,6 +121,7 @@ export default function SyncMau06ToEquipmentModal({
                 total: data.total || 0,
                 createCount: data.createCount || 0,
                 updateCount: data.updateCount || 0,
+                inactiveConflictCount: data.inactiveConflictCount || 0,
             });
         } catch (err: unknown) {
             if ((err as { name?: string })?.name === 'AbortError') return;
@@ -167,7 +175,7 @@ export default function SyncMau06ToEquipmentModal({
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     ids: scope === 'SELECTED' && selectedIds.length > 0 ? selectedIds : undefined,
-                    only_active: scope === 'ALL_ACTIVE',
+                    only_active: scope === 'ALL_ACTIVE' && !includeInactive,
                     serial_rule: serialRule,
                     update_existing: updateExisting,
                     sync_system_category: syncSystemCategory,
@@ -266,9 +274,30 @@ export default function SyncMau06ToEquipmentModal({
                         >
                             Đồng bộ Hãng SX, Nước SX & Nhóm TB dùng chung
                         </Checkbox>
+                        {scope === 'ALL_ACTIVE' && (
+                            <Checkbox
+                                checked={includeInactive}
+                                onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setIncludeInactive(checked);
+                                    fetchPreview(scope, serialRule, checked);
+                                }}
+                            >
+                                Bao gồm máy ngưng dùng (để đồng bộ tắt bên Danh mục chuẩn)
+                            </Checkbox>
+                        )}
                     </Col>
                 </Row>
             </Form>
+
+            {summary.inactiveConflictCount > 0 && (
+                <Alert
+                    type="warning"
+                    showIcon
+                    className="mb-3"
+                    title={`Phát hiện ${summary.inactiveConflictCount} thiết bị đã ngừng dùng bên Mẫu 06 nhưng vẫn đang BẬT bên Danh mục chuẩn. Tick "Bao gồm máy ngưng dùng" để đồng bộ tắt tương ứng!`}
+                />
+            )}
 
             <div className="mb-2 flex items-center gap-2">
                 <Tag color="blue">Tổng: {summary.total} mục</Tag>

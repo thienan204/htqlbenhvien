@@ -23,7 +23,10 @@ export async function GET(req: Request) {
         if (domain && domain !== 'ALL') {
             where.asset_domain = domain;
         }
-        if (stagingStatus && stagingStatus !== 'ALL') {
+        if (stagingStatus === 'MISSING_CATALOG') {
+            where.catalog_id = null;
+            where.staging_status = { not: 'COMMITTED' };
+        } else if (stagingStatus && stagingStatus !== 'ALL') {
             where.staging_status = stagingStatus;
         }
 
@@ -65,6 +68,7 @@ export async function GET(req: Request) {
             pendingCount: 0,
             cleanedCount: 0,
             committedCount: 0,
+            missingCatalogCount: 0,
             byDomain: { HANH_CHINH: 0, CNTT: 0, VTYT: 0, KHAC: 0 } as Record<string, number>,
         };
 
@@ -73,10 +77,19 @@ export async function GET(req: Request) {
             if (r.staging_status === 'PENDING') summary.pendingCount++;
             else if (r.staging_status === 'CLEANED') summary.cleanedCount++;
             else if (r.staging_status === 'COMMITTED') summary.committedCount++;
+            if (r.staging_status !== 'COMMITTED' && !r.catalog_id) {
+                summary.missingCatalogCount++;
+            }
             summary.byDomain[r.asset_domain] = (summary.byDomain[r.asset_domain] || 0) + (r.quantity || 0);
         });
 
-        return NextResponse.json({ rows, summary });
+        const manufacturers = await prisma.systemCategory.findMany({
+            where: { type: 'HANG_SAN_XUAT', isActive: true },
+            select: { id: true, code: true, name: true },
+            orderBy: { name: 'asc' },
+        });
+
+        return NextResponse.json({ rows, summary, manufacturers });
     } catch (error) {
         console.error('Error fetching staging rows:', error);
         return NextResponse.json({ error: 'Lỗi tải Bảng Tạm Chuẩn hóa' }, { status: 500 });

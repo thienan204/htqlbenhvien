@@ -9,6 +9,8 @@ import { getBasePath } from '@/utils/config';
 import { useAuth } from '@/contexts/AuthContext';
 import MachineReconciliationModal from './_components/MachineReconciliationModal';
 import SyncMau06ToEquipmentModal from './_components/SyncMau06ToEquipmentModal';
+import LinkedSyncWarningModal, { type LinkedSyncWarningData } from './_components/LinkedSyncWarningModal';
+import type { LinkedCatalogSummary, LinkedSyncMode } from '@/lib/asset-inventory/mau06-catalog-sync';
 
 export default function Mau06CatalogPage() {
     const [data, setData] = useState<any[]>([]);
@@ -27,6 +29,9 @@ export default function Mau06CatalogPage() {
     const [isBulkServiceModalOpen, setIsBulkServiceModalOpen] = useState(false);
     const [bulkServiceCodes, setBulkServiceCodes] = useState<string[]>([]);
     const [bulkServiceMergeMode, setBulkServiceMergeMode] = useState<'APPEND' | 'REPLACE'>('APPEND');
+    const [syncWarningData, setSyncWarningData] = useState<LinkedSyncWarningData | null>(null);
+    const [syncWarningLoading, setSyncWarningLoading] = useState(false);
+    const [pendingSyncRetry, setPendingSyncRetry] = useState<((mode: LinkedSyncMode) => Promise<void>) | null>(null);
     const [form] = Form.useForm();
     const [locationForm] = Form.useForm();
     const [searchText, setSearchText] = useState('');
@@ -159,16 +164,37 @@ export default function Mau06CatalogPage() {
         }
     }, [isLocationModalOpen, selectedMachineForLocation, locationForm]);
 
-    const handleToggleStatus = async (id: string, currentStatus: boolean) => {
+    const handleToggleStatus = async (id: string, currentStatus: boolean, syncMode?: LinkedSyncMode) => {
         setTogglingId(id);
         try {
             const res = await fetch(`${getBasePath()}/api/mau06-catalog/${id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ isActive: !currentStatus })
+                body: JSON.stringify({ isActive: !currentStatus, ...(syncMode ? { sync_mode: syncMode } : {}) })
             });
+            const respData = await res.json().catch(() => ({}));
+            if (res.status === 409 && respData.requiresSyncConfirm) {
+                setSyncWarningData({
+                    title: 'Cảnh báo tự động cập nhật Danh mục chuẩn',
+                    description: respData.message,
+                    changedFields: respData.changedFields,
+                    linkedItems: ((respData.linkedCatalogs || []) as LinkedCatalogSummary[]).map((c) => ({
+                        id: c.id,
+                        code: c.code,
+                        label: c.standard_name,
+                        subLabel: c.ma_may_bhyt,
+                    })),
+                    onlySourceLabel: 'Chỉ đổi trạng thái Mẫu 06',
+                    bothLabel: 'Cập nhật cả Danh mục chuẩn',
+                });
+                setPendingSyncRetry(() => async (mode: LinkedSyncMode) => {
+                    await handleToggleStatus(id, currentStatus, mode);
+                });
+                return;
+            }
             if (res.ok) {
-                message.success(`Đã ${!currentStatus ? 'kích hoạt' : 'vô hiệu hóa'} bản ghi`);
+                const extraMsg = respData.syncedCatalogCount > 0 ? ` (đã tự động cập nhật ${respData.syncedCatalogCount} mục bên Danh mục chuẩn)` : '';
+                message.success(`Đã ${!currentStatus ? 'kích hoạt' : 'vô hiệu hóa'} bản ghi${extraMsg}`);
                 fetchData();
             } else message.error('Lỗi khi cập nhật trạng thái');
         } catch (error) {
@@ -178,16 +204,36 @@ export default function Mau06CatalogPage() {
         }
     };
 
-    const handleBulkUpdateStatus = async (isActive: boolean) => {
+    const handleBulkUpdateStatus = async (isActive: boolean, syncMode?: LinkedSyncMode) => {
         if (selectedRowKeys.length === 0) return;
         try {
             const res = await fetch(`${getBasePath()}/api/mau06-catalog/bulk`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ids: selectedRowKeys, isActive })
+                body: JSON.stringify({ ids: selectedRowKeys, isActive, ...(syncMode ? { sync_mode: syncMode } : {}) })
             });
+            const respData = await res.json().catch(() => ({}));
+            if (res.status === 409 && respData.requiresSyncConfirm) {
+                setSyncWarningData({
+                    title: 'Cảnh báo tự động cập nhật trạng thái sang Danh mục chuẩn',
+                    description: respData.message,
+                    changedFields: ['Trạng thái sử dụng'],
+                    linkedItems: ((respData.linkedCatalogs || []) as LinkedCatalogSummary[]).map((c) => ({
+                        id: c.id,
+                        code: c.code,
+                        label: c.standard_name,
+                    })),
+                    onlySourceLabel: 'Chỉ cập nhật Mẫu 06',
+                    bothLabel: 'Cập nhật cả Danh mục chuẩn',
+                });
+                setPendingSyncRetry(() => async (mode: LinkedSyncMode) => {
+                    await handleBulkUpdateStatus(isActive, mode);
+                });
+                return;
+            }
             if (res.ok) {
-                message.success(`Đã ${isActive ? 'kích hoạt' : 'vô hiệu hóa'} ${selectedRowKeys.length} bản ghi`);
+                const extraMsg = respData.syncedCatalogCount > 0 ? ` và tự động cập nhật ${respData.syncedCatalogCount} mục Danh mục chuẩn` : '';
+                message.success(`Đã ${isActive ? 'kích hoạt' : 'vô hiệu hóa'} ${selectedRowKeys.length} bản ghi${extraMsg}`);
                 setSelectedRowKeys([]);
                 fetchData();
             } else message.error('Lỗi khi cập nhật trạng thái');
@@ -213,11 +259,39 @@ export default function Mau06CatalogPage() {
         setIsModalOpen(true);
     };
 
-    const handleDelete = async (id: string) => {
+    const handleDelete = async (id: string, confirmUnlink = false) => {
         try {
-            const res = await fetch(`${getBasePath()}/api/mau06-catalog/${id}`, { method: 'DELETE' });
+            const url = confirmUnlink
+                ? `${getBasePath()}/api/mau06-catalog/${id}?confirm_unlink=true`
+                : `${getBasePath()}/api/mau06-catalog/${id}`;
+            const res = await fetch(url, { method: 'DELETE' });
+            const respData = await res.json().catch(() => ({}));
+            if (res.status === 409 && respData.requiresUnlinkConfirm) {
+                Modal.confirm({
+                    title: 'Cảnh báo xóa thiết bị đang liên kết Danh mục chuẩn',
+                    content: (
+                        <div className="space-y-2">
+                            <p>{respData.message}</p>
+                            <ul className="list-disc pl-5 text-xs text-slate-600">
+                                {((respData.linkedCatalogs || []) as LinkedCatalogSummary[]).map((c) => (
+                                    <li key={c.id}>{c.code} — {c.standard_name}</li>
+                                ))}
+                            </ul>
+                        </div>
+                    ),
+                    okText: 'Xác nhận xóa & gỡ liên kết',
+                    okType: 'danger',
+                    cancelText: 'Hủy',
+                    onOk: () => handleDelete(id, true),
+                });
+                return;
+            }
             if (res.ok) {
-                message.success('Đã xóa dòng');
+                message.success(
+                    respData.unlinkedCatalogCount > 0
+                        ? `Đã xóa dòng và gỡ liên kết khỏi ${respData.unlinkedCatalogCount} mục Danh mục chuẩn`
+                        : 'Đã xóa dòng'
+                );
                 fetchData();
             } else {
                 message.error('Xóa thất bại');
@@ -227,15 +301,27 @@ export default function Mau06CatalogPage() {
         }
     };
 
-    const handleDeleteBulk = async () => {
+    const handleDeleteBulk = async (confirmUnlink = false) => {
         if (selectedRowKeys.length === 0) return;
         try {
             setLoading(true);
             const res = await fetch(`${getBasePath()}/api/mau06-catalog/bulk`, {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ids: selectedRowKeys })
+                body: JSON.stringify({ ids: selectedRowKeys, confirm_unlink: confirmUnlink })
             });
+            const respData = await res.json().catch(() => ({}));
+            if (res.status === 409 && respData.requiresUnlinkConfirm) {
+                Modal.confirm({
+                    title: 'Cảnh báo xóa hàng loạt thiết bị đang liên kết Danh mục chuẩn',
+                    content: respData.message,
+                    okText: 'Xác nhận xóa & gỡ liên kết',
+                    okType: 'danger',
+                    cancelText: 'Hủy',
+                    onOk: () => handleDeleteBulk(true),
+                });
+                return;
+            }
             if (res.ok) {
                 message.success(`Đã xóa ${selectedRowKeys.length} bản ghi đã chọn`);
                 setSelectedRowKeys([]);
@@ -268,7 +354,7 @@ export default function Mau06CatalogPage() {
         }
     };
 
-    const handleSave = async (values: any) => {
+    const handleSave = async (values: Record<string, unknown>, syncMode?: LinkedSyncMode) => {
         try {
             const url = editingRecord ? `${getBasePath()}/api/mau06-catalog/${editingRecord.id}` : `${getBasePath()}/api/mau06-catalog`;
             const method = editingRecord ? 'PUT' : 'POST';
@@ -277,7 +363,8 @@ export default function Mau06CatalogPage() {
                 ...values,
                 ma_dich_vu_thuc_hien: Array.isArray(values.ma_dich_vu_thuc_hien)
                     ? values.ma_dich_vu_thuc_hien.map((s: string) => String(s).trim()).filter(Boolean).join(', ')
-                    : (values.ma_dich_vu_thuc_hien || null)
+                    : (values.ma_dich_vu_thuc_hien || null),
+                ...(syncMode ? { sync_mode: syncMode } : {}),
             };
 
             const res = await fetch(url, {
@@ -286,8 +373,30 @@ export default function Mau06CatalogPage() {
                 body: JSON.stringify(payload)
             });
 
+            const respData = await res.json().catch(() => ({}));
+            if (res.status === 409 && respData.requiresSyncConfirm) {
+                setSyncWarningData({
+                    title: 'Cảnh báo tự động cập nhật sang Danh mục Thiết bị chuẩn',
+                    description: respData.message,
+                    changedFields: respData.changedFields,
+                    linkedItems: ((respData.linkedCatalogs || []) as LinkedCatalogSummary[]).map((c) => ({
+                        id: c.id,
+                        code: c.code,
+                        label: c.standard_name,
+                        subLabel: c.ma_may_bhyt,
+                    })),
+                    onlySourceLabel: 'Chỉ lưu bên Mẫu 06',
+                    bothLabel: 'Lưu & Tự động cập nhật Danh mục chuẩn',
+                });
+                setPendingSyncRetry(() => async (mode: LinkedSyncMode) => {
+                    await handleSave(values, mode);
+                });
+                return;
+            }
+
             if (res.ok) {
-                message.success('Lưu thành công');
+                const extraMsg = respData.syncedCatalogCount > 0 ? ` (đã tự động cập nhật ${respData.syncedCatalogCount} mục bên Danh mục chuẩn)` : '';
+                message.success(`Lưu thành công${extraMsg}`);
                 setIsModalOpen(false);
                 fetchData();
             } else {
@@ -701,7 +810,7 @@ export default function Mau06CatalogPage() {
                             <Popconfirm 
                                 title={`Xác nhận xóa ${selectedRowKeys.length} thiết bị đã chọn?`}
                                 description="Hệ thống sẽ tự động chụp Snapshot dự phòng trước khi xóa các dòng đã chọn theo checkbox."
-                                onConfirm={handleDeleteBulk} 
+                                onConfirm={() => handleDeleteBulk(false)} 
                                 okText="Có, Xóa" 
                                 cancelText="Không"
                                 okButtonProps={{ danger: true }}
@@ -895,6 +1004,38 @@ export default function Mau06CatalogPage() {
                     onClose={() => setIsSyncToEquipmentOpen(false)}
                     selectedIds={selectedRowKeys.map((k) => String(k))}
                     departments={departments}
+                />
+
+                <LinkedSyncWarningModal
+                    open={Boolean(syncWarningData)}
+                    loading={syncWarningLoading}
+                    data={syncWarningData}
+                    onCancel={() => {
+                        setSyncWarningData(null);
+                        setPendingSyncRetry(null);
+                    }}
+                    onConfirmOnlySource={async () => {
+                        if (!pendingSyncRetry) return;
+                        setSyncWarningLoading(true);
+                        try {
+                            await pendingSyncRetry('ONLY_SOURCE');
+                        } finally {
+                            setSyncWarningLoading(false);
+                            setSyncWarningData(null);
+                            setPendingSyncRetry(null);
+                        }
+                    }}
+                    onConfirmBoth={async () => {
+                        if (!pendingSyncRetry) return;
+                        setSyncWarningLoading(true);
+                        try {
+                            await pendingSyncRetry('BOTH');
+                        } finally {
+                            setSyncWarningLoading(false);
+                            setSyncWarningData(null);
+                            setPendingSyncRetry(null);
+                        }
+                    }}
                 />
             </Card>
         </div>

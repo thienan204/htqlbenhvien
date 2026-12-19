@@ -291,6 +291,7 @@ function AssetInventoryPageInner() {
                     departments={departments}
                     catalogs={catalogs}
                     onCommittedToEquipment={handleRefreshAll}
+                    onReloadCatalogs={fetchTeamsAndCatalogs}
                 />
             ),
         },

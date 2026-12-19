@@ -87,19 +87,80 @@ export async function PUT(
             return NextResponse.json({ message: `Đã tách thành ${qty} dòng riêng trong Bảng Tạm` });
         }
 
-        const nextStatus =
+        const nextCatalogId =
+            body.catalog_id !== undefined ? body.catalog_id || null : existing.catalog_id;
+        let nextStatus =
             body.staging_status !== undefined ? body.staging_status : existing.staging_status;
+
+        // Nếu người dùng gỡ Danh mục chuẩn trên dòng Đã chuẩn hóa mà không truyền trạng thái, tự đưa về PENDING
+        if (
+            body.catalog_id !== undefined &&
+            !nextCatalogId &&
+            body.staging_status === undefined &&
+            existing.staging_status === 'CLEANED'
+        ) {
+            nextStatus = 'PENDING';
+        }
+
+        if (nextStatus === 'CLEANED' && !nextCatalogId) {
+            return NextResponse.json(
+                {
+                    error: 'Bắt buộc phải gắn "Danh mục chuẩn" (khai báo tại /equipment-management/catalog) trước khi đánh dấu Đã chuẩn hóa.',
+                },
+                { status: 400 }
+            );
+        }
+
+        let resolvedCatalogName: string | undefined;
+        let resolvedCatalogDomain: string | undefined;
+        let resolvedCatalogModel: string | undefined;
+        let resolvedCatalogBrandYear: string | undefined;
+        if (body.catalog_id) {
+            const foundCat = await prisma.assetInventoryCatalog.findUnique({
+                where: { id: String(body.catalog_id) },
+                select: {
+                    id: true,
+                    standard_name: true,
+                    asset_domain: true,
+                    ky_hieu: true,
+                    hang_sx: true,
+                    nam_sx: true,
+                },
+            });
+            if (!foundCat) {
+                return NextResponse.json(
+                    { error: 'Danh mục chuẩn được chọn không tồn tại trong hệ thống' },
+                    { status: 404 }
+                );
+            }
+            resolvedCatalogName = foundCat.standard_name;
+            resolvedCatalogDomain = foundCat.asset_domain;
+            if (!existing.kyhieu && foundCat.ky_hieu) {
+                resolvedCatalogModel = foundCat.ky_hieu;
+            }
+            const brandYear = [foundCat.hang_sx, foundCat.nam_sx].filter(Boolean).join(' - ');
+            if (!existing.hang_nam_sx && brandYear) {
+                resolvedCatalogBrandYear = brandYear;
+            }
+        }
 
         const updated = await prisma.assetEquipmentStaging.update({
             where: { id },
             data: {
                 catalog_id: body.catalog_id !== undefined ? body.catalog_id || null : undefined,
-                asset_domain: body.asset_domain !== undefined ? body.asset_domain : undefined,
+                asset_domain:
+                    body.asset_domain !== undefined ? body.asset_domain : resolvedCatalogDomain,
                 group_name: body.group_name !== undefined ? body.group_name : undefined,
-                ten_vttb: body.ten_vttb !== undefined ? String(body.ten_vttb).trim() : undefined,
-                kyhieu: body.kyhieu !== undefined ? body.kyhieu || null : undefined,
+                ten_vttb:
+                    resolvedCatalogName ??
+                    (body.ten_vttb !== undefined ? String(body.ten_vttb).trim() : undefined),
+                kyhieu:
+                    body.kyhieu !== undefined ? body.kyhieu || null : resolvedCatalogModel,
                 serial: body.serial !== undefined ? body.serial || null : undefined,
-                hang_nam_sx: body.hang_nam_sx !== undefined ? body.hang_nam_sx || null : undefined,
+                hang_nam_sx:
+                    body.hang_nam_sx !== undefined
+                        ? body.hang_nam_sx || null
+                        : resolvedCatalogBrandYear,
                 donvitinh: body.donvitinh !== undefined ? body.donvitinh || null : undefined,
                 noi_su_dung: body.noi_su_dung !== undefined ? body.noi_su_dung || null : undefined,
                 quantity: body.quantity !== undefined ? Math.max(1, Number(body.quantity) || 1) : undefined,
@@ -109,8 +170,18 @@ export async function PUT(
                 split_qr_on_sync:
                     body.split_qr_on_sync !== undefined ? Boolean(body.split_qr_on_sync) : undefined,
                 staging_status: nextStatus,
-                cleaned_by: nextStatus === 'CLEANED' ? userDisplay : existing.cleaned_by,
-                cleaned_at: nextStatus === 'CLEANED' ? new Date() : existing.cleaned_at,
+                cleaned_by:
+                    nextStatus === 'CLEANED'
+                        ? userDisplay
+                        : nextStatus === 'PENDING'
+                          ? null
+                          : existing.cleaned_by,
+                cleaned_at:
+                    nextStatus === 'CLEANED'
+                        ? new Date()
+                        : nextStatus === 'PENDING'
+                          ? null
+                          : existing.cleaned_at,
             },
             include: {
                 department: { select: { ma_khoa: true, ten_khoa: true } },

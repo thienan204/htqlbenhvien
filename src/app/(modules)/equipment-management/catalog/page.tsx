@@ -26,6 +26,7 @@ import {
     AppstoreOutlined,
     ArrowLeftOutlined,
     CloudSyncOutlined,
+    CloudUploadOutlined,
     DeleteOutlined,
     EditOutlined,
     PlusOutlined,
@@ -34,6 +35,9 @@ import {
 } from '@ant-design/icons';
 import { ASSET_DOMAIN_META, ASSET_DOMAIN_OPTIONS, AssetDomain } from '@/lib/asset-inventory/types';
 import SyncMau06ToEquipmentModal from '@/app/mau06-catalog/_components/SyncMau06ToEquipmentModal';
+import SyncCatalogToMau06Modal from '@/app/mau06-catalog/_components/SyncCatalogToMau06Modal';
+import LinkedSyncWarningModal, { type LinkedSyncWarningData } from '@/app/mau06-catalog/_components/LinkedSyncWarningModal';
+import type { LinkedSyncMode } from '@/lib/asset-inventory/mau06-catalog-sync';
 
 const { Title, Text } = Typography;
 
@@ -86,6 +90,10 @@ export default function EquipmentCatalogPage() {
     const [form] = Form.useForm();
 
     const [syncMau06Open, setSyncMau06Open] = useState(false);
+    const [syncToMau06Open, setSyncToMau06Open] = useState(false);
+    const [syncWarningData, setSyncWarningData] = useState<LinkedSyncWarningData | null>(null);
+    const [syncWarningLoading, setSyncWarningLoading] = useState(false);
+    const [pendingSyncRetry, setPendingSyncRetry] = useState<((mode: LinkedSyncMode) => Promise<void>) | null>(null);
 
     const fetchCatalogs = useCallback(async () => {
         setLoading(true);
@@ -137,7 +145,7 @@ export default function EquipmentCatalogPage() {
         setModalOpen(true);
     };
 
-    const handleSave = async () => {
+    const handleSave = async (syncMode?: LinkedSyncMode) => {
         try {
             const values = await form.validateFields();
             setSaving(true);
@@ -152,6 +160,7 @@ export default function EquipmentCatalogPage() {
                 ...values,
                 aliases,
                 sync_items_domain: true,
+                ...(syncMode ? { sync_mode: syncMode } : {}),
             };
             delete payload.aliasesText;
 
@@ -166,11 +175,37 @@ export default function EquipmentCatalogPage() {
                 body: JSON.stringify(payload),
             });
             const result = await res.json();
+            if (res.status === 409 && result.requiresSyncConfirm) {
+                setSyncWarningData({
+                    title: 'CẢNH BÁO BHYT: Tự động cập nhật sang Mẫu 06',
+                    description: result.message,
+                    changedFields: result.changedFields,
+                    linkedItems: result.linkedMau06
+                        ? [
+                              {
+                                  id: result.linkedMau06.id,
+                                  code: result.linkedMau06.MA_MAY || 'Chưa có MA_MAY',
+                                  label: result.linkedMau06.TEN_TB || '(Chưa có tên)',
+                                  subLabel: result.linkedMau06.TEN_BV,
+                              },
+                          ]
+                        : [],
+                    onlySourceLabel: 'Chỉ lưu Danh mục chuẩn',
+                    bothLabel: 'Cập nhật cả Danh mục chuẩn & Mẫu 06',
+                });
+                setPendingSyncRetry(() => async (mode: LinkedSyncMode) => {
+                    await handleSave(mode);
+                });
+                return;
+            }
             if (!res.ok) {
                 message.error(result.error || 'Không thể lưu danh mục');
                 return;
             }
-            message.success(editingItem ? 'Đã cập nhật danh mục thiết bị' : 'Đã thêm danh mục thiết bị mới');
+            const extraMsg = result.syncedMau06 ? ' (đã tự động cập nhật sang Mẫu 06 BHYT)' : '';
+            message.success(
+                (editingItem ? 'Đã cập nhật danh mục thiết bị' : 'Đã thêm danh mục thiết bị mới') + extraMsg
+            );
             setModalOpen(false);
             fetchCatalogs();
         } catch {
@@ -256,6 +291,16 @@ export default function EquipmentCatalogPage() {
                     )}
                     {rec.ten_ketoan && (
                         <div className="text-xs text-slate-500">Kế toán: {rec.ten_ketoan}</div>
+                    )}
+                    {rec.mau06_id && (
+                        <Tag color="purple" className="mt-1 text-[11px]">
+                            Liên kết Mẫu 06
+                        </Tag>
+                    )}
+                    {!rec.isActive && (
+                        <Tag color="default" className="mt-1 text-[11px]">
+                            Ngưng dùng
+                        </Tag>
                     )}
                 </div>
             ),
@@ -358,6 +403,13 @@ export default function EquipmentCatalogPage() {
                             Lấy danh mục từ Mẫu 06
                         </Button>
                         <Button
+                            icon={<CloudUploadOutlined />}
+                            onClick={() => setSyncToMau06Open(true)}
+                            className="border-indigo-600 text-indigo-700 font-medium"
+                        >
+                            Đẩy VTYT sang Mẫu 06
+                        </Button>
+                        <Button
                             type="primary"
                             icon={<PlusOutlined />}
                             onClick={openCreateModal}
@@ -416,7 +468,7 @@ export default function EquipmentCatalogPage() {
                 open={modalOpen}
                 width={940}
                 onCancel={() => setModalOpen(false)}
-                onOk={handleSave}
+                onOk={() => handleSave()}
                 confirmLoading={saving}
                 okText="Lưu danh mục"
                 cancelText="Hủy"
@@ -550,6 +602,44 @@ export default function EquipmentCatalogPage() {
                     fetchCatalogs();
                 }}
                 selectedIds={[]}
+            />
+
+            <SyncCatalogToMau06Modal
+                open={syncToMau06Open}
+                onClose={() => setSyncToMau06Open(false)}
+                onSynced={fetchCatalogs}
+            />
+
+            <LinkedSyncWarningModal
+                open={Boolean(syncWarningData)}
+                loading={syncWarningLoading}
+                data={syncWarningData}
+                onCancel={() => {
+                    setSyncWarningData(null);
+                    setPendingSyncRetry(null);
+                }}
+                onConfirmOnlySource={async () => {
+                    if (!pendingSyncRetry) return;
+                    setSyncWarningLoading(true);
+                    try {
+                        await pendingSyncRetry('ONLY_SOURCE');
+                    } finally {
+                        setSyncWarningLoading(false);
+                        setSyncWarningData(null);
+                        setPendingSyncRetry(null);
+                    }
+                }}
+                onConfirmBoth={async () => {
+                    if (!pendingSyncRetry) return;
+                    setSyncWarningLoading(true);
+                    try {
+                        await pendingSyncRetry('BOTH');
+                    } finally {
+                        setSyncWarningLoading(false);
+                        setSyncWarningData(null);
+                        setPendingSyncRetry(null);
+                    }
+                }}
             />
         </div>
     );

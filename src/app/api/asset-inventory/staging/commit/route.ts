@@ -26,6 +26,27 @@ function sanitizeCodePart(input: string): string {
     );
 }
 
+function parseManufacturerAndYear(
+    hangNamSx?: string | null,
+    catalogHangSx?: string | null,
+    catalogNamSx?: number | null
+): { manufacturerName: string | null; productionYear: string | null } {
+    const raw = (hangNamSx || '').trim();
+    const yearMatch = raw.match(/\b(19|20)\d{2}\b/);
+    const productionYear = yearMatch ? yearMatch[0] : catalogNamSx ? String(catalogNamSx) : null;
+    let mfgPart = raw;
+    if (yearMatch) {
+        mfgPart = raw.replace(yearMatch[0], '').replace(/[-/,]+/g, ' ').trim();
+    }
+    if (!mfgPart && catalogHangSx) {
+        mfgPart = catalogHangSx.trim();
+    }
+    return {
+        manufacturerName: mfgPart || null,
+        productionYear,
+    };
+}
+
 export async function POST(req: Request) {
     try {
         const ctx = await getInventoryUserContext();
@@ -83,6 +104,21 @@ export async function POST(req: Request) {
             );
         }
 
+        const missingCatalogRows = stagingRows.filter((r) => !r.catalog_id || !r.catalog);
+        if (missingCatalogRows.length > 0) {
+            const sampleNames = missingCatalogRows
+                .slice(0, 3)
+                .map((r) => `"${r.ten_vttb || r.ten_goc}" (${r.department?.ten_khoa || r.ma_khoa})`)
+                .join(', ');
+            return NextResponse.json(
+                {
+                    error: `Có ${missingCatalogRows.length} mục chưa gắn Danh mục chuẩn (từ /equipment-management/catalog), chưa thể lưu vào Kho: ${sampleNames}${missingCatalogRows.length > 3 ? '...' : ''}. Vui lòng gắn Danh mục chuẩn trước.`,
+                    missingCatalogIds: missingCatalogRows.map((r) => r.id),
+                },
+                { status: 400 }
+            );
+        }
+
         const userDisplay = ctx.user.name || ctx.user.username;
 
         const result = await prisma.$transaction(async (tx) => {
@@ -119,6 +155,43 @@ export async function POST(req: Request) {
                     catalogGroupIdMap.set(r.catalog.id, sysGroup.id);
                 }
             }
+
+            // Đồng bộ danh mục Hãng sản xuất (HANG_SAN_XUAT)
+            const existingMfgs = await tx.systemCategory.findMany({
+                where: { type: 'HANG_SAN_XUAT' },
+                select: { id: true, code: true, name: true },
+            });
+            const mfgByNormalizedName = new Map<string, string>();
+            existingMfgs.forEach((m) => {
+                mfgByNormalizedName.set(normalizeVietnameseText(m.name).toLowerCase(), m.id);
+            });
+
+            const resolveManufacturerId = async (mfgName: string | null): Promise<string | null> => {
+                if (!mfgName) return null;
+                const clean = mfgName.trim();
+                if (!clean) return null;
+                const normKey = normalizeVietnameseText(clean).toLowerCase();
+                if (mfgByNormalizedName.has(normKey)) {
+                    return mfgByNormalizedName.get(normKey)!;
+                }
+                const baseCode =
+                    normalizeVietnameseText(clean)
+                        .toUpperCase()
+                        .replace(/[^A-Z0-9]+/g, '_')
+                        .replace(/^_|_$/g, '')
+                        .slice(0, 30) || 'HSX';
+                const code = `HSX_${baseCode}_${Date.now().toString(36).slice(-3).toUpperCase()}`;
+                const createdMfg = await tx.systemCategory.create({
+                    data: {
+                        type: 'HANG_SAN_XUAT',
+                        code,
+                        name: clean,
+                        isActive: true,
+                    },
+                });
+                mfgByNormalizedName.set(normKey, createdMfg.id);
+                return createdMfg.id;
+            };
 
             // Nhóm theo Khoa để tạo Kho & mã thiết bị
             const byDept = new Map<string, typeof stagingRows>();
@@ -202,6 +275,13 @@ export async function POST(req: Request) {
                         kk_gia_tri_con_lai: row.gia_tri_con_lai,
                     };
 
+                    const { manufacturerName, productionYear } = parseManufacturerAndYear(
+                        row.hang_nam_sx,
+                        row.catalog?.hang_sx,
+                        row.catalog?.nam_sx
+                    );
+                    const manufacturerId = await resolveManufacturerId(manufacturerName);
+
                     const createdEqIds: string[] = [];
                         if (row.split_qr_on_sync && qty > 1 && qty <= 200) {
                         for (let i = 0; i < qty; i++) {
@@ -221,8 +301,10 @@ export async function POST(req: Request) {
                                     qr_code: crypto.randomUUID(),
                                     category_id: categoryId,
                                     group_id: groupId,
+                                    manufacturer_id: manufacturerId,
+                                    production_year_id: productionYear,
                                     donvitinh: row.donvitinh || null,
-                                    kyhieu: row.kyhieu || null,
+                                    kyhieu: row.kyhieu || row.catalog?.ky_hieu || null,
                                     serial: i === 0 ? row.serial || null : null,
                                     quanly_serial: Boolean(row.serial),
                                     dongia: unitPrice,
@@ -272,8 +354,10 @@ export async function POST(req: Request) {
                                 qr_code: crypto.randomUUID(),
                                 category_id: categoryId,
                                 group_id: groupId,
+                                manufacturer_id: manufacturerId,
+                                production_year_id: productionYear,
                                 donvitinh: row.donvitinh || null,
-                                kyhieu: row.kyhieu || null,
+                                kyhieu: row.kyhieu || row.catalog?.ky_hieu || null,
                                 serial: row.serial || null,
                                 quanly_serial: Boolean(row.serial),
                                 dongia: unitPrice,

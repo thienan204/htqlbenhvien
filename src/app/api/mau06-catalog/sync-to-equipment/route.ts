@@ -25,7 +25,7 @@ export async function GET(req: Request) {
 
         const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
 
-        const [mau06Rows, existingCatalogs] = await Promise.all([
+        const [mau06Rows, existingCatalogs, inactiveMau06Ids] = await Promise.all([
             prisma.mau06Catalog.findMany({
                 where: {
                     ...(selectedIds.length > 0 ? { id: { in: selectedIds } } : {}),
@@ -44,8 +44,15 @@ export async function GET(req: Request) {
                     serial: true,
                     nguon_so_huu: true,
                     mau06_id: true,
+                    isActive: true,
                 },
             }),
+            onlyActive
+                ? prisma.mau06Catalog.findMany({
+                      where: { isActive: false },
+                      select: { id: true },
+                  })
+                : Promise.resolve([]),
         ]);
 
         const catByMau06Id = new Map<string, (typeof existingCatalogs)[number]>();
@@ -90,10 +97,16 @@ export async function GET(req: Request) {
             };
         });
 
+        const inactiveSet = new Set(inactiveMau06Ids.map((m) => m.id));
+        const inactiveConflictCount = onlyActive
+            ? existingCatalogs.filter((c) => c.isActive && c.mau06_id && inactiveSet.has(c.mau06_id)).length
+            : 0;
+
         return NextResponse.json({
             total: previewRows.length,
             createCount: previewRows.filter((r) => r.action_type === 'CREATE').length,
             updateCount: previewRows.filter((r) => r.action_type === 'UPDATE').length,
+            inactiveConflictCount,
             rows: previewRows,
         });
     } catch (error) {
@@ -149,9 +162,18 @@ export async function POST(req: Request) {
             const [existingCatalogs, existingSysCats] = await Promise.all([
                 tx.assetInventoryCatalog.findMany({ where: { asset_domain: 'VTYT' } }),
                 tx.systemCategory.findMany({
-                    where: { type: { in: ['DANH_MUC_THIET_BI', 'NHOM_THIET_BI', 'HANG_SAN_XUAT', 'NUOC_SAN_XUAT'] } },
+                    where: {
+                        type: {
+                            in: ['DANH_MUC_THIET_BI', 'NHOM_THIET_BI', 'HANG_SAN_XUAT', 'NUOC_SAN_XUAT', 'LOAI_MAY'],
+                        },
+                    },
                 }),
             ]);
+
+            const loaiMayNameByCode = new Map<string, string>();
+            existingSysCats.forEach((c) => {
+                if (c.type === 'LOAI_MAY') loaiMayNameByCode.set(c.code, c.name);
+            });
 
             if (sync_system_category) {
                 await tx.systemCategory.upsert({
@@ -252,6 +274,10 @@ export async function POST(req: Request) {
                     ])
                 );
 
+                const loaiTbName = m.loai_may_code
+                    ? loaiMayNameByCode.get(m.loai_may_code) || m.loai_may_code
+                    : null;
+
                 if (matchedCat) {
                     if (update_existing) {
                         await tx.assetInventoryCatalog.update({
@@ -267,6 +293,7 @@ export async function POST(req: Request) {
                                 nuoc_sx: m.NUOC_SX || matchedCat.nuoc_sx,
                                 nam_sx: m.NAM_SX ?? matchedCat.nam_sx,
                                 so_luu_hanh: m.SO_LUU_HANH || matchedCat.so_luu_hanh,
+                                loai_thiet_bi: matchedCat.loai_thiet_bi || loaiTbName,
                                 mau06_id: m.id,
                                 aliases,
                                 system_category_id: sysGroupId,
@@ -289,6 +316,7 @@ export async function POST(req: Request) {
                             nuoc_sx: m.NUOC_SX || null,
                             nam_sx: m.NAM_SX ?? null,
                             so_luu_hanh: m.SO_LUU_HANH || null,
+                            loai_thiet_bi: loaiTbName,
                             mau06_id: m.id,
                             asset_domain: 'VTYT',
                             group_name: 'TRANG THIẾT BỊ Y TẾ (MẪU 06)',
