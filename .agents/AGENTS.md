@@ -88,3 +88,21 @@ Khi được yêu cầu tạo tài liệu hướng dẫn hoặc hoàn thành m�
 - **Vị trí lưu tài liệu**:
   - KHÔNG tạo thêm file rải rác ngoài thư mục `docs/`. 
   - Mọi tài liệu hướng dẫn chi tiết về cách sử dụng và xử lý nghiệp vụ BẮT BUỘC phải tạo và lưu trữ tại thư mục: `docs/Guide/Module_Name/` (Ví dụ: `docs/Guide/QuanLyNhanSu/HDSD_NhanSu.md`).
+
+# Single-Module Session Lock (Khóa Phạm Vi 1 Module / 1 Chức Năng)
+- **Nguyên tắc 1 phiên chat = 1 Module / 1 Chức năng**:
+  - Mỗi cửa sổ chat mới chỉ được phép làm việc tập trung trên **1 Module và 1 Chức năng duy nhất**.
+  - Ngay đầu phiên chat (trước khi chỉnh sửa code), AI BẮT BUỘC phải xác định rõ Module, Chức năng và danh sách đường dẫn thuộc phạm vi (`allowedPaths`). Nếu yêu cầu của người dùng chưa nêu rõ phạm vi, AI phải hỏi lại để chốt với người dùng trước.
+- **Lưu cấu hình khóa phạm vi (`module-scope.json`)**:
+  - Sau khi chốt phạm vi (hoặc khi người dùng chỉ định rõ module/file cần làm ở tin nhắn đầu), AI ghi cấu hình khóa phạm vi vào `<artifactDirectoryPath>/scratch/module-scope.json` theo cấu trúc:
+    ```json
+    {
+      "moduleName": "tên-module",
+      "featureName": "tên-chức-năng",
+      "allowedPaths": ["src/app/<module>", "src/app/api/<module>", "docs/Guide/<Module>"]
+    }
+    ```
+  - Sau khi đã tạo `module-scope.json`, AI KHÔNG được tự ý sửa file này để mở rộng phạm vi nếu chưa có sự đồng ý của người dùng (hook sẽ bật xác nhận `force_ask`).
+- **Quy tắc khi cần kết nối hoặc chạm sang Module khác**:
+  - Không tự ý sửa file ngoài `allowedPaths` (bao gồm module khác, `prisma/schema.prisma`, `src/components/common/`, `src/components/shared/`, `src/lib/`, `src/utils/`).
+  - Mọi thao tác **đọc sâu để kết nối nghiệp vụ** hoặc **sửa/tạo file** ngoài module đang khóa đều phải dừng lại, nêu rõ module/file muốn kết nối + lý do, và chờ người dùng cho phép ("Ok" hoặc bấm Allow trên hộp thoại) mới được thực hiện.

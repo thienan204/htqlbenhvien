@@ -1,0 +1,24 @@
+{
+  "single-module-lock": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/module-scope-guard.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/module-scope-guard.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+

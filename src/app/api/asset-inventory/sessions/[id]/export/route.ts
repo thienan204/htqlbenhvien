@@ -39,12 +39,12 @@ export async function GET(
             membersFromSession.length > 0
                 ? membersFromSession
                 : fallbackMembers.map((m) => ({
-                      title_prefix: m.title_prefix,
-                      full_name: m.full_name,
-                      position: m.position,
-                      department_name: m.department_name,
-                      role_in_team: m.role_in_team,
-                  }));
+                    title_prefix: m.title_prefix,
+                    full_name: m.full_name,
+                    position: m.position,
+                    department_name: m.department_name,
+                    role_in_team: m.role_in_team,
+                }));
 
         const buffer = await exportInventoryExcelBuffer({
             unit_name: session.unit_name,
