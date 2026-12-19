@@ -531,7 +531,7 @@ export default function ModularFormModal({
                             type="card"
                             activeKey={activeTabKey}
                             onChange={setActiveTabKey}
-                            destroyInactiveTabPane={false}
+                            destroyOnHidden={false}
                             items={tabItems}
                             className="modular-form-tabs [&_.ant-tabs-nav]:!mb-2.5 [&_.ant-tabs-tab]:!px-3 [&_.ant-tabs-tab]:!py-1.5 [&_.ant-tabs-tab]:!rounded-t-lg"
                         />

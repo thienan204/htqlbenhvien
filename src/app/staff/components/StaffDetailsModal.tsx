@@ -128,6 +128,9 @@ export default function StaffDetailsModal({ open, onClose, staff }: StaffDetails
                             )}
                         </div>
                     </Descriptions.Item>
+                    <Descriptions.Item label="Email">
+                        {staff.email || '-'}
+                    </Descriptions.Item>
                     <Descriptions.Item label="Căn cước công dân (CCCD)">
                         <div className="flex items-center justify-between">
                             <span className="font-mono text-slate-700">

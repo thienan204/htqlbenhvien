@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import Link from 'next/link';
 import {
     Table,
     Tabs,
@@ -28,7 +29,8 @@ import {
     ThunderboltOutlined,
     UserOutlined,
     SaveOutlined,
-    SafetyCertificateOutlined
+    SafetyCertificateOutlined,
+    ArrowRightOutlined
 } from '@ant-design/icons';
 import { useAuth } from '@/contexts/AuthContext';
 import DataEncryptionMonitor from './components/DataEncryptionMonitor';
@@ -339,9 +341,20 @@ export default function SystemConfigPage() {
                             </Tag>
                         </div>
                         {item.route && item.route !== 'ALL' && (
-                            <div className="text-[11px] text-slate-500 font-mono bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 inline-block">
-                                {item.route}
-                            </div>
+                            item.route.startsWith('/') ? (
+                                <Link
+                                    href={item.route}
+                                    title={`Mở trang ${item.route}`}
+                                    className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:text-blue-700 hover:bg-blue-50 hover:border-blue-300 font-mono bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 transition-colors"
+                                >
+                                    <span>{item.route}</span>
+                                    <ArrowRightOutlined className="text-[9px]" />
+                                </Link>
+                            ) : (
+                                <div className="text-[11px] text-slate-500 font-mono bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 inline-block">
+                                    {item.route}
+                                </div>
+                            )
                         )}
                     </div>
                 );

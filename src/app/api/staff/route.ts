@@ -63,6 +63,7 @@ export async function POST(request: Request) {
                     ma_nv: item.ma_nv,
                     ho_ten: item.ho_ten,
                     so_dien_thoai: item.so_dien_thoai || null,
+                    email: item.email ? String(item.email).trim() : null,
                     ma_khoa: item.ma_khoa
                 }, activeFields);
 
@@ -78,7 +79,7 @@ export async function POST(request: Request) {
 
         // Handle Single Object (For Form Add/Update)
         const {
-            id, ho_ten, ma_nv, so_dien_thoai, dia_chi, ma_khoa,
+            id, ho_ten, ma_nv, so_dien_thoai, email, dia_chi, ma_khoa,
             trinh_do_id, chuc_danh_id, cccd, gioi_tinh_id,
             vi_tri_viec_lam_id, chuc_vu_id, loai_hop_dong_id, ngay_sinh,
             ma_bhxh, dan_toc_id, ma_chuc_danh_bhyt, ma_vi_tri_bhyt, vi_tri_bhyt_id, trang_thai_id,
@@ -95,6 +96,10 @@ export async function POST(request: Request) {
         let finalHoTen = ho_ten ? String(ho_ten).trim() : '';
         let finalMaNv = ma_nv ? String(ma_nv).trim() : '';
         let finalMaKhoa = ma_khoa ? String(ma_khoa).trim() : '';
+        const trimmedEmail = typeof email === 'string' ? email.trim() : '';
+        if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+            return NextResponse.json({ error: 'Định dạng Email không hợp lệ.' }, { status: 400 });
+        }
 
         if (id) {
             // Kiểm tra xem nhân sự có tồn tại không
@@ -118,6 +123,7 @@ export async function POST(request: Request) {
                 ho_ten: finalHoTen,
                 ma_nv: finalMaNv,
                 so_dien_thoai: so_dien_thoai !== undefined ? (so_dien_thoai || null) : undefined,
+                email: email !== undefined ? (trimmedEmail || null) : undefined,
                 dia_chi: dia_chi !== undefined ? (dia_chi || null) : undefined,
                 ma_khoa: finalMaKhoa,
                 trinh_do_id, chuc_danh_id, cccd, gioi_tinh_id,
@@ -186,7 +192,7 @@ export async function POST(request: Request) {
 
             // Create new
             const createPayload = prepareStaffForSave({
-                ho_ten: finalHoTen, ma_nv: finalMaNv, so_dien_thoai, dia_chi, ma_khoa: finalMaKhoa,
+                ho_ten: finalHoTen, ma_nv: finalMaNv, so_dien_thoai, email: trimmedEmail || null, dia_chi, ma_khoa: finalMaKhoa,
                 trinh_do_id, chuc_danh_id, cccd, gioi_tinh_id,
                 vi_tri_viec_lam_id, chuc_vu_id, loai_hop_dong_id, ngay_sinh,
                 ma_bhxh, dan_toc_id, ma_chuc_danh_bhyt, ma_vi_tri_bhyt, vi_tri_bhyt_id, trang_thai_id,

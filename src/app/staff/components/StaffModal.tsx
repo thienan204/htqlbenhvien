@@ -83,6 +83,12 @@ export default function StaffModal({ open, onClose, onSuccess, staffData }: Staf
             id: staffData?.id,
         };
 
+        const trimmedEmail = typeof payload.email === 'string' ? payload.email.trim() : '';
+        if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+            message.error('Định dạng Email không hợp lệ.');
+            throw new Error('Định dạng Email không hợp lệ.');
+        }
+
         const dateFields = ['ngay_sinh', 'ngay_cap_cccd', 'ngay_tuyen_dung', 'thoi_diem_nang_luong', 'ngay_nghi_viec', 'ngay_qd_nghi_viec'];
         dateFields.forEach(field => {
             if (payload[field]) {
@@ -158,8 +164,9 @@ export default function StaffModal({ open, onClose, onSuccess, staffData }: Staf
                     { name: 'ma_bhxh', label: 'Mã số BHXH', type: 'text', span: 9, placeholder: 'Mã sổ BHXH...' },
                     { name: 'ma_ho_gia_dinh', label: 'Mã hộ gia đình', type: 'text', span: 9, placeholder: 'Mã HGĐ BHYT...' },
 
-                    // Hàng 4 (24 cols): Địa chỉ thường trú mô tả
-                    { name: 'dia_chi', label: 'Địa chỉ thường trú (Mô tả chi tiết)', type: 'text', span: 24, placeholder: 'Số nhà, đường, thôn/xóm...' },
+                    // Hàng 4 (24 cols): Email (8) | Địa chỉ thường trú mô tả (16)
+                    { name: 'email', label: 'Email', type: 'text', span: 8, placeholder: 'email@benhvien.vn...' },
+                    { name: 'dia_chi', label: 'Địa chỉ thường trú (Mô tả chi tiết)', type: 'text', span: 16, placeholder: 'Số nhà, đường, thôn/xóm...' },
                 ]
             },
             {

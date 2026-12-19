@@ -151,6 +151,153 @@ export const PREDEFINED_CONFIGS: SystemConfigDef[] = [
         tooltipOff: '⚪ Đang TẮT (Hoạt động bình thường): Hệ thống mở cửa phục vụ toàn thể cán bộ, y bác sĩ và nhân viên bệnh viện đăng nhập và làm việc bình thường.',
         tooltipOn: '🟢 Đang BẬT (Khóa bảo trì khẩn cấp): Toàn viện tạm ngừng truy cập, chỉ tài khoản Quản trị viên (ADMIN) mới có thể đăng nhập để bảo trì hệ thống và cơ sở dữ liệu.'
     },
+    {
+        key: 'IP_ACCESS_RESTRICTION_ENABLED',
+        value: 'false',
+        title: 'Bật giới hạn truy cập website theo danh sách IP tĩnh',
+        description: 'Khi TẮT (mặc định): Mọi IP đều truy cập bình thường. Khi BẬT: Chỉ các IP thuộc danh sách Whitelist mới được truy cập; các IP lạ phải xin duyệt qua Email hoặc đăng nhập bằng tài khoản thuộc Role ngoại lệ.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'BOOLEAN',
+        defaultValue: 'false',
+        order: 3,
+        tooltipOff: '⚪ Đang TẮT (Mặc định): Không giới hạn địa chỉ IP truy cập website và API.',
+        tooltipOn: '🟢 Đang BẬT: Chỉ cho phép các IP tĩnh trong danh sách trắng truy cập; IP lạ bị chặn tại /blocked-ip và cần ADMIN/CNTT phê duyệt.'
+    },
+    {
+        key: 'IP_ACCESS_PROXY_MODE',
+        value: 'NGINX',
+        title: 'Chế độ đọc địa chỉ IP thật theo hạ tầng mạng',
+        description: 'Chọn cách xác định IP client tùy theo hạ tầng Reverse Proxy phía trước ứng dụng.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'SELECT',
+        options: [
+            { label: 'Nginx (ưu tiên X-Real-IP / X-Forwarded-For)', value: 'NGINX' },
+            { label: 'Cloudflare (CF-Connecting-IP)', value: 'CLOUDFLARE' },
+            { label: 'Custom Header (IIS / Load Balancer)', value: 'CUSTOM_HEADER' },
+            { label: 'Kết nối trực tiếp (Không qua Proxy)', value: 'DIRECT' }
+        ],
+        defaultValue: 'NGINX',
+        order: 4,
+        helpText: '💡 Hiện tại chọn NGINX. Khi chuyển sang Cloudflare hoặc hạ tầng khác chỉ cần đổi cấu hình này, không cần sửa code.'
+    },
+    {
+        key: 'IP_ACCESS_CUSTOM_HEADER_NAME',
+        value: 'x-forwarded-for',
+        title: 'Tên HTTP Header chứa IP thật (khi chọn Custom Header)',
+        description: 'Tên header dùng để đọc IP client khi chế độ là CUSTOM_HEADER (mặc định: x-forwarded-for).',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'STRING',
+        defaultValue: 'x-forwarded-for',
+        order: 5
+    },
+    {
+        key: 'IP_ACCESS_TRUSTED_PROXIES',
+        value: '127.0.0.1,::1',
+        title: 'Danh sách IP Reverse Proxy tin cậy (Trusted Proxies)',
+        description: 'Danh sách IP hoặc CIDR của máy chủ Nginx/Proxy (cách nhau bởi dấu phẩy) để loại trừ khi đọc X-Forwarded-For.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'STRING',
+        defaultValue: '127.0.0.1,::1',
+        order: 6
+    },
+    {
+        key: 'IP_ACCESS_BYPASS_ROLES',
+        value: 'ADMIN,CNTT',
+        title: 'Các vai trò (Role) được ngoại lệ truy cập từ IP lạ',
+        description: 'Tài khoản thuộc các Role này (hoặc được tick loại trừ riêng) được phép đăng nhập từ IP ngoài danh sách tĩnh qua cổng ngoại lệ.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'MULTI_SELECT',
+        defaultValue: 'ADMIN,CNTT',
+        order: 7
+    },
+    {
+        key: 'IP_ACCESS_APPROVER_ROLES',
+        value: 'ADMIN,CNTT',
+        title: 'Các vai trò (Role) nhận Email & phê duyệt IP lạ',
+        description: 'Hệ thống sẽ gửi Email yêu cầu duyệt IP tới Staff.email của các tài khoản đang hoạt động thuộc nhóm Role này.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'MULTI_SELECT',
+        defaultValue: 'ADMIN,CNTT',
+        order: 8
+    },
+    {
+        key: 'IP_ACCESS_ADMIN_REQUIRE_EMAIL_OTP',
+        value: 'false',
+        title: 'Bắt buộc xác thực OTP qua Email khi ADMIN/CNTT đăng nhập từ IP lạ',
+        description: 'Khi BẬT: Tài khoản ngoại lệ phải nhập thêm mã OTP 6 số gửi về Staff.email. Khi TẮT: Đăng nhập thẳng bằng mật khẩu và gửi Email cảnh báo.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'BOOLEAN',
+        defaultValue: 'false',
+        order: 9,
+        tooltipOff: '⚪ Đang TẮT: Đăng nhập ngoại lệ bằng mật khẩu + gửi Email thông báo cảnh báo.',
+        tooltipOn: '🟢 Đang BẬT: Bắt buộc nhập thêm mã OTP 6 số gửi về Email nhân sự.'
+    },
+    {
+        key: 'IP_ACCESS_ALLOW_SHARE_ROUTES',
+        value: 'true',
+        title: 'Giữ mở các đường dẫn chia sẻ công khai (/share) khi bật khóa IP',
+        description: 'Khi BẬT: Các link chia sẻ cho bên ngoài (/error-management/*/share) vẫn truy cập được dù bật giới hạn IP.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'BOOLEAN',
+        defaultValue: 'true',
+        order: 10
+    },
+    {
+        key: 'IP_ACCESS_TEMP_DURATION_HOURS',
+        value: '24',
+        title: 'Thời hạn mặc định khi duyệt tạm thời IP lạ (giờ)',
+        description: 'Số giờ hiệu lực khi người duyệt bấm nút "Duyệt tạm thời" trên Email hoặc trang quản trị.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'NUMBER',
+        defaultValue: '24',
+        order: 11
+    },
+    {
+        key: 'IP_ACCESS_FALLBACK_EMAILS',
+        value: '',
+        title: 'Danh sách Email dự phòng nhận yêu cầu duyệt IP',
+        description: 'Các địa chỉ Email dự phòng (cách nhau bởi dấu phẩy) luôn nhận thông báo duyệt IP kể cả khi tài khoản ADMIN/CNTT chưa gắn Staff.email.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'STRING',
+        defaultValue: '',
+        order: 12
+    },
+    {
+        key: 'IP_ACCESS_REQUEST_AUTH_MODE',
+        value: 'REQUIRE_ACCOUNT_AND_EMAIL',
+        title: 'Chế độ xác thực khi gửi yêu cầu duyệt IP lạ',
+        description: 'Chọn yêu cầu người dùng ở IP lạ phải xác minh đúng Tài khoản + Mật khẩu + Email nhân sự (Staff.email) hay cho phép điền form tự do.',
+        category: 'SYSTEM',
+        module: 'BAO_MAT_HA_TANG',
+        route: '/admin/ip-access',
+        dataType: 'SELECT',
+        options: [
+            { label: 'Bắt buộc Username + Password + Email đúng với Staff.email', value: 'REQUIRE_ACCOUNT_AND_EMAIL' },
+            { label: 'Form mở (Họ tên + Lý do)', value: 'OPEN_FORM' }
+        ],
+        defaultValue: 'REQUIRE_ACCOUNT_AND_EMAIL',
+        order: 13
+    },
 
     // --- CẤU HÌNH PHÂN HỆ: QUẢN LÝ SỰ CỐ & YÊU CẦU HỖ TRỢ (/error-management) ---
     {
