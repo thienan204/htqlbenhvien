@@ -119,8 +119,13 @@ export default function XmlErrorManager({
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     
     const [isModalVisible, setIsModalVisible] = useState(false);
+    const [isClientMounted, setIsClientMounted] = useState(false);
     const [selectedError, setSelectedError] = useState<any>(null);
     const [form] = Form.useForm();
+
+    useEffect(() => {
+        setIsClientMounted(true);
+    }, []);
 
     const [isITModalVisible, setIsITModalVisible] = useState(false);
     const [selectedErrorForIT, setSelectedErrorForIT] = useState<any>(null);
@@ -1248,7 +1253,7 @@ export default function XmlErrorManager({
             </div>
 
             <Modal
-                forceRender
+                forceRender={isClientMounted}
                 title="Xử lý Lỗi"
                 open={isModalVisible}
                 onCancel={() => setIsModalVisible(false)}
@@ -1277,7 +1282,7 @@ export default function XmlErrorManager({
             </Modal>
 
             <Modal
-                forceRender
+                forceRender={isClientMounted}
                 title="Gửi Yêu cầu IT"
                 open={isITModalVisible}
                 onCancel={() => setIsITModalVisible(false)}

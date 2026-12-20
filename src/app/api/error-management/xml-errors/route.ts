@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
         }
 
         const body = await req.json();
-        const { errors } = body; 
+        const { errors, dryRun = false, allowReopenExplained = false } = body; 
         
         if (!Array.isArray(errors)) {
             return NextResponse.json({ error: 'Invalid data format' }, { status: 400 });
@@ -124,31 +124,84 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        const maLks = createData.map(d => d.ma_lk).filter(Boolean);
-        const existingErrors = await prisma.xmlErrorRecord.findMany({
-            where: { ma_lk: { in: maLks } },
-            select: { ma_lk: true, ma_bn: true, ma_dv: true, chi_tiet_loi: true }
-        });
+        const maLks = Array.from(
+            new Set(createData.map(d => d.ma_lk).filter((m): m is string => Boolean(m)))
+        );
+        const existingErrors = maLks.length > 0
+            ? await prisma.xmlErrorRecord.findMany({
+                where: { ma_lk: { in: maLks } },
+                select: { ma_lk: true, ma_bn: true, ma_dv: true, chi_tiet_loi: true, status: true }
+            })
+            : [];
 
-        const existingSet = new Set(existingErrors.map(e => `${e.ma_lk}_${e.ma_bn}_${e.ma_dv}_${e.chi_tiet_loi}`));
-        
-        const newErrors = createData.filter(d => {
+        const pendingSigSet = new Set<string>();
+        const allExistingSigSet = new Set<string>();
+        for (const e of existingErrors) {
+            const sig = `${e.ma_lk}_${e.ma_bn}_${e.ma_dv}_${e.chi_tiet_loi}`;
+            allExistingSigSet.add(sig);
+            if (!e.status || e.status === 'PENDING') {
+                pendingSigSet.add(sig);
+            }
+        }
+
+        const freshErrors: typeof createData = [];
+        const explainedDuplicateErrors: typeof createData = [];
+        const pendingDuplicateErrors: typeof createData = [];
+
+        for (const d of createData) {
             const sig = `${d.ma_lk}_${d.ma_bn}_${d.ma_dv}_${d.chi_tiet_loi}`;
-            if (existingSet.has(sig)) return false;
-            // Không add ngược lại vào set để cho phép lưu nhiều dòng lỗi giống nhau trên cùng 1 hồ sơ
-            return true;
-        });
+            if (pendingSigSet.has(sig)) {
+                pendingDuplicateErrors.push(d);
+            } else if (allExistingSigSet.has(sig)) {
+                explainedDuplicateErrors.push(d);
+            } else {
+                freshErrors.push(d);
+            }
+        }
 
-        if (newErrors.length === 0) {
-            return NextResponse.json({ success: true, count: 0, duplicateCount: createData.length, message: 'Tất cả các lỗi này đã được lưu trước đó' });
+        if (dryRun) {
+            return NextResponse.json({
+                success: true,
+                dryRun: true,
+                totalRequested: createData.length,
+                newCount: freshErrors.length,
+                explainedDuplicateCount: explainedDuplicateErrors.length,
+                pendingDuplicateCount: pendingDuplicateErrors.length
+            });
+        }
+
+        const errorsToInsert = allowReopenExplained
+            ? [...freshErrors, ...explainedDuplicateErrors]
+            : freshErrors;
+
+        const duplicateCount = createData.length - errorsToInsert.length;
+        const reopenedCount = allowReopenExplained ? explainedDuplicateErrors.length : 0;
+
+        if (errorsToInsert.length === 0) {
+            return NextResponse.json({
+                success: true,
+                count: 0,
+                duplicateCount,
+                pendingDuplicateCount: pendingDuplicateErrors.length,
+                explainedDuplicateCount: explainedDuplicateErrors.length,
+                reopenedCount: 0,
+                message: 'Tất cả các lỗi này đã được lưu trước đó'
+            });
         }
 
         const result = await prisma.xmlErrorRecord.createMany({
-            data: newErrors,
+            data: errorsToInsert,
             skipDuplicates: true
         });
 
-        return NextResponse.json({ success: true, count: result.count, duplicateCount: createData.length - newErrors.length });
+        return NextResponse.json({
+            success: true,
+            count: result.count,
+            duplicateCount,
+            pendingDuplicateCount: pendingDuplicateErrors.length,
+            explainedDuplicateCount: explainedDuplicateErrors.length,
+            reopenedCount
+        });
     } catch (error: any) {
         console.error("Save XML errors failed", error);
         return NextResponse.json({ error: error.message }, { status: 500 });

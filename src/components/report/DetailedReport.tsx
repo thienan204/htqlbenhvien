@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Table, Button, Tag, message, Card, Breadcrumb, Select, Space, Tooltip, Modal, Input, AutoComplete } from 'antd';
+import { Table, Button, Tag, message, Card, Breadcrumb, Select, Space, Tooltip, Modal, Input, AutoComplete, DatePicker, Checkbox, Alert } from 'antd';
 import { FileExcelOutlined, ArrowLeftOutlined, FilterOutlined, CloudUploadOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
+import dayjs, { Dayjs } from 'dayjs';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import { loadRecordsFromDB } from '@/lib/db';
@@ -35,6 +36,30 @@ const formatDateTime = (dateStr: any) => {
     }
     return s;
 };
+
+/**
+ * Chuẩn hóa chuỗi ngày hiển thị (DD/MM/YYYY ...) hoặc YYYYMMDD thành số YYYYMMDD để so sánh khoảng ngày chính xác.
+ */
+const extractReportDateNum = (dateStr?: string | null): number | null => {
+    if (!dateStr) return null;
+    const s = String(dateStr).trim();
+    const vnMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (vnMatch) {
+        return Number(`${vnMatch[3]}${vnMatch[2].padStart(2, '0')}${vnMatch[1].padStart(2, '0')}`);
+    }
+    const ymdMatch = s.match(/^(\d{4})[-/]?(\d{2})[-/]?(\d{2})/);
+    if (ymdMatch) {
+        return Number(`${ymdMatch[1]}${ymdMatch[2]}${ymdMatch[3]}`);
+    }
+    return null;
+};
+
+interface SaveErrorsPreviewStats {
+    totalRequested: number;
+    newCount: number;
+    explainedDuplicateCount: number;
+    pendingDuplicateCount: number;
+}
 
 // --- Types ---
 interface ReportRow {
@@ -99,12 +124,18 @@ export default function DetailedReport() {
     const [departments, setDepartments] = useState<Record<string, string>>({});
     const [staffList, setStaffList] = useState<Record<string, string>>({});
     const [filterType, setFilterType] = useState<string>(initialFilter);
+    const [ngayRaRange, setNgayRaRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
     const [searchErrorText, setSearchErrorText] = useState('');
     const [sentRecordsSet, setSentRecordsSet] = useState<Set<string>>(new Set());
     const [isSaving, setIsSaving] = useState(false);
     const [isSaveModalVisible, setIsSaveModalVisible] = useState(false);
     const [saveNote, setSaveNote] = useState('');
     const [saveFileName, setSaveFileName] = useState('');
+    const [savePreviewOpen, setSavePreviewOpen] = useState(false);
+    const [savePreviewStats, setSavePreviewStats] = useState<SaveErrorsPreviewStats | null>(null);
+    const [pendingErrorsPayload, setPendingErrorsPayload] = useState<Array<Record<string, unknown>>>([]);
+    const [allowReopenExplained, setAllowReopenExplained] = useState(true);
+    const [isSubmittingErrors, setIsSubmittingErrors] = useState(false);
 
     const resolveTenKhoa = (maKhoa: string) => {
         if (!maKhoa) return '';
@@ -344,11 +375,44 @@ export default function DetailedReport() {
         fetchData();
     }, []);
 
-    // Filter Logic
-    // Filter Logic: Gom nhóm theo Tên quy tắc
+    // Filter Logic: Lọc theo trạng thái + khoảng Từ ngày đến ngày ra viện (XML1)
+    const statusAndDateFilteredRows = useMemo(() => {
+        let base = fullDataSource;
+
+        switch (filterType) {
+            case 'ALL': break;
+            case 'ALL_SENT': base = base.filter(r => sentRecordsSet.has(r.ma_lk)); break;
+            case 'ALL_UNSENT': base = base.filter(r => !sentRecordsSet.has(r.ma_lk)); break;
+            case 'ERROR': base = base.filter(r => r.isError); break;
+            case 'ERROR_SENT': base = base.filter(r => r.isError && sentRecordsSet.has(r.ma_lk)); break;
+            case 'ERROR_UNSENT': base = base.filter(r => r.isError && !sentRecordsSet.has(r.ma_lk)); break;
+            case 'VALID': base = base.filter(r => !r.isError); break;
+            case 'VALID_SENT': base = base.filter(r => !r.isError && sentRecordsSet.has(r.ma_lk)); break;
+            case 'VALID_UNSENT': base = base.filter(r => !r.isError && !sentRecordsSet.has(r.ma_lk)); break;
+            default: break;
+        }
+
+        const startDate = ngayRaRange?.[0];
+        const endDate = ngayRaRange?.[1];
+        if (startDate || endDate) {
+            const startNum = startDate ? Number(startDate.format('YYYYMMDD')) : null;
+            const endNum = endDate ? Number(endDate.format('YYYYMMDD')) : null;
+            base = base.filter(r => {
+                const rowDateNum = extractReportDateNum(r.ngay_ra);
+                if (rowDateNum === null) return false;
+                if (startNum !== null && rowDateNum < startNum) return false;
+                if (endNum !== null && rowDateNum > endNum) return false;
+                return true;
+            });
+        }
+
+        return base;
+    }, [fullDataSource, filterType, sentRecordsSet, ngayRaRange]);
+
+    // Filter Logic: Gom nhóm theo Tên quy tắc trên tập đã lọc
     const uniqueRules = useMemo(() => {
         const ruleCountMap = new Map<string, { count: number, value: string }>();
-        fullDataSource.forEach(r => {
+        statusAndDateFilteredRows.forEach(r => {
             if (r.ten_quy_tac) {
                 const current = ruleCountMap.get(r.ten_quy_tac) || { count: 0, value: r.ten_quy_tac };
                 current.count += 1;
@@ -361,34 +425,16 @@ export default function DetailedReport() {
                 value: item.value,
                 label: `${item.value} (${item.count})`
             }));
-    }, [fullDataSource]);
+    }, [statusAndDateFilteredRows]);
 
     const filteredDataSource = useMemo(() => {
-        let base = fullDataSource;
-        
-        switch (filterType) {
-            case 'ALL': break;
-            case 'ALL_SENT': base = fullDataSource.filter(r => sentRecordsSet.has(r.ma_lk)); break;
-            case 'ALL_UNSENT': base = fullDataSource.filter(r => !sentRecordsSet.has(r.ma_lk)); break;
-            case 'ERROR': base = fullDataSource.filter(r => r.isError); break;
-            case 'ERROR_SENT': base = fullDataSource.filter(r => r.isError && sentRecordsSet.has(r.ma_lk)); break;
-            case 'ERROR_UNSENT': base = fullDataSource.filter(r => r.isError && !sentRecordsSet.has(r.ma_lk)); break;
-            case 'VALID': base = fullDataSource.filter(r => !r.isError); break;
-            case 'VALID_SENT': base = fullDataSource.filter(r => !r.isError && sentRecordsSet.has(r.ma_lk)); break;
-            case 'VALID_UNSENT': base = fullDataSource.filter(r => !r.isError && !sentRecordsSet.has(r.ma_lk)); break;
-            default: break;
-        }
-
-        if (searchErrorText) {
-            const lowerSearch = searchErrorText.toLowerCase().trim();
-            base = base.filter(r => 
-                (r.ten_quy_tac || '').toLowerCase().includes(lowerSearch) ||
-                (r.chi_tiet_loi || '').toLowerCase().includes(lowerSearch)
-            );
-        }
-
-        return base;
-    }, [fullDataSource, filterType, sentRecordsSet, searchErrorText]);
+        if (!searchErrorText) return statusAndDateFilteredRows;
+        const lowerSearch = searchErrorText.toLowerCase().trim();
+        return statusAndDateFilteredRows.filter(r =>
+            (r.ten_quy_tac || '').toLowerCase().includes(lowerSearch) ||
+            (r.chi_tiet_loi || '').toLowerCase().includes(lowerSearch)
+        );
+    }, [statusAndDateFilteredRows, searchErrorText]);
 
     // Update URL when filter changes
     const handleFilterChange = (value: string) => {
@@ -450,6 +496,50 @@ export default function DetailedReport() {
         const buffer = await workbook.xlsx.writeBuffer();
         const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
         saveAs(blob, `Bao_cao_${filterType}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    };
+
+    const executeSaveErrors = async (errorsPayload: Array<Record<string, unknown>>, reopenExplained: boolean) => {
+        try {
+            setIsSubmittingErrors(true);
+            message.loading({ content: 'Đang lưu lỗi vào hệ thống...', key: 'saveErrors' });
+            const res = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ errors: errorsPayload, allowReopenExplained: reopenExplained })
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                const reopened = Number(data.reopenedCount || 0);
+                const pendingSkipped = Number(data.pendingDuplicateCount || 0);
+                if (data.count === 0 && data.duplicateCount > 0) {
+                    message.warning({
+                        content: `Không có lỗi nào được lưu (đã bỏ qua ${pendingSkipped} lỗi Chưa xử lý${data.explainedDuplicateCount > 0 && !reopenExplained ? `, ${data.explainedDuplicateCount} lỗi Đã xử lý` : ''})!`,
+                        key: 'saveErrors'
+                    });
+                } else if (data.duplicateCount > 0 || reopened > 0) {
+                    const details: string[] = [];
+                    if (reopened > 0) details.push(`gồm ${reopened} lỗi Đã xử lý nhưng vẫn còn lỗi`);
+                    if (data.duplicateCount > 0) details.push(`bỏ qua ${data.duplicateCount} lỗi trùng`);
+                    message.success({
+                        content: `Lưu thành công ${data.count} lỗi vào hệ thống (${details.join('; ')})!`,
+                        key: 'saveErrors'
+                    });
+                } else {
+                    message.success({ content: `Lưu thành công ${data.count} lỗi vào hệ thống!`, key: 'saveErrors' });
+                }
+                setSavePreviewOpen(false);
+                setPendingErrorsPayload([]);
+                setSavePreviewStats(null);
+            } else {
+                const err = await res.json();
+                message.error({ content: `Lỗi: ${err.error}`, key: 'saveErrors' });
+            }
+        } catch (error) {
+            message.error({ content: 'Không thể kết nối đến máy chủ', key: 'saveErrors' });
+        } finally {
+            setIsSubmittingErrors(false);
+        }
     };
 
     const handleSaveErrorsToDB = async () => {
@@ -515,29 +605,37 @@ export default function DetailedReport() {
         });
 
         try {
-            message.loading({ content: 'Đang lưu lỗi vào hệ thống...', key: 'saveErrors' });
-            const res = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
+            message.loading({ content: 'Đang kiểm tra dữ liệu trùng trước khi lưu...', key: 'saveErrors' });
+            const dryRes = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ errors: errorsToSave })
+                body: JSON.stringify({ errors: errorsToSave, dryRun: true })
             });
 
-            if (res.ok) {
-                const data = await res.json();
-                if (data.count === 0 && data.duplicateCount > 0) {
-                    message.warning({ content: `Tất cả ${data.duplicateCount} lỗi đã được lưu từ trước, bỏ qua lưu trùng lặp!`, key: 'saveErrors' });
-                } else if (data.duplicateCount > 0) {
-                    message.success({ content: `Lưu thành công ${data.count} lỗi mới (bỏ qua ${data.duplicateCount} lỗi đã tồn tại)`, key: 'saveErrors' });
-                } else {
-                    message.success({ content: `Lưu thành công ${data.count} lỗi vào hệ thống!`, key: 'saveErrors' });
-                }
-            } else {
-                const err = await res.json();
+            if (!dryRes.ok) {
+                const err = await dryRes.json();
                 message.error({ content: `Lỗi: ${err.error}`, key: 'saveErrors' });
+                return;
+            }
+
+            const dryData: SaveErrorsPreviewStats = await dryRes.json();
+            if (dryData.pendingDuplicateCount === 0 && dryData.explainedDuplicateCount === 0) {
+                await executeSaveErrors(errorsToSave, true);
+            } else {
+                message.destroy('saveErrors');
+                setPendingErrorsPayload(errorsToSave);
+                setSavePreviewStats(dryData);
+                setAllowReopenExplained(true);
+                setSavePreviewOpen(true);
             }
         } catch (error) {
             message.error({ content: 'Không thể kết nối đến máy chủ', key: 'saveErrors' });
         }
+    };
+
+    const confirmSaveFromPreview = async () => {
+        if (pendingErrorsPayload.length === 0) return;
+        await executeSaveErrors(pendingErrorsPayload, allowReopenExplained);
     };
 
     const handleSaveToServer = () => {
@@ -805,11 +903,19 @@ export default function DetailedReport() {
                         </div>
                     }
                     extra={
-                        <Space>
+                        <Space wrap size="small">
+                            <DatePicker.RangePicker
+                                format="DD/MM/YYYY"
+                                placeholder={['Từ ngày ra', 'Đến ngày ra']}
+                                value={ngayRaRange}
+                                onChange={(dates) => setNgayRaRange(dates as [Dayjs | null, Dayjs | null] | null)}
+                                allowEmpty={[true, true]}
+                                style={{ width: 245 }}
+                            />
                             <AutoComplete
                                 placeholder="Tìm hoặc chọn tên quy tắc..."
                                 allowClear
-                                style={{ width: 340 }}
+                                style={{ width: 320 }}
                                 options={uniqueRules}
                                 value={searchErrorText}
                                 onChange={(val) => setSearchErrorText(val)}
@@ -914,6 +1020,71 @@ export default function DetailedReport() {
                             />
                         </div>
                     </div>
+                </Modal>
+
+                <Modal
+                    title="Cảnh báo lỗi đã từng lưu vào CSDL"
+                    open={savePreviewOpen}
+                    onOk={confirmSaveFromPreview}
+                    onCancel={() => {
+                        setSavePreviewOpen(false);
+                        setPendingErrorsPayload([]);
+                        setSavePreviewStats(null);
+                    }}
+                    okText={`Xác nhận lưu (${(savePreviewStats?.newCount || 0) + (allowReopenExplained ? (savePreviewStats?.explainedDuplicateCount || 0) : 0)} lỗi)`}
+                    cancelText="Hủy"
+                    confirmLoading={isSubmittingErrors}
+                    okButtonProps={{
+                        disabled: ((savePreviewStats?.newCount || 0) + (allowReopenExplained ? (savePreviewStats?.explainedDuplicateCount || 0) : 0)) === 0
+                    }}
+                    width={580}
+                >
+                    {savePreviewStats && (
+                        <div className="space-y-3 pt-1">
+                            <div className="text-sm text-slate-600">
+                                Hệ thống kiểm tra <b>{savePreviewStats.totalRequested}</b> dòng lỗi chuẩn bị lưu và phát hiện có dữ liệu đã lưu từ trước:
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-emerald-700 font-medium">1. Lỗi mới hoàn toàn (sẽ lưu):</span>
+                                    <Tag color="success" className="m-0 font-bold">{savePreviewStats.newCount} dòng</Tag>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-amber-700 font-medium">2. Đã lưu &amp; Đã xử lý nhưng nay vẫn còn lỗi:</span>
+                                    <Tag color="warning" className="m-0 font-bold">{savePreviewStats.explainedDuplicateCount} dòng</Tag>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-red-700 font-medium">3. Đã lưu &amp; Chưa xử lý (chặn lưu trùng):</span>
+                                    <Tag color="error" className="m-0 font-bold">{savePreviewStats.pendingDuplicateCount} dòng</Tag>
+                                </div>
+                            </div>
+
+                            {savePreviewStats.explainedDuplicateCount > 0 && (
+                                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                                    <Checkbox
+                                        checked={allowReopenExplained}
+                                        onChange={(e) => setAllowReopenExplained(e.target.checked)}
+                                    >
+                                        <span className="font-medium text-slate-800">
+                                            Cho phép tạo dòng lỗi mới cho các việc Đã xử lý nhưng vẫn còn lỗi ({savePreviewStats.explainedDuplicateCount} dòng)
+                                        </span>
+                                    </Checkbox>
+                                    <div className="text-xs text-slate-500 mt-1 pl-6">
+                                        Bản ghi cũ đã xử lý vẫn được giữ nguyên lịch sử; dòng lỗi mới sẽ tạo ở trạng thái Chờ xử lý (PENDING).
+                                    </div>
+                                </div>
+                            )}
+
+                            {((savePreviewStats.newCount || 0) + (allowReopenExplained ? (savePreviewStats.explainedDuplicateCount || 0) : 0)) === 0 && (
+                                <Alert
+                                    type="warning"
+                                    showIcon
+                                    title="Không có dòng lỗi nào hợp lệ để lưu (các lỗi chưa xử lý không được phép lưu trùng)."
+                                />
+                            )}
+                        </div>
+                    )}
                 </Modal>
             </div>
         </div>
