@@ -1,7 +1,7 @@
 'use client';
 import React, { useState } from 'react';
 import { Button, Switch, Tag, Space, Tooltip, Alert } from 'antd';
-import { ArrowUpOutlined, ArrowDownOutlined, UndoOutlined, SaveOutlined, DownOutlined, UpOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, ArrowDownOutlined, UndoOutlined, SaveOutlined, DownOutlined, UpOutlined, HolderOutlined } from '@ant-design/icons';
 import {
     PriorityRuleItem,
     PRIORITY_META_MAP,
@@ -32,8 +32,11 @@ export default function PriorityConfigPanel({
     defaultCollapsed = false,
 }: PriorityConfigPanelProps) {
     const [collapsed, setCollapsed] = useState<boolean>(collapsible ? defaultCollapsed : false);
+    const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+    const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
     const isCollapsed = collapsible && collapsed;
     const enabledCount = rules.filter((r) => r.enabled).length;
+
     const handleMove = (index: number, direction: -1 | 1) => {
         const targetIndex = index + direction;
         if (targetIndex < 0 || targetIndex >= rules.length) return;
@@ -41,6 +44,22 @@ export default function PriorityConfigPanel({
         const temp = next[index];
         next[index] = next[targetIndex];
         next[targetIndex] = temp;
+        onChange(next);
+    };
+
+    const handleReorder = (fromIndex: number, toIndex: number) => {
+        if (
+            fromIndex === toIndex ||
+            fromIndex < 0 ||
+            toIndex < 0 ||
+            fromIndex >= rules.length ||
+            toIndex >= rules.length
+        ) {
+            return;
+        }
+        const next = [...rules];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
         onChange(next);
     };
 
@@ -91,7 +110,7 @@ export default function PriorityConfigPanel({
                     </div>
                     {!isCollapsed && (
                         <div style={{ fontSize: 12, color: '#595959', marginTop: 2 }}>
-                            Sắp xếp từ trên xuống dưới (Ưu tiên #1 cao nhất). Nếu tắt (OFF) hoặc không chọn dữ liệu, thuật toán sẽ bỏ qua quy tắc đó.
+                            Kéo thả các dòng (hoặc dùng mũi tên ↑ ↓) từ trên xuống dưới (Ưu tiên #1 cao nhất). Nếu tắt (OFF) hoặc không chọn dữ liệu, thuật toán sẽ bỏ qua quy tắc đó.
                         </div>
                     )}
                 </div>
@@ -143,15 +162,51 @@ export default function PriorityConfigPanel({
                         }
                     />
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div
+                        style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                        onDragLeave={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                                setDragOverIndex(null);
+                            }
+                        }}
+                    >
                 {rules.map((item, idx) => {
                     const meta = PRIORITY_META_MAP[item.key];
                     if (!meta) return null;
                     const rankNumber = item.enabled ? ++enabledRankCounter : null;
+                    const isDragging = draggedIndex === idx;
+                    const isDropTarget = dragOverIndex === idx && draggedIndex !== null && draggedIndex !== idx;
+                    const dropBefore = isDropTarget && draggedIndex !== null && draggedIndex > idx;
+                    const dropAfter = isDropTarget && draggedIndex !== null && draggedIndex < idx;
 
                     return (
                         <div
                             key={item.key}
+                            draggable
+                            onDragStart={(e) => {
+                                setDraggedIndex(idx);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', item.key);
+                            }}
+                            onDragOver={(e) => {
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'move';
+                                if (dragOverIndex !== idx) {
+                                    setDragOverIndex(idx);
+                                }
+                            }}
+                            onDrop={(e) => {
+                                e.preventDefault();
+                                if (draggedIndex !== null && draggedIndex !== idx) {
+                                    handleReorder(draggedIndex, idx);
+                                }
+                                setDraggedIndex(null);
+                                setDragOverIndex(null);
+                            }}
+                            onDragEnd={() => {
+                                setDraggedIndex(null);
+                                setDragOverIndex(null);
+                            }}
                             style={{
                                 display: 'flex',
                                 alignItems: 'center',
@@ -159,25 +214,38 @@ export default function PriorityConfigPanel({
                                 gap: 10,
                                 padding: '8px 12px',
                                 borderRadius: 6,
-                                background: item.enabled ? '#ffffff' : '#f5f5f5',
-                                border: item.enabled ? '1px solid #d6e4ff' : '1px dashed #d9d9d9',
-                                opacity: item.enabled ? 1 : 0.72,
+                                cursor: isDragging ? 'grabbing' : 'grab',
+                                userSelect: 'none',
+                                transition: 'background-color 0.15s, border-color 0.15s, opacity 0.15s',
+                                background: isDropTarget ? '#e6f4ff' : (item.enabled ? '#ffffff' : '#f5f5f5'),
+                                border: isDragging
+                                    ? '1px dashed #1677ff'
+                                    : (item.enabled ? '1px solid #d6e4ff' : '1px dashed #d9d9d9'),
+                                boxShadow: dropBefore
+                                    ? 'inset 0 3px 0 #1677ff'
+                                    : (dropAfter ? 'inset 0 -3px 0 #1677ff' : undefined),
+                                opacity: isDragging ? 0.45 : (item.enabled ? 1 : 0.72),
                             }}
                         >
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                                <Tooltip title="Nắm kéo lên / xuống để sắp xếp ưu tiên">
+                                    <HolderOutlined style={{ color: '#8c8c8c', fontSize: 15, flexShrink: 0 }} />
+                                </Tooltip>
                                 <Tag
                                     color={item.enabled ? meta.tagColor : 'default'}
                                     style={{ minWidth: 74, textAlign: 'center', fontWeight: 700, margin: 0 }}
                                 >
                                     {item.enabled ? `Ưu tiên #${rankNumber}` : 'Đã tắt'}
                                 </Tag>
-                                <Switch
-                                    size="small"
-                                    checked={item.enabled}
-                                    onChange={(checked) => handleToggle(idx, checked)}
-                                    checkedChildren="Bật"
-                                    unCheckedChildren="Tắt"
-                                />
+                                <span onMouseDown={(e) => e.stopPropagation()}>
+                                    <Switch
+                                        size="small"
+                                        checked={item.enabled}
+                                        onChange={(checked) => handleToggle(idx, checked)}
+                                        checkedChildren="Bật"
+                                        unCheckedChildren="Tắt"
+                                    />
+                                </span>
                                 <div style={{ minWidth: 0, flex: 1 }}>
                                     <div style={{ fontWeight: 600, fontSize: 13, color: item.enabled ? '#1f2937' : '#8c8c8c' }}>
                                         {meta.label}
@@ -188,7 +256,7 @@ export default function PriorityConfigPanel({
                                 </div>
                             </div>
 
-                            <Space size={4}>
+                            <Space size={4} onMouseDown={(e) => e.stopPropagation()}>
                                 <Tooltip title="Tăng mức ưu tiên (lên trên)">
                                     <Button
                                         size="small"
