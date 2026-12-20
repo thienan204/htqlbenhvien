@@ -15,6 +15,19 @@ import PageInstruction from '@/components/shared/PageInstruction';
 import Mau05Config from '../components/Mau05Config';
 import PriorityConfigPanel from '../_components/PriorityConfigPanel';
 import { PriorityKey, PriorityRuleItem, DEFAULT_PRIORITY_RULES, normalizePriorityConfig } from '../_lib/priorityConfig';
+import {
+    LAST_CONTEXT_KEY,
+    LastScheduleContext,
+    DeptSchedulePreferences,
+    UploadedFileWorkspace,
+    DayScheduleSession,
+    getDeptPrefsKey,
+    getUploadedFileKey,
+    getDaySessionKey,
+    safeGetStorage,
+    safeSetStorage,
+    safeRemoveStorage,
+} from '../_lib/schedulePersistence';
 
 const { Option } = Select;
 
@@ -216,10 +229,25 @@ export default function ClinicalSchedulingPage() {
     const [requireAttendanceConfig, setRequireAttendanceConfig] = useState<boolean>(false);
     const [hasConfirmedAttendance, setHasConfirmedAttendance] = useState<boolean>(false);
     const [attendanceStats, setAttendanceStats] = useState<{ working: number; off: number }>({ working: 0, off: 0 });
+    const [hasRestoredContext, setHasRestoredContext] = useState<boolean>(false);
+    const [hydratedDeptKey, setHydratedDeptKey] = useState<string | null>(null);
+    const [hydratedDayKey, setHydratedDayKey] = useState<string | null>(null);
 
-    // Khôi phục tùy chọn ca dịch vụ theo Khoa/Phòng từ localStorage
+    // States for Excel column mapping
+    const [mappingModalVisible, setMappingModalVisible] = useState(false);
+    const [excelHeaders, setExcelHeaders] = useState<string[]>([]);
+    const [templates, setTemplates] = useState<any[]>([]);
+    const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+    const [activeInnerTab, setActiveInnerTab] = useState('basic');
+    const [unconfiguredCount, setUnconfiguredCount] = useState(0);
+    const [rawExcelData, setRawExcelData] = useState<any[]>([]);
+
+    // Khôi phục tùy chọn ca dịch vụ, cấu hình khoa và file đã nạp theo Khoa/Phòng từ localStorage
     useEffect(() => {
-        if (!selectedDept) return;
+        if (!selectedDept) {
+            setHydratedDeptKey(null);
+            return;
+        }
         try {
             const saved = localStorage.getItem(`clinical_scheduling_service_shifts_${selectedDept}`);
             if (saved) {
@@ -255,10 +283,158 @@ export default function ClinicalSchedulingPage() {
             } else {
                 setDoctorTimeRanges([]);
             }
+
+            // Khôi phục các tùy chọn mở rộng theo Khoa (chống mất khi F5)
+            const deptPrefs = safeGetStorage<DeptSchedulePreferences>(getDeptPrefsKey(selectedDept));
+            setEnableAdvancedPriority(typeof deptPrefs?.enableAdvancedPriority === 'boolean' ? deptPrefs.enableAdvancedPriority : false);
+            setHeuristic(deptPrefs?.heuristic || 'LPT');
+            setUseSavedSchedule(typeof deptPrefs?.useSavedSchedule === 'boolean' ? deptPrefs.useSavedSchedule : false);
+            setEnableStaffMapping(typeof deptPrefs?.enableStaffMapping === 'boolean' ? deptPrefs.enableStaffMapping : false);
+            setServiceStaffMappings(
+                deptPrefs?.serviceStaffMappings && typeof deptPrefs.serviceStaffMappings === 'object'
+                    ? deptPrefs.serviceStaffMappings
+                    : {}
+            );
+            setMorningStaffs(Array.isArray(deptPrefs?.morningStaffs) ? deptPrefs.morningStaffs : []);
+            setAfternoonStaffs(Array.isArray(deptPrefs?.afternoonStaffs) ? deptPrefs.afternoonStaffs : []);
+            setStaffShiftMode(deptPrefs?.staffShiftMode === 'FLEXIBLE' ? 'FLEXIBLE' : 'STRICT');
+            setDateSourceColumn(typeof deptPrefs?.dateSourceColumn === 'string' ? deptPrefs.dateSourceColumn : '');
+            setSelectedTemplateId(deptPrefs?.selectedTemplateId !== undefined ? deptPrefs.selectedTemplateId : null);
+            setActiveInnerTab(deptPrefs?.activeInnerTab || 'basic');
+            if (Array.isArray(deptPrefs?.deptPriorityDraft) && deptPrefs.deptPriorityDraft.length > 0) {
+                const draft = normalizePriorityConfig(deptPrefs.deptPriorityDraft);
+                setDeptPriorities(prev => ({ ...prev, [selectedDept]: draft }));
+            }
+
+            // Khôi phục dữ liệu Excel đã tải lên của Khoa (nếu có)
+            const uploadedWs = safeGetStorage<UploadedFileWorkspace>(getUploadedFileKey(selectedDept));
+            if (uploadedWs && Array.isArray(uploadedWs.uploadedData) && uploadedWs.uploadedData.length > 0) {
+                setUploadedData(uploadedWs.uploadedData);
+                setExcelHeaders(Array.isArray(uploadedWs.excelHeaders) ? uploadedWs.excelHeaders : []);
+                setUniqueServices(Array.isArray(uploadedWs.uniqueServices) ? uploadedWs.uniqueServices : []);
+                setUniqueServiceCodes(Array.isArray(uploadedWs.uniqueServiceCodes) ? uploadedWs.uniqueServiceCodes : []);
+                setSelectedServices(Array.isArray(uploadedWs.selectedServices) ? uploadedWs.selectedServices : []);
+            } else {
+                setUploadedData([]);
+                setExcelHeaders([]);
+                setUniqueServices([]);
+                setUniqueServiceCodes([]);
+                setSelectedServices([]);
+            }
         } catch (e) {
             console.error('Error loading service shifts / doctor hours from localStorage', e);
         }
+        setHydratedDeptKey(selectedDept);
     }, [selectedDept]);
+
+    // Tự động lưu cấu hình tùy chọn theo Khoa mỗi khi người dùng thay đổi
+    useEffect(() => {
+        if (!selectedDept || hydratedDeptKey !== selectedDept) return;
+        const existing = safeGetStorage<DeptSchedulePreferences>(getDeptPrefsKey(selectedDept));
+        safeSetStorage(getDeptPrefsKey(selectedDept), {
+            ...existing,
+            enableAdvancedPriority,
+            heuristic,
+            useSavedSchedule,
+            enableStaffMapping,
+            serviceStaffMappings,
+            morningStaffs,
+            afternoonStaffs,
+            staffShiftMode,
+            dateSourceColumn,
+            selectedTemplateId,
+            activeInnerTab,
+        });
+    }, [
+        hydratedDeptKey,
+        selectedDept,
+        enableAdvancedPriority,
+        heuristic,
+        useSavedSchedule,
+        enableStaffMapping,
+        serviceStaffMappings,
+        morningStaffs,
+        afternoonStaffs,
+        staffShiftMode,
+        dateSourceColumn,
+        selectedTemplateId,
+        activeInnerTab,
+    ]);
+
+    // Tự động lưu dữ liệu Excel đã tải lên & danh sách dịch vụ được tích chọn theo Khoa
+    useEffect(() => {
+        if (!selectedDept || hydratedDeptKey !== selectedDept) return;
+        if (uploadedData.length > 0) {
+            safeSetStorage(getUploadedFileKey(selectedDept), {
+                uploadedData,
+                excelHeaders,
+                uniqueServices,
+                uniqueServiceCodes,
+                selectedServices,
+                updatedAt: Date.now(),
+            });
+        } else {
+            safeRemoveStorage(getUploadedFileKey(selectedDept));
+        }
+    }, [hydratedDeptKey, selectedDept, uploadedData, excelHeaders, uniqueServices, uniqueServiceCodes, selectedServices]);
+
+    // Khôi phục phiên làm việc theo Khoa + Ngày (BN ưu tiên, giờ hẹn, kết quả vừa xếp)
+    useEffect(() => {
+        if (!selectedDept || !selectedDate) {
+            setHydratedDayKey(null);
+            return;
+        }
+        const dayKey = `${selectedDept}__${selectedDate}`;
+        const dayWs = safeGetStorage<DayScheduleSession>(getDaySessionKey(selectedDept, selectedDate));
+        if (dayWs) {
+            setMorningPatients(Array.isArray(dayWs.morningPatients) ? dayWs.morningPatients : []);
+            setAfternoonPatients(Array.isArray(dayWs.afternoonPatients) ? dayWs.afternoonPatients : []);
+            setPatientTimeConstraints(Array.isArray(dayWs.patientTimeConstraints) ? dayWs.patientTimeConstraints : []);
+            setScheduledData(Array.isArray(dayWs.scheduledData) ? dayWs.scheduledData : []);
+            setFailedData(Array.isArray(dayWs.failedData) ? dayWs.failedData : []);
+            setRunComparison(dayWs.runComparison && typeof dayWs.runComparison === 'object' ? dayWs.runComparison : {});
+        } else {
+            setMorningPatients([]);
+            setAfternoonPatients([]);
+            setPatientTimeConstraints([]);
+            setScheduledData([]);
+            setFailedData([]);
+            setRunComparison({});
+        }
+        setHydratedDayKey(dayKey);
+    }, [selectedDept, selectedDate]);
+
+    // Tự động lưu phiên làm việc theo Khoa + Ngày
+    useEffect(() => {
+        if (!selectedDept || !selectedDate) return;
+        const dayKey = `${selectedDept}__${selectedDate}`;
+        if (hydratedDayKey !== dayKey) return;
+        safeSetStorage(getDaySessionKey(selectedDept, selectedDate), {
+            morningPatients,
+            afternoonPatients,
+            patientTimeConstraints,
+            scheduledData,
+            failedData,
+            runComparison,
+            updatedAt: Date.now(),
+        });
+    }, [
+        hydratedDayKey,
+        selectedDept,
+        selectedDate,
+        morningPatients,
+        afternoonPatients,
+        patientTimeConstraints,
+        scheduledData,
+        failedData,
+        runComparison,
+    ]);
+
+    // Ghi nhớ ngày và Khoa vừa chọn để F5 không bị quay về mặc định
+    useEffect(() => {
+        if (!hasRestoredContext) return;
+        safeSetStorage(LAST_CONTEXT_KEY, { selectedDate, selectedDept });
+    }, [hasRestoredContext, selectedDate, selectedDept]);
 
     const handleAddDoctorTimeRange = () => {
         const newId = `doc_range_${Date.now()}`;
@@ -666,15 +842,6 @@ export default function ClinicalSchedulingPage() {
         return result;
     }, [scheduledData]);
 
-    // States for Excel column mapping
-    const [mappingModalVisible, setMappingModalVisible] = useState(false);
-    const [excelHeaders, setExcelHeaders] = useState<string[]>([]);
-    const [templates, setTemplates] = useState<any[]>([]);
-    const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
-    const [activeInnerTab, setActiveInnerTab] = useState('basic');
-    const [unconfiguredCount, setUnconfiguredCount] = useState(0);
-    const [rawExcelData, setRawExcelData] = useState<any[]>([]);
-
     const handleConfigStatus = useCallback((count: number) => {
         setUnconfiguredCount(count);
     }, []);
@@ -903,6 +1070,15 @@ export default function ClinicalSchedulingPage() {
 
     useEffect(() => {
         let isMounted = true;
+        const savedContext = safeGetStorage<LastScheduleContext>(LAST_CONTEXT_KEY);
+        if (savedContext?.selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(savedContext.selectedDate) && dayjs(savedContext.selectedDate).isValid()) {
+            setSelectedDate(savedContext.selectedDate);
+        }
+        if (savedContext?.selectedDept) {
+            setSelectedDept(savedContext.selectedDept);
+        }
+        setHasRestoredContext(true);
+
         const savedMapping = localStorage.getItem('clinical_schedule_column_mapping');
         if (savedMapping) {
             try {
@@ -922,7 +1098,18 @@ export default function ClinicalSchedulingPage() {
             .then(data => {
                 if (isMounted && data.success) {
                     if (data.deptHours) setDeptHours(data.deptHours);
-                    if (data.deptPriorities) setDeptPriorities(data.deptPriorities);
+                    if (data.deptPriorities) {
+                        setDeptPriorities(prev => {
+                            const merged = { ...data.deptPriorities };
+                            Object.keys(prev).forEach(deptCode => {
+                                const prefs = safeGetStorage<DeptSchedulePreferences>(getDeptPrefsKey(deptCode));
+                                if (Array.isArray(prefs?.deptPriorityDraft) && prefs.deptPriorityDraft.length > 0) {
+                                    merged[deptCode] = normalizePriorityConfig(prefs.deptPriorityDraft);
+                                }
+                            });
+                            return merged;
+                        });
+                    }
                 }
             })
             .catch(console.error);
@@ -1015,7 +1202,7 @@ export default function ClinicalSchedulingPage() {
                     setDepartments(depts);
                     
                     // Tự động chọn khoa nếu chỉ có 1 khoa (hoặc user ko phải admin)
-                    if (depts.length === 1 && !selectedDept) {
+                    if (depts.length === 1 && (!selectedDept || !depts.some((d: any) => d.ma_khoa === selectedDept))) {
                         setSelectedDept(depts[0].ma_khoa);
                     }
                 }
@@ -1224,6 +1411,10 @@ export default function ClinicalSchedulingPage() {
             });
             const data = await parseJsonResponse(res);
             if (data.success) {
+                const existing = safeGetStorage<DeptSchedulePreferences>(getDeptPrefsKey(selectedDept));
+                if (existing && existing.deptPriorityDraft) {
+                    safeSetStorage(getDeptPrefsKey(selectedDept), { ...existing, deptPriorityDraft: null });
+                }
                 message.success('Đã lưu thứ tự ưu tiên cho Khoa này!');
             } else {
                 message.error('Lỗi lưu cấu hình ưu tiên: ' + data.message);
@@ -2209,6 +2400,38 @@ export default function ClinicalSchedulingPage() {
                                     Tải File Lên
                                 </Button>
                             </Upload>
+                            {(uploadedData.length > 0 || scheduledData.length > 0) && (
+                                <Popconfirm
+                                    title="Xóa dữ liệu tạm của ngày này?"
+                                    description="Xóa file Excel đã tải lên, danh sách BN ưu tiên và kết quả vừa xếp (giữ nguyên cấu hình Khoa)."
+                                    okText="Xóa tạm"
+                                    cancelText="Hủy"
+                                    onConfirm={() => {
+                                        setUploadedData([]);
+                                        setExcelHeaders([]);
+                                        setUniqueServices([]);
+                                        setUniqueServiceCodes([]);
+                                        setSelectedServices([]);
+                                        setMorningPatients([]);
+                                        setAfternoonPatients([]);
+                                        setPatientTimeConstraints([]);
+                                        setScheduledData([]);
+                                        setFailedData([]);
+                                        setRunComparison({});
+                                        if (selectedDept) {
+                                            safeRemoveStorage(getUploadedFileKey(selectedDept));
+                                            if (selectedDate) {
+                                                safeRemoveStorage(getDaySessionKey(selectedDept, selectedDate));
+                                            }
+                                        }
+                                        message.success('Đã xóa dữ liệu tạm của phiên làm việc!');
+                                    }}
+                                >
+                                    <Tooltip title="Xóa file Excel & kết quả tạm của ngày này để làm lại từ đầu">
+                                        <Button icon={<DeleteOutlined />} danger />
+                                    </Tooltip>
+                                </Popconfirm>
+                            )}
                         </div>
                     </Col>
                 </Row>
@@ -2518,6 +2741,8 @@ export default function ClinicalSchedulingPage() {
                                                 onChange={(nextRules) => {
                                                     if (!selectedDept) return;
                                                     setDeptPriorities(prev => ({ ...prev, [selectedDept]: nextRules }));
+                                                    const existing = safeGetStorage<DeptSchedulePreferences>(getDeptPrefsKey(selectedDept));
+                                                    safeSetStorage(getDeptPrefsKey(selectedDept), { ...existing, deptPriorityDraft: nextRules });
                                                 }}
                                                 onReset={() => {
                                                     if (!selectedDept) return;
@@ -2525,6 +2750,8 @@ export default function ClinicalSchedulingPage() {
                                                         ...prev,
                                                         [selectedDept]: DEFAULT_PRIORITY_RULES.map(r => ({ ...r }))
                                                     }));
+                                                    const existing = safeGetStorage<DeptSchedulePreferences>(getDeptPrefsKey(selectedDept));
+                                                    safeSetStorage(getDeptPrefsKey(selectedDept), { ...existing, deptPriorityDraft: null });
                                                 }}
                                                 onSave={selectedDept ? handleSaveDeptPriorities : undefined}
                                             />
