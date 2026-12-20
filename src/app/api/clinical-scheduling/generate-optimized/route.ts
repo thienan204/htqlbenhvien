@@ -2,6 +2,19 @@ import { NextResponse } from 'next/server';
 import { PrismaClient } from '@prisma/client';
 import dayjs from 'dayjs';
 import { isSystemConfigEnabled } from '@/lib/systemConfig';
+import {
+    PriorityRuleItem,
+    normalizePriorityConfig,
+} from '@/app/clinical-scheduling/_lib/priorityConfig';
+import {
+    preloadSavedSchedulesToTrackers,
+    findExcludedTier1StaffWithMatchingCCHN,
+    formatTier1Hint,
+    detectPreSchedulingConflicts,
+    diagnoseSchedulingFailure,
+    isPriorityEnabled,
+    formatPriorityBadge,
+} from '../_lib/priorityDiagnostics';
 
 const prisma = new PrismaClient();
 
@@ -73,25 +86,57 @@ export async function POST(request: Request) {
             date, 
             maKhoa, 
             services, 
-            patientShifts = {}, 
-            serviceShifts = {},
-            morningServices = [],
-            afternoonServices = [],
-            serviceStaffMappings = {}, 
+            patientShifts: rawPatientShifts = {}, 
+            serviceShifts: rawServiceShifts = {},
+            morningServices: rawMorningServices = [],
+            afternoonServices: rawAfternoonServices = [],
+            serviceStaffMappings: rawServiceStaffMappings = {}, 
             serviceMappingMode = 'FLEXIBLE',
             isStrictServiceStaffMapping,
-            staffShifts = {}, 
+            staffShifts: rawStaffShifts = {}, 
             staffShiftMode = 'STRICT',
-            morningStaffs = [], 
-            afternoonStaffs = [], 
-            doctorTimeRanges = [],
+            morningStaffs: rawMorningStaffs = [], 
+            afternoonStaffs: rawAfternoonStaffs = [], 
+            doctorTimeRanges: rawDoctorTimeRanges = [],
             savedSchedules = [], 
-            patientTimeConstraints = [], 
-            heuristic = 'LPT' 
+            patientTimeConstraints: rawPatientTimeConstraints = [], 
+            heuristic = 'LPT',
+            enableAdvancedPriority = false,
+            priorityConfig: rawPriorityConfig = null,
         } = body;
 
+        // Xác định cấu hình thứ tự ưu tiên Tầng 2 (chỉ dùng khi enableAdvancedPriority = true)
+        let priorityRules: PriorityRuleItem[] = normalizePriorityConfig(rawPriorityConfig);
+        if (enableAdvancedPriority && (!Array.isArray(rawPriorityConfig) || rawPriorityConfig.length === 0)) {
+            const deptPrioRecord = await prisma.systemConfig.findUnique({
+                where: { key: 'clinical_scheduling_dept_priorities' }
+            });
+            if (deptPrioRecord?.value) {
+                try {
+                    const parsed = JSON.parse(deptPrioRecord.value);
+                    if (parsed && Array.isArray(parsed[maKhoa])) {
+                        priorityRules = normalizePriorityConfig(parsed[maKhoa]);
+                    }
+                } catch {}
+            }
+        }
+
+        // Khi enableAdvancedPriority = true, bỏ qua các ưu tiên bị tắt (enabled === false)
+        const patientShifts = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'PATIENT_SHIFT')) ? rawPatientShifts : {};
+        const serviceShifts = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'SERVICE_SHIFT')) ? rawServiceShifts : {};
+        const morningServices = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'SERVICE_SHIFT')) ? rawMorningServices : [];
+        const afternoonServices = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'SERVICE_SHIFT')) ? rawAfternoonServices : [];
+        const serviceStaffMappings = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'SERVICE_STAFF_MAPPING')) ? rawServiceStaffMappings : {};
+        const staffShifts = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'STAFF_SHIFT')) ? rawStaffShifts : {};
+        const morningStaffs = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'STAFF_SHIFT')) ? rawMorningStaffs : [];
+        const afternoonStaffs = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'STAFF_SHIFT')) ? rawAfternoonStaffs : [];
+        const doctorTimeRanges = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'DOCTOR_TIME_RANGE')) ? rawDoctorTimeRanges : [];
+        const patientTimeConstraints = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'PATIENT_TIME_CONSTRAINT')) ? rawPatientTimeConstraints : [];
+
         // Xác định chế độ gán dịch vụ: STRICT (Cố định cứng) vs FLEXIBLE (Linh hoạt, san sẻ ca khi hết giờ)
-        const isStrict = serviceMappingMode === 'STRICT' || isStrictServiceStaffMapping === true;
+        const isStrict = (!enableAdvancedPriority || isPriorityEnabled(priorityRules, 'SERVICE_STAFF_MAPPING'))
+            ? (serviceMappingMode === 'STRICT' || isStrictServiceStaffMapping === true)
+            : false;
 
         // Xử lý bản đồ nhân sự được gán cứng vào các dịch vụ cụ thể
         const allAssignedStaffIds = new Set<string>();
@@ -330,9 +375,10 @@ export async function POST(request: Request) {
             machineUsageCount[m.MA_MAY] = 0;
         });
 
-        const scheduledResults = [];
-        const failedResults = [];
+        const scheduledResults: any[] = [];
+        const failedResults: any[] = [];
         const patientAssignedStaff: Record<string, Set<string>> = {};
+        const availableStaffIds = new Set(availableStaff.map(s => s.id));
 
         // Bản đồ giới hạn thời gian riêng của từng bệnh nhân (hẹn giờ ra viện, chuyển khoa...)
         const patientConstraintMap: Record<string, { startMinutes: number; endMinutes: number; note: string }> = {};
@@ -349,30 +395,42 @@ export async function POST(request: Request) {
         }
 
         // --- PRE-LOAD TRACKERS WITH ALL SAVED SCHEDULES ---
-        // Block out all time slots that were previously saved, regardless of whether they appear in the new Excel file or not.
-        savedSchedules.forEach((saved: any) => {
-            const sStart = parseTime(saved.bat_dau);
-            const sEnd = parseTime(saved.ket_thuc);
-            const ma_nv = saved.ma_nv;
-            const ma_may = saved.ma_may;
-            const ma_ba = saved.ma_ba;
-            
-            if (ma_nv) {
-                if (!staffTracker[ma_nv]) staffTracker[ma_nv] = [];
-                staffTracker[ma_nv].push({ start: sStart, end: sEnd });
-                if (!patientAssignedStaff[ma_ba]) patientAssignedStaff[ma_ba] = new Set();
-                patientAssignedStaff[ma_ba].add(ma_nv);
-            }
-            if (ma_may) {
-                if (!machineTracker[ma_may]) machineTracker[ma_may] = [];
-                machineTracker[ma_may].push({ start: sStart, end: sEnd });
-                machineUsageCount[ma_may] = (machineUsageCount[ma_may] || 0) + 1;
-            }
-            if (ma_ba) {
-                if (!patientTracker[ma_ba]) patientTracker[ma_ba] = [];
-                patientTracker[ma_ba].push({ start: sStart, end: sEnd });
-            }
-        });
+        if (enableAdvancedPriority) {
+            preloadSavedSchedulesToTrackers({
+                savedSchedules,
+                availableStaff,
+                parseTimeFn: parseTime,
+                staffTracker,
+                patientTracker,
+                machineTracker,
+                machineUsageCount,
+                patientAssignedStaff,
+            });
+        } else {
+            savedSchedules.forEach((saved: any) => {
+                const sStart = parseTime(saved.bat_dau);
+                const sEnd = parseTime(saved.ket_thuc);
+                const ma_nv = saved.ma_nv;
+                const ma_may = saved.ma_may;
+                const ma_ba = saved.ma_ba;
+                
+                if (ma_nv) {
+                    if (!staffTracker[ma_nv]) staffTracker[ma_nv] = [];
+                    staffTracker[ma_nv].push({ start: sStart, end: sEnd });
+                    if (!patientAssignedStaff[ma_ba]) patientAssignedStaff[ma_ba] = new Set();
+                    patientAssignedStaff[ma_ba].add(ma_nv);
+                }
+                if (ma_may) {
+                    if (!machineTracker[ma_may]) machineTracker[ma_may] = [];
+                    machineTracker[ma_may].push({ start: sStart, end: sEnd });
+                    machineUsageCount[ma_may] = (machineUsageCount[ma_may] || 0) + 1;
+                }
+                if (ma_ba) {
+                    if (!patientTracker[ma_ba]) patientTracker[ma_ba] = [];
+                    patientTracker[ma_ba].push({ start: sStart, end: sEnd });
+                }
+            });
+        }
 
         // --- SEQUENTIAL MATCHING LOGIC ---
         // Biến danh sách savedSchedules thành một mảng clone để có thể 'gạch sổ'
@@ -442,20 +500,35 @@ export async function POST(request: Request) {
                 }
             }
 
+            const excludedTier1Staff = enableAdvancedPriority
+                ? findExcludedTier1StaffWithMatchingCCHN({
+                    rawStaff,
+                    availableStaffIds,
+                    ma_dich_vu,
+                    requiredScopes,
+                    requireAttendance,
+                })
+                : [];
+
             if (capableStaff.length === 0) {
                 let errorReason = '';
+                let failedPriority = 'Thiếu CCHN';
+                const t1Hint = enableAdvancedPriority ? formatTier1Hint(excludedTier1Staff) : '';
+
                 if (rawCapableStaff.length === 0) {
                     const staffWithCertNames = availableStaff.map(s => s.ho_ten).join(', ');
-                    errorReason = `Không có NV nào trong Khoa đi làm có CCHN phù hợp (Yêu cầu PVHN: ${requiredScopes.length > 0 ? requiredScopes.join(', ') : 'Chưa cấu hình'}). Danh sách NV đi làm có CCHN: [${staffWithCertNames}] đều không có PVHN này.`;
+                    errorReason = `Không có NV nào trong Khoa đi làm có CCHN phù hợp (Yêu cầu PVHN: ${requiredScopes.length > 0 ? requiredScopes.join(', ') : 'Chưa cấu hình'}). Danh sách NV đi làm có CCHN: [${staffWithCertNames}] đều không có PVHN này.${t1Hint}`;
                 } else if (isStrict && assignedStaffTargetIds.length > 0) {
-                    const assignedStaffNames = availableStaff.filter(s => assignedStaffTargetIds.includes(s.id)).map(s => s.ho_ten).join(', ');
-                    errorReason = `[Chế độ Cố định cứng]: Dịch vụ được gán cho [${assignedStaffNames}], nhưng nhân sự này không có CCHN phù hợp với DVKT này (Yêu cầu PVHN: ${requiredScopes.join(', ')}). Chế độ cố định không cho phép san sẻ.`;
+                    failedPriority = 'Gán cứng đích danh';
+                    const assignedStaffNames = availableStaff.filter(s => assignedStaffTargetIds.includes(s.id)).map(s => s.ho_ten).join(', ') || 'nhân sự không bật làm DVKT/đã nghỉ';
+                    errorReason = `[Chế độ Cố định cứng]: Dịch vụ được gán cho [${assignedStaffNames}], nhưng nhân sự này không có CCHN phù hợp với DVKT này (Yêu cầu PVHN: ${requiredScopes.join(', ')}). Chế độ cố định không cho phép san sẻ.${t1Hint}`;
                 } else if (isStrict) {
-                    errorReason = `[Chế độ Cố định cứng]: Tất cả NV có CCHN phù hợp (${rawCapableStaff.map(s => s.ho_ten).join(', ')}) đều đã bị gán cố định cho các DVKT khác. Chế độ cố định không cho phép họ làm dịch vụ này.`;
+                    failedPriority = 'Gán cứng đích danh';
+                    errorReason = `[Chế độ Cố định cứng]: Tất cả NV có CCHN phù hợp (${rawCapableStaff.map(s => s.ho_ten).join(', ')}) đều đã bị gán cố định cho các DVKT khác. Chế độ cố định không cho phép họ làm dịch vụ này.${t1Hint}`;
                 } else {
-                    errorReason = 'Dịch vụ chưa cấu hình Phạm vi hành nghề yêu cầu (Và không có NV nào được gán).';
+                    errorReason = `Dịch vụ chưa cấu hình Phạm vi hành nghề yêu cầu (Và không có NV nào được gán).${t1Hint}`;
                 }
-                failedResults.push({ ...task, ngay_yl, error: errorReason });
+                failedResults.push({ ...task, ngay_yl, ...(enableAdvancedPriority ? { failedPriority } : {}), error: errorReason });
                 continue;
             }
 
@@ -465,11 +538,12 @@ export async function POST(request: Request) {
                 capableMachines = availableMachines.filter((m: any) => (m.loai_may_code || '').trim() === requiredMachineCode.trim());
             }
             if (requiredMachineCode && capableMachines.length === 0) {
-                failedResults.push({ ...task, ngay_yl, error: `Khoa không có thiết bị loại "${requiredMachineCode}" khả dụng trong ngày hoặc thiết bị chưa được phân bổ về khoa.` });
+                failedResults.push({ ...task, ngay_yl, ...(enableAdvancedPriority ? { failedPriority: 'Kín máy' } : {}), error: `Khoa không có thiết bị loại "${requiredMachineCode}" khả dụng trong ngày hoặc thiết bị chưa được phân bổ về khoa.` });
                 continue;
             }
 
             let minStartMinutes = mStart;
+            let prescriptionMinStart: number | undefined = undefined;
             const patientConstraint = patientConstraintMap[ma_ba];
             if (patientConstraint && patientConstraint.startMinutes > minStartMinutes) {
                 minStartMinutes = patientConstraint.startMinutes;
@@ -489,6 +563,9 @@ export async function POST(request: Request) {
                     }
                     if (hm) {
                         const prescriptionMinutes = parseTime(hm.substring(0, 5));
+                        if (prescriptionMinutes > 0) {
+                            prescriptionMinStart = prescriptionMinutes;
+                        }
                         if (prescriptionMinutes > minStartMinutes && prescriptionMinutes < aEnd) {
                             const sPref = resolvedServiceShifts[task.ten_dich_vu] || resolvedServiceShifts[task.ma_dich_vu];
                             const pPref = patientShifts[ma_ba];
@@ -538,6 +615,38 @@ export async function POST(request: Request) {
                 continue; // Chuyển sang dịch vụ tiếp theo
             }
 
+            if (enableAdvancedPriority) {
+                const conflict = detectPreSchedulingConflicts({
+                    rules: priorityRules,
+                    capableStaff,
+                    minStartMinutes,
+                    prescriptionMinStart,
+                    requiredTime,
+                    mStart,
+                    mEnd,
+                    aStart,
+                    aEnd,
+                    patientConstraint,
+                    serviceShiftPref: resolvedServiceShifts[task.ten_dich_vu] || resolvedServiceShifts[task.ma_dich_vu],
+                    patientShiftPref: patientShifts[ma_ba],
+                    staffShifts,
+                    staffShiftMode,
+                    staffTimeWindowMap,
+                    targetIds: assignedStaffTargetIds,
+                    isStrictMapping: isStrict,
+                    excludedTier1Staff,
+                });
+                if (conflict) {
+                    failedResults.push({
+                        ...task,
+                        ngay_yl,
+                        failedPriority: conflict.failedPriority,
+                        error: conflict.error,
+                    });
+                    continue;
+                }
+            }
+
             unscheduled.push({
                 task,
                 ngay_yl,
@@ -545,6 +654,9 @@ export async function POST(request: Request) {
                 requiredTime,
                 currentServiceBufferTime,
                 staffOccupiedTime,
+                capableStaff,
+                rawCapableStaff,
+                excludedTier1Staff,
                 capableStaffIds: new Set(capableStaff.map(s => s.id)),
                 assignedStaffIds: assignedStaffTargetIds,
                 requiredMachineCode,
@@ -561,12 +673,20 @@ export async function POST(request: Request) {
 
         // Tạo danh sách ưu tiên theo buổi
         const morningPriorityStaffs = [...availableStaff].sort((a, b) => {
+            if (enableAdvancedPriority) {
+                const score = (sId: string) => (morningStaffs.includes(sId) ? 2 : afternoonStaffs.includes(sId) ? 0 : 1);
+                return score(b.id) - score(a.id);
+            }
             const aIsMorning = morningStaffs.includes(a.id) ? 1 : 0;
             const bIsMorning = morningStaffs.includes(b.id) ? 1 : 0;
             return bIsMorning - aIsMorning;
         });
 
         const afternoonPriorityStaffs = [...availableStaff].sort((a, b) => {
+            if (enableAdvancedPriority) {
+                const score = (sId: string) => (afternoonStaffs.includes(sId) ? 2 : morningStaffs.includes(sId) ? 0 : 1);
+                return score(b.id) - score(a.id);
+            }
             const aIsAfternoon = afternoonStaffs.includes(a.id) ? 1 : 0;
             const bIsAfternoon = afternoonStaffs.includes(b.id) ? 1 : 0;
             return bIsAfternoon - aIsAfternoon;
@@ -691,29 +811,68 @@ export async function POST(request: Request) {
                                 const maBaA = String(a.task.ma_ba);
                                 const maBaB = String(b.task.ma_ba);
 
-                                // 0. Ưu tiên cao nhất cho ca được gán đích danh nhân viên hiện tại
-                                const isAssignedA = (a.assignedStaffIds || []).includes(staff.id) ? 1 : 0;
-                                const isAssignedB = (b.assignedStaffIds || []).includes(staff.id) ? 1 : 0;
-                                if (isAssignedA !== isAssignedB) return isAssignedB - isAssignedA;
-                                
-                                // 0. Ưu tiên TUYỆT ĐỐI cho Bệnh nhân có giờ hẹn xong sớm (VD: ra viện sớm)
-                                const constraintA = a.patientConstraint;
-                                const constraintB = b.patientConstraint;
-                                if (constraintA && constraintB) {
-                                    if (constraintA.endMinutes !== constraintB.endMinutes) {
-                                        return constraintA.endMinutes - constraintB.endMinutes;
+                                if (enableAdvancedPriority) {
+                                    // Chấm điểm động theo đúng Thứ tự Ưu tiên Tầng 2 Khoa đã cấu hình
+                                    const isMorningNow = currentTime < mEnd;
+                                    for (const rule of priorityRules) {
+                                        if (!rule.enabled) continue;
+                                        if (rule.key === 'PATIENT_TIME_CONSTRAINT') {
+                                            const cA = a.patientConstraint;
+                                            const cB = b.patientConstraint;
+                                            if (cA && cB && cA.endMinutes !== cB.endMinutes) {
+                                                return cA.endMinutes - cB.endMinutes;
+                                            }
+                                            if (cA && !cB) return -1;
+                                            if (!cA && cB) return 1;
+                                        } else if (rule.key === 'SERVICE_STAFF_MAPPING') {
+                                            const isAssignedA = (a.assignedStaffIds || []).includes(staff.id) ? 1 : 0;
+                                            const isAssignedB = (b.assignedStaffIds || []).includes(staff.id) ? 1 : 0;
+                                            if (isAssignedA !== isAssignedB) return isAssignedB - isAssignedA;
+                                        } else if (rule.key === 'DOCTOR_TIME_RANGE') {
+                                            const hasWin = (u: any) => {
+                                                const stList = Array.isArray(u.capableStaff) ? u.capableStaff : [];
+                                                return stList.some((s: any) => (staffTimeWindowMap[s.id] || []).length > 0) ? 1 : 0;
+                                            };
+                                            const wA = hasWin(a);
+                                            const wB = hasWin(b);
+                                            if (wA !== wB) return wB - wA;
+                                        } else if (rule.key === 'SERVICE_SHIFT') {
+                                            const targetShift = isMorningNow ? 'MORNING' : 'AFTERNOON';
+                                            const sA = (resolvedServiceShifts[a.task.ten_dich_vu] || resolvedServiceShifts[a.task.ma_dich_vu]) === targetShift ? 1 : 0;
+                                            const sB = (resolvedServiceShifts[b.task.ten_dich_vu] || resolvedServiceShifts[b.task.ma_dich_vu]) === targetShift ? 1 : 0;
+                                            if (sA !== sB) return sB - sA;
+                                        } else if (rule.key === 'PATIENT_SHIFT') {
+                                            const targetShift = isMorningNow ? 'MORNING' : 'AFTERNOON';
+                                            const pA = patientShifts[maBaA] === targetShift ? 1 : 0;
+                                            const pB = patientShifts[maBaB] === targetShift ? 1 : 0;
+                                            if (pA !== pB) return pB - pA;
+                                        }
                                     }
-                                } else if (constraintA) {
-                                    return -1;
-                                } else if (constraintB) {
-                                    return 1;
-                                }
+                                } else {
+                                    // 0. Ưu tiên cao nhất cho ca được gán đích danh nhân viên hiện tại
+                                    const isAssignedA = (a.assignedStaffIds || []).includes(staff.id) ? 1 : 0;
+                                    const isAssignedB = (b.assignedStaffIds || []).includes(staff.id) ? 1 : 0;
+                                    if (isAssignedA !== isAssignedB) return isAssignedB - isAssignedA;
+                                    
+                                    // 0. Ưu tiên TUYỆT ĐỐI cho Bệnh nhân có giờ hẹn xong sớm (VD: ra viện sớm)
+                                    const constraintA = a.patientConstraint;
+                                    const constraintB = b.patientConstraint;
+                                    if (constraintA && constraintB) {
+                                        if (constraintA.endMinutes !== constraintB.endMinutes) {
+                                            return constraintA.endMinutes - constraintB.endMinutes;
+                                        }
+                                    } else if (constraintA) {
+                                        return -1;
+                                    } else if (constraintB) {
+                                        return 1;
+                                    }
 
-                                // 0.5. Ưu tiên dịch vụ có ca sáng nếu đang trong buổi sáng
-                                if (currentTime < mEnd) {
-                                    const isMorningA = (resolvedServiceShifts[a.task.ten_dich_vu] || resolvedServiceShifts[a.task.ma_dich_vu]) === 'MORNING' ? 1 : 0;
-                                    const isMorningB = (resolvedServiceShifts[b.task.ten_dich_vu] || resolvedServiceShifts[b.task.ma_dich_vu]) === 'MORNING' ? 1 : 0;
-                                    if (isMorningA !== isMorningB) return isMorningB - isMorningA;
+                                    // 0.5. Ưu tiên dịch vụ có ca sáng nếu đang trong buổi sáng
+                                    if (currentTime < mEnd) {
+                                        const isMorningA = (resolvedServiceShifts[a.task.ten_dich_vu] || resolvedServiceShifts[a.task.ma_dich_vu]) === 'MORNING' ? 1 : 0;
+                                        const isMorningB = (resolvedServiceShifts[b.task.ten_dich_vu] || resolvedServiceShifts[b.task.ma_dich_vu]) === 'MORNING' ? 1 : 0;
+                                        if (isMorningA !== isMorningB) return isMorningB - isMorningA;
+                                    }
                                 }
 
                                 // 1. Ưu tiên Máy móc (Nút thắt cổ chai)
@@ -773,7 +932,8 @@ export async function POST(request: Request) {
                         const isTargetStaff = winner.assignedStaffIds && winner.assignedStaffIds.includes(staff.id);
                         const machineInfo = winner.selectedMachine ? `; Máy: ${winner.selectedMachine.TEN_BV || winner.selectedMachine.TEN_TB || winner.selectedMachine.MA_MAY}` : '';
                         if (isTargetStaff) {
-                            lyDoChia = `Chỉ định đích danh cho ${staff.ho_ten}; Khung giờ: ${formatTime(finalTime)} - ${formatTime(endTime)}${machineInfo}`;
+                            const prioTag = enableAdvancedPriority ? ` [${formatPriorityBadge(priorityRules, 'SERVICE_STAFF_MAPPING')}]` : '';
+                            lyDoChia = `Chỉ định đích danh cho ${staff.ho_ten}${prioTag}; Khung giờ: ${formatTime(finalTime)} - ${formatTime(endTime)}${machineInfo}`;
                         } else if (winner.assignedStaffIds && winner.assignedStaffIds.length > 0) {
                             lyDoChia = `San sẻ ca cho ${staff.ho_ten} theo CCHN (Nhân sự gán đích danh đã kín ca/hết giờ); Khung giờ: ${formatTime(finalTime)} - ${formatTime(endTime)}${machineInfo}`;
                         } else {
@@ -817,6 +977,46 @@ export async function POST(request: Request) {
         // 7. Nhặt những ca không thể xếp được (hết giờ)
         for (const u of unscheduled) {
             const ma_ba = String(u.task.ma_ba);
+            if (enableAdvancedPriority) {
+                const diag = diagnoseSchedulingFailure({
+                    rules: priorityRules,
+                    task: u.task,
+                    ma_ba,
+                    capableStaff: u.capableStaff || availableStaff.filter(s => u.capableStaffIds.has(s.id)),
+                    capableMachines: u.capableMachines,
+                    requiredMachineCode: u.requiredMachineCode,
+                    minStartMinutes: u.minStartMinutes,
+                    requiredTime: u.requiredTime,
+                    staffOccupiedTime: u.staffOccupiedTime,
+                    currentServiceBufferTime: u.currentServiceBufferTime,
+                    isConcurrent: !!u.config?.isConcurrent,
+                    mStart,
+                    mEnd,
+                    aStart,
+                    aEnd,
+                    patientConstraint: u.patientConstraint,
+                    serviceShiftPref: resolvedServiceShifts[u.task.ten_dich_vu] || resolvedServiceShifts[u.task.ma_dich_vu],
+                    patientShiftPref: patientShifts[ma_ba],
+                    staffShifts,
+                    staffShiftMode,
+                    staffTimeWindowMap,
+                    targetIds: u.assignedStaffIds || [],
+                    isStrictMapping: isStrict,
+                    rawCapableStaff: u.rawCapableStaff || availableStaff.filter(s => u.capableStaffIds.has(s.id)),
+                    staffTracker,
+                    patientTracker,
+                    machineTracker,
+                    excludedTier1Staff: u.excludedTier1Staff || [],
+                });
+                failedResults.push({
+                    ...u.task,
+                    ngay_yl: u.ngay_yl,
+                    failedPriority: diag.failedPriority,
+                    error: diag.error,
+                });
+                continue;
+            }
+
             const capableStaffNames = availableStaff.filter(s => u.capableStaffIds.has(s.id)).map(s => s.ho_ten).join(', ') || 'Không tìm thấy NV';
             let failureReason = '';
 

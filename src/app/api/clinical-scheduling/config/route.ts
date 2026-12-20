@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 const prisma = new PrismaClient();
 const CONFIG_KEY = 'clinical_scheduling_buffer_time';
 const DEPT_HOURS_KEY = 'clinical_scheduling_dept_hours';
+const DEPT_PRIORITIES_KEY = 'clinical_scheduling_dept_priorities';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,6 +21,12 @@ export async function GET() {
             where: { key: DEPT_HOURS_KEY }
         });
         const deptHours = deptHoursConfigRecord ? JSON.parse(deptHoursConfigRecord.value) : {};
+
+        // Lấy cấu hình Thứ tự Ưu tiên Tầng 2 theo Khoa
+        const deptPrioritiesRecord = await prisma.systemConfig.findUnique({
+            where: { key: DEPT_PRIORITIES_KEY }
+        });
+        const deptPriorities = deptPrioritiesRecord ? JSON.parse(deptPrioritiesRecord.value) : {};
 
         // Lấy danh sách Khoa Lâm sàng / Cận lâm sàng
         const departments = await prisma.department.findMany({
@@ -60,6 +67,7 @@ export async function GET() {
             success: true,
             bufferTime,
             deptHours,
+            deptPriorities,
             departments: mappedDepartments,
             services,
             qualifications
@@ -72,7 +80,7 @@ export async function GET() {
 export async function POST(request: Request) {
     try {
         const body = await request.json();
-        const { bufferTime, updatedServices, deptHours } = body;
+        const { bufferTime, updatedServices, deptHours, deptPriorities, singleDeptPriority } = body;
 
         // Cập nhật Buffer Time
         if (bufferTime !== undefined) {
@@ -96,6 +104,32 @@ export async function POST(request: Request) {
                     key: DEPT_HOURS_KEY,
                     value: JSON.stringify(deptHours),
                     description: 'Cấu hình giờ làm việc (Sáng/Chiều) theo từng khoa phòng'
+                }
+            });
+        }
+
+        // Cập nhật Cấu hình Thứ tự Ưu tiên Tầng 2 theo Khoa (hỗ trợ lưu cả bảng hoặc lưu riêng 1 khoa)
+        if (deptPriorities) {
+            await prisma.systemConfig.upsert({
+                where: { key: DEPT_PRIORITIES_KEY },
+                update: { value: JSON.stringify(deptPriorities) },
+                create: {
+                    key: DEPT_PRIORITIES_KEY,
+                    value: JSON.stringify(deptPriorities),
+                    description: 'Cấu hình thứ tự ưu tiên và bật/tắt quy tắc xếp lịch theo từng khoa phòng'
+                }
+            });
+        } else if (singleDeptPriority && singleDeptPriority.maKhoa && Array.isArray(singleDeptPriority.priorities)) {
+            const existingRecord = await prisma.systemConfig.findUnique({ where: { key: DEPT_PRIORITIES_KEY } });
+            const currentMap = existingRecord?.value ? JSON.parse(existingRecord.value) : {};
+            currentMap[singleDeptPriority.maKhoa] = singleDeptPriority.priorities;
+            await prisma.systemConfig.upsert({
+                where: { key: DEPT_PRIORITIES_KEY },
+                update: { value: JSON.stringify(currentMap) },
+                create: {
+                    key: DEPT_PRIORITIES_KEY,
+                    value: JSON.stringify(currentMap),
+                    description: 'Cấu hình thứ tự ưu tiên và bật/tắt quy tắc xếp lịch theo từng khoa phòng'
                 }
             });
         }

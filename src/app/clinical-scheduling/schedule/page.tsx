@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Card, Table, Select, Button, message, DatePicker, TimePicker, Row, Col, Upload, Spin, Alert, Checkbox, Tag, Tabs, Typography, Modal, Space, Popconfirm, Input, AutoComplete, App, Tooltip, Radio, Badge } from 'antd';
+import { Card, Table, Select, Button, message, DatePicker, TimePicker, Row, Col, Upload, Spin, Alert, Checkbox, Tag, Tabs, Typography, Modal, Space, Popconfirm, Input, AutoComplete, App, Tooltip, Radio, Badge, Switch } from 'antd';
 import { UploadOutlined, DownloadOutlined, PlayCircleOutlined, PrinterOutlined, FilePdfOutlined, FileExcelOutlined, SaveOutlined, DeleteOutlined, TableOutlined, PlusOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import * as XLSX from 'xlsx-js-style';
@@ -13,8 +13,25 @@ import ClinicalSchedulingConfigPage from '../config/page';
 import ClinicalSchedulingAttendancePage from '../attendance/page';
 import PageInstruction from '@/components/shared/PageInstruction';
 import Mau05Config from '../components/Mau05Config';
+import PriorityConfigPanel from '../_components/PriorityConfigPanel';
+import { PriorityKey, PriorityRuleItem, DEFAULT_PRIORITY_RULES, normalizePriorityConfig } from '../_lib/priorityConfig';
 
 const { Option } = Select;
+
+const parseJsonResponse = async (res: Response) => {
+    const text = await res.text();
+    let data: any = null;
+    try {
+        data = text ? JSON.parse(text) : {};
+    } catch {
+        const preview = text.trim();
+        throw new Error(`Máy chủ trả về dữ liệu không phải JSON (HTTP ${res.status}${preview.startsWith('<') ? ' - Trang HTML' : ''})`);
+    }
+    if (!res.ok && !(typeof data === 'object' && data !== null && 'success' in data)) {
+        throw new Error(data?.message || data?.error || `Lỗi máy chủ (HTTP ${res.status})`);
+    }
+    return data;
+};
 
 const extractDateString = (val: any): string => {
     if (!val) return '';
@@ -166,6 +183,13 @@ export default function ClinicalSchedulingPage() {
     const [heuristic, setHeuristic] = useState('LPT');
     const [useSavedSchedule, setUseSavedSchedule] = useState(false);
     const [deptHours, setDeptHours] = useState<{ [key: string]: any }>({});
+    const [deptPriorities, setDeptPriorities] = useState<{ [key: string]: PriorityRuleItem[] }>({});
+    const [enableAdvancedPriority, setEnableAdvancedPriority] = useState<boolean>(false);
+    const [savingPriority, setSavingPriority] = useState<boolean>(false);
+    const [runComparison, setRunComparison] = useState<{
+        prev?: { modeLabel: string; algoLabel: string; successCount: number; failedCount: number; timestamp: string };
+        curr?: { modeLabel: string; algoLabel: string; successCount: number; failedCount: number; timestamp: string };
+    }>({});
     const [staffList, setStaffList] = useState<any[]>([]);
     const [enableStaffMapping, setEnableStaffMapping] = useState(false);
     const [serviceMappingMode, setServiceMappingMode] = useState<'FLEXIBLE' | 'STRICT'>('FLEXIBLE');
@@ -502,16 +526,25 @@ export default function ClinicalSchedulingPage() {
                 docRanges.forEach(range => {
                     const rStart = timeToMinutes(range.startTime);
                     const rEnd = timeToMinutes(range.endTime);
-                    const rangeIntervals = merged.map(i => [Math.max(i[0], rStart), Math.min(i[1], rEnd)]).filter(i => i[0] < i[1]) as [number, number][];
-                    const rFree = findFreeSlots(rangeIntervals, rStart, rEnd);
-                    rFree.forEach(slot => {
-                        result.push({
-                            key: `slot_${keyIndex++}`,
-                            nguoi_thuc_hien: staffName,
-                            ca: `Theo giờ (${range.startTime}-${range.endTime})`,
-                            thoi_gian: `${formatMinutes(slot.start)} - ${formatMinutes(slot.end)}`,
-                            do_dai: slot.end - slot.start,
-                            _startMin: slot.start
+                    const subRanges: { s: number; e: number; label: string }[] = [];
+                    if (rStart < mEnd && rEnd > aStart) {
+                        if (rStart < mEnd) subRanges.push({ s: rStart, e: Math.min(rEnd, mEnd), label: `Theo giờ - Sáng (${range.startTime}-${formatMinutes(Math.min(rEnd, mEnd))})` });
+                        if (rEnd > aStart) subRanges.push({ s: Math.max(rStart, aStart), e: rEnd, label: `Theo giờ - Chiều (${formatMinutes(Math.max(rStart, aStart))}-${range.endTime})` });
+                    } else {
+                        subRanges.push({ s: rStart, e: rEnd, label: `Theo giờ (${range.startTime}-${range.endTime})` });
+                    }
+                    subRanges.forEach(sr => {
+                        const rangeIntervals = merged.map(i => [Math.max(i[0], sr.s), Math.min(i[1], sr.e)]).filter(i => i[0] < i[1]) as [number, number][];
+                        const rFree = findFreeSlots(rangeIntervals, sr.s, sr.e);
+                        rFree.forEach(slot => {
+                            result.push({
+                                key: `slot_${keyIndex++}`,
+                                nguoi_thuc_hien: staffName,
+                                ca: sr.label,
+                                thoi_gian: `${formatMinutes(slot.start)} - ${formatMinutes(slot.end)}`,
+                                do_dai: slot.end - slot.start,
+                                _startMin: slot.start
+                            });
                         });
                     });
                 });
@@ -883,12 +916,13 @@ export default function ClinicalSchedulingPage() {
             setActiveExternalLink(savedLink);
         }
         
-        // Fetch config to get deptHours
+        // Fetch config to get deptHours & deptPriorities
         fetch('/api/clinical-scheduling/config')
-            .then(res => res.json())
+            .then(parseJsonResponse)
             .then(data => {
-                if (isMounted && data.success && data.deptHours) {
-                    setDeptHours(data.deptHours);
+                if (isMounted && data.success) {
+                    if (data.deptHours) setDeptHours(data.deptHours);
+                    if (data.deptPriorities) setDeptPriorities(data.deptPriorities);
                 }
             })
             .catch(console.error);
@@ -903,7 +937,7 @@ export default function ClinicalSchedulingPage() {
 
     const fetchTemplatesAndMapping = () => {
         fetch('/api/clinical-scheduling/excel-templates')
-            .then(res => res.json())
+            .then(parseJsonResponse)
             .then(data => {
                 if (data.success) {
                     setTemplates(data.data);
@@ -927,7 +961,7 @@ export default function ClinicalSchedulingPage() {
     const fetchAttendanceStatus = useCallback(() => {
         if (selectedDate && selectedDept) {
             fetch(`/api/clinical-scheduling/attendance?date=${selectedDate}&maKhoa=${selectedDept}`)
-                .then(res => res.json())
+                .then(parseJsonResponse)
                 .then(data => {
                     if (data.success && data.staffList) {
                         setStaffList(data.staffList);
@@ -951,7 +985,7 @@ export default function ClinicalSchedulingPage() {
             // Fetch saved schedules
             setLoadingSaved(true);
             fetch(`/api/clinical-scheduling/get-schedule?date=${selectedDate}&maKhoa=${selectedDept}`)
-                .then(res => res.json())
+                .then(parseJsonResponse)
                 .then(data => {
                     if (isMounted && data.success) setSavedSchedules(data.schedules || []);
                 })
@@ -971,7 +1005,7 @@ export default function ClinicalSchedulingPage() {
         
         // Fetch departments for the dropdown
         fetch('/api/clinical-scheduling/attendance?date=' + selectedDate)
-            .then(res => res.json())
+            .then(parseJsonResponse)
             .then(data => {
                 if (isMounted && data.success && data.departments) {
                     let depts = data.departments;
@@ -1158,6 +1192,49 @@ export default function ClinicalSchedulingPage() {
 
 
 
+    const currentDeptPriorityRules = React.useMemo(() => {
+        if (!selectedDept) return DEFAULT_PRIORITY_RULES.map(r => ({ ...r }));
+        return normalizePriorityConfig(deptPriorities[selectedDept]);
+    }, [selectedDept, deptPriorities]);
+
+    const renderPriorityBadge = (key: PriorityKey) => {
+        if (!enableAdvancedPriority) return null;
+        const idx = currentDeptPriorityRules.findIndex(r => r.key === key);
+        const item = currentDeptPriorityRules[idx];
+        if (!item || !item.enabled) {
+            return <Tag color="default" style={{ marginLeft: 8 }}>Đang tắt theo cấu hình Khoa (Sẽ bỏ qua)</Tag>;
+        }
+        const rank = currentDeptPriorityRules.slice(0, idx + 1).filter(r => r.enabled).length;
+        return <Tag color="blue" style={{ marginLeft: 8, fontWeight: 700 }}>Ưu tiên #{rank}</Tag>;
+    };
+
+    const handleSaveDeptPriorities = async () => {
+        if (!selectedDept) return;
+        setSavingPriority(true);
+        try {
+            const res = await fetch('/api/clinical-scheduling/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    singleDeptPriority: {
+                        maKhoa: selectedDept,
+                        priorities: currentDeptPriorityRules
+                    }
+                })
+            });
+            const data = await parseJsonResponse(res);
+            if (data.success) {
+                message.success('Đã lưu thứ tự ưu tiên cho Khoa này!');
+            } else {
+                message.error('Lỗi lưu cấu hình ưu tiên: ' + data.message);
+            }
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ khi lưu ưu tiên');
+        } finally {
+            setSavingPriority(false);
+        }
+    };
+
     const handleSaveSchedule = async (schedule: any) => {
         try {
             const res = await fetch('/api/clinical-scheduling/save-schedule', {
@@ -1165,7 +1242,7 @@ export default function ClinicalSchedulingPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ date: selectedDate, maKhoa: selectedDept, schedules: schedule })
             });
-            const data = await res.json();
+            const data = await parseJsonResponse(res);
             if (data.success) {
                 message.success('Đã lưu lịch thành công vào hệ thống!');
                 setSavedSchedules(schedule);
@@ -1173,7 +1250,7 @@ export default function ClinicalSchedulingPage() {
                 message.error('Lỗi khi lưu: ' + data.message);
             }
         } catch (e) {
-            message.error('Lỗi khi lưu lịch');
+            message.error(e instanceof Error ? e.message : 'Lỗi khi lưu lịch');
         }
     };
 
@@ -1230,21 +1307,33 @@ export default function ClinicalSchedulingPage() {
                     serviceStaffMappings: enableStaffMapping ? serviceStaffMappings : {},
                     serviceMappingMode: enableStaffMapping ? serviceMappingMode : 'FLEXIBLE',
                     isStrictServiceStaffMapping: enableStaffMapping ? (serviceMappingMode === 'STRICT') : false,
-                    doctorTimeRanges: doctorTimeRanges.filter(r => r.staffId && r.startTime && r.endTime)
+                    doctorTimeRanges: doctorTimeRanges.filter(r => r.staffId && r.startTime && r.endTime),
+                    enableAdvancedPriority,
+                    priorityConfig: enableAdvancedPriority ? currentDeptPriorityRules : undefined
                 })
             });
             
-            const data = await res.json();
+            const data = await parseJsonResponse(res);
             if (data.success) {
                 setScheduledData(data.scheduled);
                 setFailedData(data.failed.map((item: any, i: number) => ({ ...item, key: `failed_${i}` })));
+                setRunComparison(prev => ({
+                    prev: prev.curr,
+                    curr: {
+                        modeLabel: enableAdvancedPriority ? 'Chế độ Mới (Ưu tiên Khoa & Truy vết)' : 'Chế độ Cũ (Đang chạy)',
+                        algoLabel: 'Thuật toán 1',
+                        successCount: data.scheduled.length,
+                        failedCount: data.failed.length,
+                        timestamp: dayjs().format('HH:mm:ss')
+                    }
+                }));
                 message.success(`Đã xếp lịch thành công ${data.scheduled.length} dịch vụ!`);
             } else {
                 message.error("Lỗi: " + data.message);
             }
         } catch (error) {
             console.error(error);
-            message.error("Có lỗi xảy ra khi gọi API");
+            message.error(error instanceof Error ? error.message : "Có lỗi xảy ra khi gọi API");
         } finally {
             setLoading(false);
         }
@@ -1304,21 +1393,33 @@ export default function ClinicalSchedulingPage() {
                     serviceMappingMode: enableStaffMapping ? serviceMappingMode : 'FLEXIBLE',
                     isStrictServiceStaffMapping: enableStaffMapping ? (serviceMappingMode === 'STRICT') : false,
                     doctorTimeRanges: doctorTimeRanges.filter(r => r.staffId && r.startTime && r.endTime),
-                    heuristic
+                    heuristic,
+                    enableAdvancedPriority,
+                    priorityConfig: enableAdvancedPriority ? currentDeptPriorityRules : undefined
                 })
             });
             
-            const data = await res.json();
+            const data = await parseJsonResponse(res);
             if (data.success) {
                 setScheduledData(data.scheduled);
                 setFailedData(data.failed.map((item: any, i: number) => ({ ...item, key: `failed_${i}` })));
+                setRunComparison(prev => ({
+                    prev: prev.curr,
+                    curr: {
+                        modeLabel: enableAdvancedPriority ? 'Chế độ Mới (Ưu tiên Khoa & Truy vết)' : 'Chế độ Cũ (Đang chạy)',
+                        algoLabel: `Thuật toán 2 (${heuristic})`,
+                        successCount: data.scheduled.length,
+                        failedCount: data.failed.length,
+                        timestamp: dayjs().format('HH:mm:ss')
+                    }
+                }));
                 message.success(`Đã xếp lịch TỐI ƯU thành công ${data.scheduled.length} dịch vụ!`);
             } else {
                 message.error("Lỗi: " + data.message);
             }
         } catch (error) {
             console.error(error);
-            message.error("Có lỗi xảy ra khi gọi API");
+            message.error(error instanceof Error ? error.message : "Có lỗi xảy ra khi gọi API");
         } finally {
             setGeneratingOptimized(false);
         }
@@ -1412,14 +1513,14 @@ export default function ClinicalSchedulingPage() {
                     method: 'POST',
                     body: formData
                 });
-                const data = await res.json();
+                const data = await parseJsonResponse(res);
                 if (data.success) {
                     message.success('Đã lưu báo cáo lên máy chủ');
                 } else {
                     message.error('Lỗi: ' + data.message);
                 }
             } catch (e) {
-                message.error('Lỗi kết nối máy chủ');
+                message.error(e instanceof Error ? e.message : 'Lỗi kết nối máy chủ');
             }
         }
         setSavingReport(false);
@@ -1771,14 +1872,14 @@ export default function ClinicalSchedulingPage() {
                 method: 'POST',
                 body: formData
             });
-            const data = await res.json();
+            const data = await parseJsonResponse(res);
             if (data.success) {
                 message.success('Đã lưu file Excel lên máy chủ thành công!');
             } else {
                 message.error('Lỗi: ' + data.message);
             }
         } catch (e) {
-            message.error('Lỗi kết nối máy chủ');
+            message.error(e instanceof Error ? e.message : 'Lỗi kết nối máy chủ');
         }
         setSavingReport(false);
     };
@@ -1888,15 +1989,16 @@ export default function ClinicalSchedulingPage() {
             const exportJson = failedData.map(item => ({
                 ...(item._originalRow || {}),
                 'Ngày Y lệnh': item.ngay_yl || item.thoi_gian_chi_dinh || item._originalRow?.NGAY_YL || item._originalRow?.NGAY_YLENH || '',
+                'Ưu tiên / Ràng buộc chặn': item.failedPriority || '',
                 'Lý do lỗi / Căn cứ không chia': item.error || ''
             }));
             
             let headers = [...(excelHeaders || [])];
             if (headers.length === 0 && exportJson.length > 0) {
-                headers = Object.keys(exportJson[0]).filter(k => k !== 'Lý do lỗi / Căn cứ không chia' && k !== 'Ngày Y lệnh');
+                headers = Object.keys(exportJson[0]).filter(k => k !== 'Lý do lỗi / Căn cứ không chia' && k !== 'Ngày Y lệnh' && k !== 'Ưu tiên / Ràng buộc chặn');
             }
             
-            const sheetHeaders = [...headers, 'Ngày Y lệnh', 'Lý do lỗi / Căn cứ không chia'];
+            const sheetHeaders = [...headers, 'Ngày Y lệnh', 'Ưu tiên / Ràng buộc chặn', 'Lý do lỗi / Căn cứ không chia'];
             const ws = XLSX.utils.json_to_sheet(exportJson, { header: sheetHeaders });
             ws['!pageSetup'] = { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 0 };
             const wb = XLSX.utils.book_new();
@@ -1957,64 +2059,85 @@ export default function ClinicalSchedulingPage() {
     };
 
     const resultColumns = [
-        { title: outputMapping.out_nguoi_thuc_hien || 'Người thực hiện', dataIndex: 'nguoi_thuc_hien', key: 'nguoi_thuc_hien', width: '13%', render: (t: string, r: any) => t ? <div className="print-truncate"><strong style={{color: r._isShiftHeader ? '#d9363e' : (r.children ? '#237804' : '#16a34a')}}>{t}</strong></div> : null },
-        { title: outputMapping.out_ma_ba || columnMapping.ma_ba || 'Mã BA', dataIndex: 'ma_ba', key: 'ma_ba', width: '8%' },
-        { title: outputMapping.out_ten_bn || columnMapping.ten_bn || 'Tên Bệnh nhân', dataIndex: 'ten_bn', key: 'ten_bn', width: '15%' },
-        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: '10%', render: (t: string, r: any) => {
+        { title: outputMapping.out_nguoi_thuc_hien || 'Người thực hiện', dataIndex: 'nguoi_thuc_hien', key: 'nguoi_thuc_hien', width: '12%', render: (t: string, r: any) => t ? <div className="print-truncate"><strong style={{color: r._isShiftHeader ? '#d9363e' : (r.children ? '#237804' : '#16a34a')}}>{t}</strong></div> : null },
+        { title: outputMapping.out_ma_ba || columnMapping.ma_ba || 'Mã BA', dataIndex: 'ma_ba', key: 'ma_ba', width: '7%' },
+        { title: outputMapping.out_ten_bn || columnMapping.ten_bn || 'Tên Bệnh nhân', dataIndex: 'ten_bn', key: 'ten_bn', width: '14%' },
+        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: '9%', render: (t: string, r: any) => {
             const val = t || r.thoi_gian_chi_dinh || r._originalRow?.NGAY_YL || r._originalRow?.NGAY_YLENH || '';
             return val ? <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em', color: '#595959' }}>{val}</span> : null;
         } },
-        { title: outputMapping.out_thoi_gian_chi_dinh || columnMapping.thoi_gian_chi_dinh || 'TG Chỉ định', dataIndex: 'thoi_gian_chi_dinh', key: 'thoi_gian_chi_dinh', width: '9%', render: (t: string) => <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em' }}>{t}</span> },
-        { title: outputMapping.out_ma_dich_vu || columnMapping.ma_dich_vu || 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: '9%' },
-        { title: outputMapping.out_ten_dich_vu || columnMapping.ten_dich_vu || 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: '18%', render: (t: string) => t ? <div className="print-truncate">{t}</div> : null },
-        { title: outputMapping.out_ten_may || outputMapping.out_ma_may || 'Máy', key: 'may_thuc_hien', width: '8%', render: (_: any, r: any) => r.ten_may ? <div className="print-truncate"><span>{r.ten_may} <span className="text-gray-500">({r.ma_may})</span></span></div> : null },
-        { title: outputMapping.out_bat_dau || 'Bắt đầu', dataIndex: 'bat_dau', key: 'bat_dau', width: '5%', render: (t: string) => t ? <Tag color="blue">{t}</Tag> : null },
-        { title: outputMapping.out_ket_thuc || 'Kết thúc', dataIndex: 'ket_thuc', key: 'ket_thuc', width: '5%', render: (t: string) => t ? <Tag color="cyan">{t}</Tag> : null },
-        { title: 'Căn cứ xếp lịch', dataIndex: 'ly_do_chia', key: 'ly_do_chia', width: '16%', render: (t: string) => renderLyDoChia(t) },
+        { title: outputMapping.out_thoi_gian_chi_dinh || columnMapping.thoi_gian_chi_dinh || 'TG Chỉ định', dataIndex: 'thoi_gian_chi_dinh', key: 'thoi_gian_chi_dinh', width: '8%', render: (t: string) => <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em' }}>{t}</span> },
+        { title: outputMapping.out_ma_dich_vu || columnMapping.ma_dich_vu || 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: '8%' },
+        { title: outputMapping.out_ten_dich_vu || columnMapping.ten_dich_vu || 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: '16%', render: (t: string) => t ? <div className="print-truncate">{t}</div> : null },
+        { title: outputMapping.out_ten_may || outputMapping.out_ma_may || 'Máy', key: 'may_thuc_hien', width: '7%', render: (_: any, r: any) => r.ten_may ? <div className="print-truncate"><span>{r.ten_may} <span className="text-gray-500">({r.ma_may})</span></span></div> : null },
+        { title: outputMapping.out_bat_dau || 'Bắt đầu', dataIndex: 'bat_dau', key: 'bat_dau', width: '4%', render: (t: string) => t ? <Tag color="blue">{t}</Tag> : null },
+        { title: outputMapping.out_ket_thuc || 'Kết thúc', dataIndex: 'ket_thuc', key: 'ket_thuc', width: '4%', render: (t: string) => t ? <Tag color="cyan">{t}</Tag> : null },
+        { title: 'Căn cứ xếp lịch', dataIndex: 'ly_do_chia', key: 'ly_do_chia', width: '11%', render: (t: string) => renderLyDoChia(t) },
     ].filter(col => isColumnEnabled(col.key as string));
 
     const serviceColumns = [
-        { title: outputMapping.out_ten_dich_vu || columnMapping.ten_dich_vu || 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: '20%', render: (t: string, r: any) => t ? <strong style={{color: r._isShiftHeader ? '#d9363e' : (r.children ? '#fa8c16' : '#000')}}>{t}</strong> : null },
-        { title: outputMapping.out_nguoi_thuc_hien || 'Người thực hiện', dataIndex: 'nguoi_thuc_hien', key: 'nguoi_thuc_hien', width: '13%', render: (t: string) => t ? <div className="print-truncate"><strong style={{color: '#16a34a'}}>{t}</strong></div> : null },
-        { title: outputMapping.out_ten_bn || columnMapping.ten_bn || 'Tên Bệnh nhân', dataIndex: 'ten_bn', key: 'ten_bn', width: '15%', render: (t: string, r: any) => t || r._originalRow?.TENBENHNHAN || '' },
-        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: '10%', render: (t: string, r: any) => {
+        { title: outputMapping.out_ten_dich_vu || columnMapping.ten_dich_vu || 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: '18%', render: (t: string, r: any) => t ? <strong style={{color: r._isShiftHeader ? '#d9363e' : (r.children ? '#fa8c16' : '#000')}}>{t}</strong> : null },
+        { title: outputMapping.out_nguoi_thuc_hien || 'Người thực hiện', dataIndex: 'nguoi_thuc_hien', key: 'nguoi_thuc_hien', width: '12%', render: (t: string) => t ? <div className="print-truncate"><strong style={{color: '#16a34a'}}>{t}</strong></div> : null },
+        { title: outputMapping.out_ten_bn || columnMapping.ten_bn || 'Tên Bệnh nhân', dataIndex: 'ten_bn', key: 'ten_bn', width: '14%', render: (t: string, r: any) => t || r._originalRow?.TENBENHNHAN || '' },
+        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: '9%', render: (t: string, r: any) => {
             const val = t || r.thoi_gian_chi_dinh || r._originalRow?.NGAY_YL || r._originalRow?.NGAY_YLENH || '';
             return val ? <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em', color: '#595959' }}>{val}</span> : null;
         } },
-        { title: outputMapping.out_thoi_gian_chi_dinh || columnMapping.thoi_gian_chi_dinh || 'TG Chỉ định', dataIndex: 'thoi_gian_chi_dinh', key: 'thoi_gian_chi_dinh', width: '9%', render: (t: string) => <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em' }}>{t}</span> },
-        { title: outputMapping.out_ma_dich_vu || columnMapping.ma_dich_vu || 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: '9%' },
+        { title: outputMapping.out_thoi_gian_chi_dinh || columnMapping.thoi_gian_chi_dinh || 'TG Chỉ định', dataIndex: 'thoi_gian_chi_dinh', key: 'thoi_gian_chi_dinh', width: '8%', render: (t: string) => <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em' }}>{t}</span> },
+        { title: outputMapping.out_ma_dich_vu || columnMapping.ma_dich_vu || 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: '8%' },
         { title: outputMapping.out_ten_may || outputMapping.out_ma_may || 'Máy', key: 'may_thuc_hien', width: '8%', render: (_: any, r: any) => r.ten_may ? <div className="print-truncate"><span>{r.ten_may} <span className="text-gray-500">({r.ma_may})</span></span></div> : null },
         { title: outputMapping.out_bat_dau || 'Bắt đầu', dataIndex: 'bat_dau', key: 'bat_dau', width: '5%', align: 'center' as const, render: (t: string) => t ? <Tag color="blue">{t}</Tag> : null },
         { title: outputMapping.out_ket_thuc || 'Kết thúc', dataIndex: 'ket_thuc', key: 'ket_thuc', width: '5%', align: 'center' as const, render: (t: string) => t ? <Tag color="cyan">{t}</Tag> : null },
-        { title: 'Căn cứ xếp lịch', dataIndex: 'ly_do_chia', key: 'ly_do_chia', width: '16%', render: (t: string) => renderLyDoChia(t) },
+        { title: 'Căn cứ xếp lịch', dataIndex: 'ly_do_chia', key: 'ly_do_chia', width: '13%', render: (t: string) => renderLyDoChia(t) },
     ].filter(col => isColumnEnabled(col.key as string));
 
     const patientColumns = [
-        { title: outputMapping.out_ten_bn || columnMapping.ten_bn || 'Tên Bệnh nhân', dataIndex: 'ten_bn', key: 'ten_bn', width: '20%', render: (t: string, r: any) => t ? <strong style={{color: r._isShiftHeader ? '#d9363e' : (r.children ? '#0958d9' : '#000')}}>{t}</strong> : null },
-        { title: outputMapping.out_nguoi_thuc_hien || 'Người thực hiện', dataIndex: 'nguoi_thuc_hien', key: 'nguoi_thuc_hien', width: '13%', render: (t: string) => t ? <div className="print-truncate"><strong style={{color: '#16a34a'}}>{t}</strong></div> : null },
-        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: '10%', render: (t: string, r: any) => {
+        { title: outputMapping.out_ten_bn || columnMapping.ten_bn || 'Tên Bệnh nhân', dataIndex: 'ten_bn', key: 'ten_bn', width: '18%', render: (t: string, r: any) => t ? <strong style={{color: r._isShiftHeader ? '#d9363e' : (r.children ? '#0958d9' : '#000')}}>{t}</strong> : null },
+        { title: outputMapping.out_nguoi_thuc_hien || 'Người thực hiện', dataIndex: 'nguoi_thuc_hien', key: 'nguoi_thuc_hien', width: '12%', render: (t: string) => t ? <div className="print-truncate"><strong style={{color: '#16a34a'}}>{t}</strong></div> : null },
+        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: '9%', render: (t: string, r: any) => {
             const val = t || r.thoi_gian_chi_dinh || r._originalRow?.NGAY_YL || r._originalRow?.NGAY_YLENH || '';
             return val ? <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em', color: '#595959' }}>{val}</span> : null;
         } },
-        { title: outputMapping.out_thoi_gian_chi_dinh || columnMapping.thoi_gian_chi_dinh || 'TG Chỉ định', dataIndex: 'thoi_gian_chi_dinh', key: 'thoi_gian_chi_dinh', width: '9%', render: (t: string) => <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em' }}>{t}</span> },
-        { title: outputMapping.out_ma_dich_vu || columnMapping.ma_dich_vu || 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: '9%' },
-        { title: outputMapping.out_ten_dich_vu || columnMapping.ten_dich_vu || 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: '18%', render: (t: string) => t ? <div className="print-truncate">{t}</div> : null },
+        { title: outputMapping.out_thoi_gian_chi_dinh || columnMapping.thoi_gian_chi_dinh || 'TG Chỉ định', dataIndex: 'thoi_gian_chi_dinh', key: 'thoi_gian_chi_dinh', width: '8%', render: (t: string) => <span style={{ whiteSpace: 'nowrap', fontSize: '0.85em' }}>{t}</span> },
+        { title: outputMapping.out_ma_dich_vu || columnMapping.ma_dich_vu || 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: '8%' },
+        { title: outputMapping.out_ten_dich_vu || columnMapping.ten_dich_vu || 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: '17%', render: (t: string) => t ? <div className="print-truncate">{t}</div> : null },
         { title: outputMapping.out_ten_may || outputMapping.out_ma_may || 'Máy', key: 'may_thuc_hien', width: '8%', render: (_: any, r: any) => r.ten_may ? <div className="print-truncate"><span>{r.ten_may} <span className="text-gray-500">({r.ma_may})</span></span></div> : null },
-        { title: outputMapping.out_bat_dau || 'Bắt đầu', dataIndex: 'bat_dau', key: 'bat_dau', width: '5%', align: 'center' as const, render: (t: string) => t ? <Tag color="blue">{t}</Tag> : null },
-        { title: outputMapping.out_ket_thuc || 'Kết thúc', dataIndex: 'ket_thuc', key: 'ket_thuc', width: '5%', align: 'center' as const, render: (t: string) => t ? <Tag color="cyan">{t}</Tag> : null },
-        { title: 'Căn cứ xếp lịch', dataIndex: 'ly_do_chia', key: 'ly_do_chia', width: '16%', render: (t: string) => renderLyDoChia(t) },
+        { title: outputMapping.out_bat_dau || 'Bắt đầu', dataIndex: 'bat_dau', key: 'bat_dau', width: '4%', align: 'center' as const, render: (t: string) => t ? <Tag color="blue">{t}</Tag> : null },
+        { title: outputMapping.out_ket_thuc || 'Kết thúc', dataIndex: 'ket_thuc', key: 'ket_thuc', width: '4%', align: 'center' as const, render: (t: string) => t ? <Tag color="cyan">{t}</Tag> : null },
+        { title: 'Căn cứ xếp lịch', dataIndex: 'ly_do_chia', key: 'ly_do_chia', width: '12%', render: (t: string) => renderLyDoChia(t) },
     ].filter(col => isColumnEnabled(col.key as string));
+
+    const getFailedPriorityColor = (p?: string) => {
+        if (!p) return 'default';
+        if (p.includes('Xung đột')) return 'magenta';
+        if (p.includes('Giờ hẹn')) return 'volcano';
+        if (p.includes('Gán cứng')) return 'blue';
+        if (p.includes('Khung giờ')) return 'cyan';
+        if (p.includes('Ca Dịch vụ')) return 'purple';
+        if (p.includes('Ca Bệnh nhân')) return 'orange';
+        if (p.includes('Ca Nhân viên')) return 'geekblue';
+        if (p.includes('CCHN')) return 'red';
+        if (p.includes('Kín máy')) return 'gold';
+        return 'default';
+    };
 
     const failedColumns = [
         { title: 'STT', key: 'stt', width: 55, align: 'center' as const, render: (_: any, __: any, index: number) => index + 1 },
-        { title: 'Mã BA', dataIndex: 'ma_ba', key: 'ma_ba', width: 110 },
-        { title: 'Tên BN', dataIndex: 'ten_bn', key: 'ten_bn', width: 180, render: (t: string) => <strong>{t}</strong> },
-        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: 140, render: (t: string, r: any) => {
+        { title: 'Mã BA', dataIndex: 'ma_ba', key: 'ma_ba', width: 105 },
+        { title: 'Tên BN', dataIndex: 'ten_bn', key: 'ten_bn', width: 165, render: (t: string) => <strong>{t}</strong> },
+        { title: 'Ngày Y lệnh', dataIndex: 'ngay_yl', key: 'ngay_yl', width: 135, render: (t: string, r: any) => {
             const val = t || r.thoi_gian_chi_dinh || r._originalRow?.NGAY_YL || r._originalRow?.NGAY_YLENH || '';
             return val ? <span style={{ whiteSpace: 'nowrap', fontSize: '0.9em', color: '#595959' }}>{val}</span> : '-';
         } },
-        { title: 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: 110 },
-        { title: 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: 220, render: (t: string) => t ? <div className="print-truncate">{t}</div> : null },
+        { title: 'Mã Dịch vụ', dataIndex: 'ma_dich_vu', key: 'ma_dich_vu', width: 105 },
+        { title: 'Tên Dịch vụ', dataIndex: 'ten_dich_vu', key: 'ten_dich_vu', width: 200, render: (t: string) => t ? <div className="print-truncate">{t}</div> : null },
+        ...(failedData.some(item => !!item.failedPriority) ? [{
+            title: 'Ưu tiên / Ràng buộc chặn',
+            dataIndex: 'failedPriority',
+            key: 'failedPriority',
+            width: 155,
+            render: (p: string) => p ? <Tag color={getFailedPriorityColor(p)} style={{ fontWeight: 600 }}>{p}</Tag> : '-'
+        }] : []),
         { 
             title: 'Căn cứ / Lý do không thể xếp lịch', 
             dataIndex: 'error', 
@@ -2242,8 +2365,40 @@ export default function ClinicalSchedulingPage() {
                                                 />
                                             )}
 
-                                            <p style={{ color: '#595959', marginBottom: 16 }}>Hệ thống đã sẵn sàng tính toán lịch cho <strong>{selectedServices.length}</strong> loại dịch vụ đã chọn.</p>
-                                            <Space style={{ marginTop: 8 }}>
+                                            <p style={{ color: '#595959', marginBottom: 12 }}>Hệ thống đã sẵn sàng tính toán lịch cho <strong>{selectedServices.length}</strong> loại dịch vụ đã chọn.</p>
+
+                                            <div
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    flexWrap: 'wrap',
+                                                    gap: 10,
+                                                    padding: '8px 14px',
+                                                    marginBottom: 14,
+                                                    borderRadius: 8,
+                                                    border: enableAdvancedPriority ? '1px solid #16a34a' : '1px solid #d9d9d9',
+                                                    background: enableAdvancedPriority ? '#f6ffed' : '#ffffff',
+                                                }}
+                                            >
+                                                <Switch
+                                                    checked={enableAdvancedPriority}
+                                                    onChange={(checked) => setEnableAdvancedPriority(checked)}
+                                                    checkedChildren="MỚI"
+                                                    unCheckedChildren="CŨ"
+                                                />
+                                                <span style={{ fontWeight: 600, color: enableAdvancedPriority ? '#15803d' : '#262626', fontSize: 13 }}>
+                                                    {enableAdvancedPriority
+                                                        ? 'Đang bật Chế độ Mới (Sắp xếp Thứ tự Ưu tiên theo Khoa & Truy vết lỗi chi tiết — Dùng để so sánh)'
+                                                        : 'Đang chạy Chế độ Chuẩn (Cũ) trên Server — Bật công tắc để chạy thử & so sánh Chế độ Mới'}
+                                                </span>
+                                                {enableAdvancedPriority && (
+                                                    <Button size="small" type="link" onClick={() => setActiveInnerTab('advanced')} style={{ padding: 0 }}>
+                                                        (Xem/Sắp xếp thứ tự ưu tiên)
+                                                    </Button>
+                                                )}
+                                            </div>
+
+                                            <Space style={{ marginTop: 8, display: 'flex', justifyContent: 'center', flexWrap: 'wrap' }}>
                                                 <Tooltip title="Nếu check, hệ thống sẽ đối chiếu với lịch đã lưu trong Cơ sở dữ liệu để tránh xếp đè vào các khung giờ bác sĩ đã có lịch (Phù hợp để xếp lịch nối tiếp Sáng - Chiều). Nếu bỏ check, hệ thống sẽ tính toán lại từ đầu như một ngày trống.">
                                                     <Checkbox 
                                                         checked={useSavedSchedule} 
@@ -2320,8 +2475,66 @@ export default function ClinicalSchedulingPage() {
                                 label: 'Tùy chọn nâng cao',
                                 children: (
                                     <>
+                                        <div style={{ marginBottom: 24 }}>
+                                            <div
+                                                style={{
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    flexWrap: 'wrap',
+                                                    gap: 12,
+                                                    padding: '10px 16px',
+                                                    marginBottom: 12,
+                                                    borderRadius: 8,
+                                                    background: enableAdvancedPriority ? '#f6ffed' : '#fafafa',
+                                                    border: enableAdvancedPriority ? '1px solid #b7eb8f' : '1px solid #d9d9d9',
+                                                }}
+                                            >
+                                                <div>
+                                                    <strong style={{ color: enableAdvancedPriority ? '#15803d' : '#262626' }}>
+                                                        Chế độ Tùy chỉnh Thứ tự Ưu tiên & Truy vết lỗi Mới:
+                                                    </strong>
+                                                    <span style={{ marginLeft: 8, fontSize: 12, color: '#595959' }}>
+                                                        {enableAdvancedPriority
+                                                            ? 'Đang BẬT — Thuật toán chạy theo thứ tự ưu tiên bên dưới.'
+                                                            : 'Đang TẮT — Đang giữ nguyên 100% logic cũ trên server (bật để áp dụng thứ tự bên dưới và so sánh).'}
+                                                    </span>
+                                                </div>
+                                                <Switch
+                                                    checked={enableAdvancedPriority}
+                                                    onChange={(checked) => setEnableAdvancedPriority(checked)}
+                                                    checkedChildren="Bật Mới"
+                                                    unCheckedChildren="Chạy Cũ"
+                                                />
+                                            </div>
+
+                                            <PriorityConfigPanel
+                                                rules={currentDeptPriorityRules}
+                                                deptLabel={departments.find((d: any) => d.ma_khoa === selectedDept)?.ten_khoa || selectedDept}
+                                                saving={savingPriority}
+                                                compact
+                                                collapsible
+                                                defaultCollapsed
+                                                onChange={(nextRules) => {
+                                                    if (!selectedDept) return;
+                                                    setDeptPriorities(prev => ({ ...prev, [selectedDept]: nextRules }));
+                                                }}
+                                                onReset={() => {
+                                                    if (!selectedDept) return;
+                                                    setDeptPriorities(prev => ({
+                                                        ...prev,
+                                                        [selectedDept]: DEFAULT_PRIORITY_RULES.map(r => ({ ...r }))
+                                                    }));
+                                                }}
+                                                onSave={selectedDept ? handleSaveDeptPriorities : undefined}
+                                            />
+                                        </div>
+
                                         <div style={{ padding: 16, border: '1px solid #d9d9d9', borderRadius: 8, background: '#fff', marginBottom: 24 }}>
-                                            <h3 style={{ margin: 0, color: '#fa8c16', marginBottom: 16 }}>Tùy chọn Bệnh nhân ưu tiên xếp lịch theo buổi:</h3>
+                                            <h3 style={{ margin: 0, color: '#fa8c16', marginBottom: 16 }}>
+                                                Tùy chọn Bệnh nhân ưu tiên xếp lịch theo buổi:
+                                                {renderPriorityBadge('PATIENT_SHIFT')}
+                                            </h3>
                                             <Row gutter={24}>
                                                 <Col span={12}>
                                                     <div style={{ marginBottom: 8 }}><strong>Ưu tiên buổi Sáng ({currentDeptHours.morningStart} - {currentDeptHours.morningEnd}):</strong></div>
@@ -2354,7 +2567,10 @@ export default function ClinicalSchedulingPage() {
                                             <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px dashed #ffd591' }}>
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                                                     <div>
-                                                        <strong style={{ color: '#d46b08', fontSize: 14 }}>⏱️ Khung giờ hẹn / Giờ xong trước cho Bệnh nhân (VD: Ra viện, Chuyển khoa):</strong>
+                                                        <strong style={{ color: '#d46b08', fontSize: 14 }}>
+                                                            ⏱️ Khung giờ hẹn / Giờ xong trước cho Bệnh nhân (VD: Ra viện, Chuyển khoa):
+                                                            {renderPriorityBadge('PATIENT_TIME_CONSTRAINT')}
+                                                        </strong>
                                                         <div style={{ fontSize: 12, color: '#8c8c8c' }}>
                                                             Bệnh nhân cấu hình tại đây sẽ được ưu tiên cao nhất để xếp vào các khung giờ sớm nhất, đảm bảo xong trước giờ yêu cầu.
                                                         </div>
@@ -2468,7 +2684,10 @@ export default function ClinicalSchedulingPage() {
                                         </div>
 
                                         <div style={{ padding: 16, border: '1px solid #d9d9d9', borderRadius: 8, background: '#fff', marginBottom: 24 }}>
-                                            <h3 style={{ margin: 0, color: '#722ed1', marginBottom: 16 }}>Tùy chọn Dịch vụ kỹ thuật ưu tiên xếp lịch theo buổi:</h3>
+                                            <h3 style={{ margin: 0, color: '#722ed1', marginBottom: 16 }}>
+                                                Tùy chọn Dịch vụ kỹ thuật ưu tiên xếp lịch theo buổi:
+                                                {renderPriorityBadge('SERVICE_SHIFT')}
+                                            </h3>
                                             <Row gutter={24}>
                                                 <Col span={12}>
                                                     <div style={{ marginBottom: 8 }}><strong>Dịch vụ ưu tiên buổi Sáng ({currentDeptHours.morningStart} - {currentDeptHours.morningEnd}):</strong></div>
@@ -2509,7 +2728,10 @@ export default function ClinicalSchedulingPage() {
                                         </div>
 
                                         <div style={{ padding: 16, border: '1px solid #d9d9d9', borderRadius: 8, background: '#fff', marginBottom: 24 }}>
-                                            <h3 style={{ margin: 0, color: '#13c2c2', marginBottom: 16 }}>Tùy chọn Người thực hiện theo buổi:</h3>
+                                            <h3 style={{ margin: 0, color: '#13c2c2', marginBottom: 16 }}>
+                                                Tùy chọn Người thực hiện theo buổi:
+                                                {renderPriorityBadge('STAFF_SHIFT')}
+                                            </h3>
                                             <Row gutter={24}>
                                                 <Col span={12}>
                                                     <div style={{ marginBottom: 8 }}><strong>Người thực hiện buổi Sáng ({currentDeptHours.morningStart} - {currentDeptHours.morningEnd}):</strong></div>
@@ -2564,8 +2786,9 @@ export default function ClinicalSchedulingPage() {
                                         <div style={{ padding: 16, border: '1px solid #d9d9d9', borderRadius: 8, background: '#fff', marginBottom: 24 }}>
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
                                                 <div>
-                                                    <h3 style={{ margin: 0, color: '#08979c', display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                    <h3 style={{ margin: 0, color: '#08979c', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                                                         <span>⏰ Tùy chọn Bác sĩ làm việc theo giờ (Giờ bắt đầu - Giờ kết thúc):</span>
+                                                        {renderPriorityBadge('DOCTOR_TIME_RANGE')}
                                                     </h3>
                                                     <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 4 }}>
                                                         * Chọn Bác sĩ và chỉ định khung giờ làm việc cụ thể trong ngày (ngoài khung giờ này Bác sĩ sẽ không bị xếp lịch DVKT).
@@ -2647,13 +2870,14 @@ export default function ClinicalSchedulingPage() {
                                         </div>
 
                                         <div style={{ padding: 16, border: '1px solid #d9d9d9', borderRadius: 8, background: '#fff' }}>
-                                            <div style={{ marginBottom: 12 }}>
+                                            <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                                                 <Checkbox 
                                                     checked={enableStaffMapping} 
                                                     onChange={e => setEnableStaffMapping(e.target.checked)}
                                                 >
                                                     <strong style={{ color: '#0958d9', fontSize: 14 }}>Bật tuỳ chọn: Gán Dịch vụ cho đích danh người thực hiện</strong>
                                                 </Checkbox>
+                                                {renderPriorityBadge('SERVICE_STAFF_MAPPING')}
                                             </div>
 
                                             {enableStaffMapping && (
@@ -2749,10 +2973,38 @@ export default function ClinicalSchedulingPage() {
 
             {(scheduledData.length > 0 || failedData.length > 0) && (
                 <Card 
-                    title={<span style={{color: '#16a34a'}}>Kết quả Xếp lịch ({scheduledData.length} dịch vụ thành công, {failedData.length} lỗi)</span>}
+                    title={
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            <span style={{color: '#16a34a'}}>Kết quả Xếp lịch ({scheduledData.length} dịch vụ thành công, {failedData.length} lỗi)</span>
+                            {runComparison.curr && (
+                                <Tag color={runComparison.curr.modeLabel.includes('Mới') ? 'green' : 'default'}>
+                                    {runComparison.curr.modeLabel} — {runComparison.curr.algoLabel} ({runComparison.curr.timestamp})
+                                </Tag>
+                            )}
+                        </div>
+                    }
                     extra={<Button type="primary" icon={<DownloadOutlined />} onClick={handleExportExcel}>Tải File Excel Hoàn Chỉnh</Button>}
                     style={{ marginBottom: 24, border: '1px solid #16a34a' }}
                 >
+                    {runComparison.prev && runComparison.curr && (
+                        <Alert
+                            type="info"
+                            showIcon
+                            style={{ marginBottom: 16 }}
+                            title={
+                                <span>
+                                    <strong>Đối chiếu với lần chạy trước:</strong>{' '}
+                                    [{runComparison.prev.modeLabel} - {runComparison.prev.algoLabel} lúc {runComparison.prev.timestamp}]:{' '}
+                                    <strong style={{ color: '#16a34a' }}>{runComparison.prev.successCount} thành công</strong> /{' '}
+                                    <strong style={{ color: '#cf1322' }}>{runComparison.prev.failedCount} lỗi</strong>
+                                    {'  →  '}
+                                    [{runComparison.curr.modeLabel} - {runComparison.curr.algoLabel} lúc {runComparison.curr.timestamp}]:{' '}
+                                    <strong style={{ color: '#16a34a' }}>{runComparison.curr.successCount} thành công</strong> /{' '}
+                                    <strong style={{ color: '#cf1322' }}>{runComparison.curr.failedCount} lỗi</strong>
+                                </span>
+                            }
+                        />
+                    )}
                     <Tabs type="card" 
                         defaultActiveKey="2"
                         items={[

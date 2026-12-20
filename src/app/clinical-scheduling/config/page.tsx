@@ -6,6 +6,8 @@ import dayjs from 'dayjs';
 import { useAuth } from '@/contexts/AuthContext';
 import * as XLSX from 'xlsx';
 import ExcelTemplateConfig from './ExcelTemplateConfig';
+import PriorityConfigPanel from '../_components/PriorityConfigPanel';
+import { PriorityRuleItem, normalizePriorityConfig, DEFAULT_PRIORITY_RULES } from '../_lib/priorityConfig';
 
 const { Option } = Select;
 
@@ -16,6 +18,9 @@ export default function ClinicalSchedulingConfigPage() {
     const [bufferTime, setBufferTime] = useState<number>(5);
     const [departments, setDepartments] = useState<any[]>([]);
     const [deptHours, setDeptHours] = useState<{ [key: string]: any }>({});
+    const [deptPriorities, setDeptPriorities] = useState<{ [key: string]: PriorityRuleItem[] }>({});
+    const [selectedPriorityDept, setSelectedPriorityDept] = useState<string | undefined>(undefined);
+    const [savingPriority, setSavingPriority] = useState(false);
     const [deptSearchText, setDeptSearchText] = useState('');
 
     useEffect(() => {
@@ -37,6 +42,10 @@ export default function ClinicalSchedulingConfigPage() {
                 }
                 setDepartments(depts);
                 setDeptHours(data.deptHours || {});
+                setDeptPriorities(data.deptPriorities || {});
+                if (depts.length > 0 && !selectedPriorityDept) {
+                    setSelectedPriorityDept(depts[0].MA_KHOA);
+                }
             } else {
                 message.error('Lỗi tải dữ liệu: ' + data.message);
             }
@@ -55,7 +64,8 @@ export default function ClinicalSchedulingConfigPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     bufferTime,
-                    deptHours
+                    deptHours,
+                    deptPriorities
                 })
             });
             const data = await res.json();
@@ -176,6 +186,34 @@ export default function ClinicalSchedulingConfigPage() {
 
 
 
+    const handleSaveSingleDeptPriority = async () => {
+        if (!selectedPriorityDept) return;
+        try {
+            setSavingPriority(true);
+            const currentRules = normalizePriorityConfig(deptPriorities[selectedPriorityDept]);
+            const res = await fetch('/api/clinical-scheduling/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    singleDeptPriority: {
+                        maKhoa: selectedPriorityDept,
+                        priorities: currentRules
+                    }
+                })
+            });
+            const data = await res.json();
+            if (data.success) {
+                message.success('Đã lưu thứ tự ưu tiên cho Khoa/Phòng thành công!');
+            } else {
+                message.error('Lỗi lưu cấu hình ưu tiên: ' + data.message);
+            }
+        } catch {
+            message.error('Lỗi kết nối máy chủ khi lưu ưu tiên');
+        } finally {
+            setSavingPriority(false);
+        }
+    };
+
     return (
         <div style={{ padding: 24, maxWidth: '100%', margin: '0 auto' }}>
             <h1 style={{ fontSize: 24, marginBottom: 24, fontWeight: 'bold' }}>Cấu hình Xếp lịch Cận Lâm Sàng</h1>
@@ -225,6 +263,45 @@ export default function ClinicalSchedulingConfigPage() {
                 />
             </Card>
 
+            <Card
+                title="Cấu hình Thứ tự Ưu tiên Xếp lịch Tầng 2 theo Khoa/Phòng (Chế độ mới)"
+                style={{ marginBottom: 24 }}
+            >
+                <div style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <span><strong>Chọn Khoa/Phòng cần cấu hình:</strong></span>
+                    <Select
+                        showSearch
+                        style={{ minWidth: 320 }}
+                        placeholder="--- Chọn Khoa/Phòng ---"
+                        value={selectedPriorityDept}
+                        onChange={(val) => setSelectedPriorityDept(val)}
+                        optionFilterProp="label"
+                        options={departments.map((d: any) => ({
+                            label: `[${d.MA_KHOA}] ${d.TEN_KHOA}`,
+                            value: d.MA_KHOA
+                        }))}
+                    />
+                </div>
+                {selectedPriorityDept && (
+                    <PriorityConfigPanel
+                        rules={normalizePriorityConfig(deptPriorities[selectedPriorityDept])}
+                        deptLabel={departments.find((d: any) => d.MA_KHOA === selectedPriorityDept)?.TEN_KHOA || selectedPriorityDept}
+                        saving={savingPriority}
+                        collapsible
+                        defaultCollapsed={false}
+                        onChange={(nextRules) => {
+                            setDeptPriorities(prev => ({ ...prev, [selectedPriorityDept]: nextRules }));
+                        }}
+                        onReset={() => {
+                            setDeptPriorities(prev => ({
+                                ...prev,
+                                [selectedPriorityDept]: DEFAULT_PRIORITY_RULES.map(r => ({ ...r }))
+                            }));
+                        }}
+                        onSave={handleSaveSingleDeptPriority}
+                    />
+                )}
+            </Card>
 
         </div>
     );
