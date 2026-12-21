@@ -6,8 +6,8 @@ import { DeleteOutlined, FileTextOutlined, MessageOutlined, CheckCircleOutlined,
 import dayjs from 'dayjs';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { Ticket } from '../types';
-import { openXmlErrorDestination } from '../utils/xmlTicketUtils';
-import { isXmlTicket } from '../utils/xmlTicketUtils';
+import { openXmlErrorDestination, isXmlTicket } from '../utils/xmlTicketUtils';
+import { getFocusTaskDisplayMeta } from '../utils/focusTaskUtils';
 import { getBasePath } from '@/utils/config';
 import { copyTicketShareLink, shareTicketToVendorZalo, getVendorSendHistory, getZaloShareButtonMeta } from '../utils/shareUtils';
 import { getDefaultPagination } from '@/utils/pagination';
@@ -228,13 +228,14 @@ export const TicketTable: React.FC<TicketTableProps> = ({
 
                 const hasDetails = !!record.ma_ba || (record.dynamicFields && Object.keys(record.dynamicFields).length > 0);
                 const isXmlItem = isXmlTicket(record);
+                const focusMeta = getFocusTaskDisplayMeta(record, departments);
                 return (
                     <div className="min-w-0 max-w-full">
                         <div className="font-medium text-slate-800 flex items-center gap-1.5 flex-wrap min-w-0">
-                            {record.isFocusTask && (
-                                <Tooltip title="Việc xử lý tại khoa phòng / kéo dài (Kỹ thuật viên đang tạm ngưng nhận chia việc tự động)">
-                                    <Tag color="purple" className="m-0 font-bold border-purple-300 bg-purple-50 text-purple-700 shadow-2xs inline-flex items-center gap-1 cursor-default shrink-0">
-                                        <span>🚶 Đi khoa phòng / Kéo dài</span>
+                            {focusMeta && (
+                                <Tooltip title={focusMeta.tooltip}>
+                                    <Tag color={focusMeta.tagColor} className={focusMeta.tagClassName}>
+                                        <span>{focusMeta.label}</span>
                                     </Tag>
                                 </Tooltip>
                             )}
@@ -256,8 +257,8 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                             </Tooltip>
                         </div>
                         {hasDetails && (
-                            <div className="mt-1.5 flex flex-col gap-2">
-                                <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="mt-1.5 flex flex-col gap-2 min-w-0 max-w-full">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                                     {record.ma_ba && (
                                         <>
                                             <span className="text-xs font-mono font-bold text-blue-700 bg-blue-50/90 border border-blue-200 rounded px-2 py-0.5 inline-flex items-center gap-1 shadow-2xs">
@@ -289,6 +290,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                             'Hình ảnh đính kèm', 'Tệp đính kèm', 'File đính kèm', 'Tài liệu đính kèm', 'tệp đính kèm', 'hình ảnh đính kèm',
                                             'Mã LK', 'Nguồn tạo', 'Lý do phân việc', 'assignReason', 'Lý do tạm dừng', 'pauseReason',
                                             'scheduledAt', 'Thời gian thực hiện', 'vendorSendHistory', 'vendorResponse', 'Phản hồi của đối tác',
+                                            'focusType', 'Hình thức tập trung', 'Khoa phòng đi',
                                             'createdById', 'creatorUsername', 'creatorStaffId', 'creatorName', 'senderId', 'nguoi_bao_id', 'ma_nv',
                                             ...(isXmlItem ? [
                                                 'Mã BN', 'Mã thẻ', 'Loại lỗi', 'Người báo', 'Tên khoa',
@@ -312,7 +314,10 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                                 }
                                                 const strVal = String(v ?? '');
                                                 const tagEl = (
-                                                    <Tag key={k} className="text-xs whitespace-normal break-words h-auto py-0.5 max-w-full">
+                                                    <Tag
+                                                        className="text-xs !whitespace-normal break-words [overflow-wrap:anywhere] h-auto py-0.5 m-0 min-w-0 max-w-full leading-snug"
+                                                        style={{ whiteSpace: 'normal', marginInlineEnd: 0 }}
+                                                    >
                                                         <b>{k}:</b> {strVal}
                                                     </Tag>
                                                 );
@@ -323,7 +328,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                                                         </Tooltip>
                                                     );
                                                 }
-                                                return tagEl;
+                                                return <span key={k} className="inline-flex max-w-full min-w-0">{tagEl}</span>;
                                             });
                                     })()}
                                     {record.sdt && !record.dynamicFields?.['SĐT'] && !record.dynamicFields?.['sdt'] && (
@@ -755,8 +760,8 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                             </Button>
                         )}
 
-                        {/* 4. Đi khoa / Về VP (khi đang Xử lý - 1 row riêng) */}
-                        {record.status === 'IN_PROGRESS' && isMyTask && (
+                        {/* 4. Đi khoa / Về VP (khi đang Xử lý - 1 row riêng, không hiển thị cho việc tập trung tại phòng) */}
+                        {record.status === 'IN_PROGRESS' && isMyTask && !getFocusTaskDisplayMeta(record, departments)?.isAtOffice && (
                             <Tooltip title={record.isFocusTask ? "Đã xong việc tại khoa phòng, bấm để báo về văn phòng & tiếp tục nhận phân việc tự động" : "Bấm khi rời phòng xuống khoa phòng để tạm ngưng nhận chia việc tự động"}>
                                 <Button
                                     size="small"

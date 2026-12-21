@@ -545,7 +545,11 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         disabled: boolean,
         reason?: string,
         targetUserIds?: string | string[],
-        options?: { scheduledAt?: string | null }
+        options?: {
+            scheduledAt?: string | null;
+            focusType?: 'AT_OFFICE' | 'ON_SITE';
+            focusDepartmentCode?: string | null;
+        }
     ) => {
         if (!user) return;
         const targetIds: string[] = Array.isArray(targetUserIds)
@@ -562,6 +566,11 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
         const staffNamesStr = staffNames.join(', ');
         const scheduledAt = options?.scheduledAt || null;
         const isScheduledPlan = Boolean(disabled && scheduledAt);
+        const focusType = options?.focusType === 'ON_SITE' ? 'ON_SITE' : 'AT_OFFICE';
+        const focusDepartmentCode = focusType === 'ON_SITE' ? (options?.focusDepartmentCode || null) : null;
+        const focusDeptObj = focusDepartmentCode
+            ? departments.find((d: any) => d.ma_khoa === focusDepartmentCode)
+            : null;
 
         setTogglingFocusMode(true);
         try {
@@ -622,13 +631,16 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                                 isFocusTask: true,
                                 focusReason: taskReason,
                                 status: isScheduledPlan ? 'PENDING' : 'IN_PROGRESS',
-                                ma_khoa: user.ma_khoa || targetDepartment || 'CNTT',
+                                ma_khoa: focusDepartmentCode || user.ma_khoa || targetDepartment || 'CNTT',
                                 nguoi_bao_id: (user as any).staff?.id || user.id,
                                 sdt: (user as any).staff?.so_dien_thoai || (user as any).phone || '',
                                 dynamicFields: {
                                     'Loại yêu cầu': isScheduledPlan
                                         ? 'Kế hoạch tập trung (Lãnh đạo giao)'
                                         : (isSelfId ? 'Nhiệm vụ tập trung (Cá nhân tự tạo)' : 'Nhiệm vụ tập trung (Lãnh đạo giao việc)'),
+                                    focusType,
+                                    'Hình thức tập trung': focusType === 'ON_SITE' ? 'Đi khoa phòng' : 'Tập trung tại phòng',
+                                    ...(focusDeptObj ? { 'Khoa phòng đi': focusDeptObj.ten_khoa } : {}),
                                     'Người giao việc': isSelfId ? undefined : (user.name || user.username),
                                     'Người báo': user.name || user.username,
                                     'Lý do tập trung': taskReason,
@@ -730,6 +742,7 @@ export function SharedRequestsPage({ targetDepartment, createPath }: SharedReque
                 onOpenWeeklyBriefing={() => setIsWeeklyBriefingVisible(true)}
                 targetDepartment={targetDepartment}
                 staffList={itUsers}
+                departments={departments}
             />
 
             {/* Trạng thái nhân viên hiện tại của phòng CNTT (trừ lãnh đạo phòng) */}

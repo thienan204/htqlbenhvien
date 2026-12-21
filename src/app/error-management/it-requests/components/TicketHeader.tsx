@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker, Modal } from 'antd';
+import { Button, Switch, Popover, Input, Segmented, Select, Tag, Alert, message, DatePicker, Modal, Tooltip } from 'antd';
 import { PlusOutlined, CarryOutOutlined, SettingOutlined, AimOutlined, ShopOutlined, UserOutlined, TeamOutlined, CalendarOutlined, ClockCircleOutlined, BarChartOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 import dayjs, { Dayjs } from 'dayjs';
+import type { FocusLocationType } from '../utils/focusTaskUtils';
 
 interface TicketHeaderProps {
     user: any;
@@ -21,9 +22,14 @@ interface TicketHeaderProps {
         disabled: boolean,
         reason?: string,
         targetUserIds?: string | string[],
-        options?: { scheduledAt?: string | null }
+        options?: {
+            scheduledAt?: string | null;
+            focusType?: FocusLocationType;
+            focusDepartmentCode?: string | null;
+        }
     ) => void;
     staffList?: any[];
+    departments?: any[];
 }
 
 export const TicketHeader: React.FC<TicketHeaderProps> = ({
@@ -40,7 +46,8 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     focusReason = '',
     togglingFocusMode = false,
     onToggleFocusMode,
-    staffList = []
+    staffList = [],
+    departments = []
 }) => {
     const isPureAdminAccount = user?.role === 'ADMIN';
     const [focusPopoverOpen, setFocusPopoverOpen] = useState(false);
@@ -48,8 +55,12 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     const [focusTarget, setFocusTarget] = useState<'SELF' | 'STAFF'>(() =>
         user?.role === 'ADMIN' && !autoAssignDisabled ? 'STAFF' : 'SELF'
     );
+    const [selfFocusType, setSelfFocusType] = useState<FocusLocationType>('AT_OFFICE');
+    const [selfDepartmentCode, setSelfDepartmentCode] = useState<string | undefined>(undefined);
     const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
     const [staffReasonInput, setStaffReasonInput] = useState('');
+    const [staffFocusType, setStaffFocusType] = useState<FocusLocationType>('AT_OFFICE');
+    const [staffDepartmentCode, setStaffDepartmentCode] = useState<string | undefined>(undefined);
     const [useSchedule, setUseSchedule] = useState(false);
     const [scheduledDateTime, setScheduledDateTime] = useState<Dayjs | null>(null);
 
@@ -97,6 +108,60 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
     const selectedStaffObjects = subordinateStaff.filter((s: any) => selectedStaffIds.includes(s.id));
     const activeFocusInSelection = selectedStaffObjects.filter((s: any) => s.autoAssignDisabled);
 
+    const departmentOptions = (departments || []).map((d: any) => ({
+        value: d.ma_khoa,
+        label: `${d.ten_khoa} (${d.ma_khoa})`
+    }));
+
+    const renderFocusLocationSelector = (
+        focusTypeVal: FocusLocationType,
+        onChangeType: (val: FocusLocationType) => void,
+        deptCodeVal: string | undefined,
+        onChangeDeptCode: (val: string | undefined) => void
+    ) => (
+        <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700">Hình thức thực hiện:</label>
+                <span className="text-[11px] text-slate-400">Mặc định tại phòng</span>
+            </div>
+            <Segmented
+                block
+                size="small"
+                value={focusTypeVal}
+                onChange={(val) => {
+                    const nextType = val as FocusLocationType;
+                    onChangeType(nextType);
+                    if (nextType !== 'ON_SITE') {
+                        onChangeDeptCode(undefined);
+                    }
+                }}
+                options={[
+                    { label: '🏢 Tập trung tại phòng', value: 'AT_OFFICE' },
+                    { label: '🚶 Đi khoa phòng', value: 'ON_SITE' }
+                ]}
+                className="bg-slate-200/60"
+            />
+            {focusTypeVal === 'ON_SITE' && (
+                <div>
+                    <label className="text-[11px] font-medium text-purple-900 block mb-1">
+                        Khoa/Phòng đi <span className="text-slate-400 font-normal">(không bắt buộc)</span>:
+                    </label>
+                    <Select
+                        allowClear
+                        showSearch
+                        size="small"
+                        placeholder="Chọn khoa/phòng đi để hiển thị rõ..."
+                        value={deptCodeVal}
+                        onChange={(val) => onChangeDeptCode(val)}
+                        optionFilterProp="label"
+                        options={departmentOptions}
+                        className="w-full text-xs"
+                    />
+                </div>
+            )}
+        </div>
+    );
+
     return (
         <div className="flex flex-col sm:flex-row sm:justify-between items-start sm:items-center bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-100 gap-4">
             <div className="flex items-center gap-3 sm:gap-4">
@@ -110,17 +175,19 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
             </div>
             <div className="flex flex-col sm:flex-row gap-2.5 w-full sm:w-auto items-stretch sm:items-center mt-3 sm:mt-0">
                 {isDeptMember && (
-                    <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-start">
-                        <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
-                            <span className="text-xs sm:text-sm font-medium text-slate-600">Trạng thái Nhận việc:</span>
-                            <Switch
-                                checked={isAvailable}
-                                loading={togglingAvailability}
-                                onChange={onToggleAvailability}
-                                checkedChildren="Bật"
-                                unCheckedChildren="Tắt"
-                            />
-                        </div>
+                    <div className="flex items-center gap-2 flex-wrap md:flex-nowrap justify-between sm:justify-start">
+                        <Tooltip title="Trạng thái nhận việc tự động của bạn">
+                            <div className="flex items-center gap-2 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200 whitespace-nowrap shrink-0">
+                                <span className="text-xs sm:text-sm font-medium text-slate-600">Nhận việc:</span>
+                                <Switch
+                                    checked={isAvailable}
+                                    loading={togglingAvailability}
+                                    onChange={onToggleAvailability}
+                                    checkedChildren="Bật"
+                                    unCheckedChildren="Tắt"
+                                />
+                            </div>
+                        </Tooltip>
 
                         {/* Chế độ tập trung (Tự động tạo phiếu và miễn chia việc tự động) */}
                         {onToggleFocusMode && (
@@ -186,6 +253,18 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                 <p className="text-xs text-slate-500 m-0 leading-relaxed">
                                                     Khi bật, hệ thống sẽ <strong>miễn phân công tự động</strong> việc mới từ khoa phòng và <strong>tự động tạo một Yêu cầu</strong> để bạn theo dõi tiến độ.
                                                 </p>
+                                                {autoAssignDisabled && focusReason && (
+                                                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-xs text-amber-900 space-y-1">
+                                                        <div className="font-semibold text-amber-800">🎯 Nhiệm vụ đang tập trung:</div>
+                                                        <div className="whitespace-pre-wrap break-words leading-relaxed">{focusReason}</div>
+                                                    </div>
+                                                )}
+                                                {!autoAssignDisabled && renderFocusLocationSelector(
+                                                    selfFocusType,
+                                                    setSelfFocusType,
+                                                    selfDepartmentCode,
+                                                    setSelfDepartmentCode
+                                                )}
                                                 <div>
                                                     <label className="text-xs font-semibold text-slate-700 block mb-1">Nhiệm vụ / Công việc tập trung:</label>
                                                     <Input.TextArea
@@ -243,7 +322,12 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                                         cancelText: 'Chuyển sang Giao nhân viên',
                                                                         okButtonProps: { danger: true },
                                                                         onOk: () => {
-                                                                            onToggleFocusMode?.(true, reasonInput, user?.id);
+                                                                            onToggleFocusMode?.(true, reasonInput, user?.id, {
+                                                                                focusType: selfFocusType,
+                                                                                focusDepartmentCode: selfFocusType === 'ON_SITE' ? (selfDepartmentCode || null) : null
+                                                                            });
+                                                                            setSelfFocusType('AT_OFFICE');
+                                                                            setSelfDepartmentCode(undefined);
                                                                         },
                                                                         onCancel: () => {
                                                                             setFocusTarget('STAFF');
@@ -252,7 +336,12 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                                     });
                                                                     return;
                                                                 }
-                                                                onToggleFocusMode?.(true, reasonInput, user?.id);
+                                                                onToggleFocusMode?.(true, reasonInput, user?.id, {
+                                                                    focusType: selfFocusType,
+                                                                    focusDepartmentCode: selfFocusType === 'ON_SITE' ? (selfDepartmentCode || null) : null
+                                                                });
+                                                                setSelfFocusType('AT_OFFICE');
+                                                                setSelfDepartmentCode(undefined);
                                                                 setFocusPopoverOpen(false);
                                                             }}
                                                         >
@@ -342,6 +431,13 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                             </Button>
                                                         </div>
                                                     </div>
+                                                )}
+
+                                                {renderFocusLocationSelector(
+                                                    staffFocusType,
+                                                    setStaffFocusType,
+                                                    staffDepartmentCode,
+                                                    setStaffDepartmentCode
                                                 )}
 
                                                 {/* Tùy chọn Chọn ngày giờ thực hiện (Kế hoạch) */}
@@ -441,10 +537,16 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                                                     true,
                                                                     staffReasonInput,
                                                                     selectedStaffIds,
-                                                                    { scheduledAt: useSchedule && scheduledDateTime ? scheduledDateTime.toISOString() : null }
+                                                                    {
+                                                                        scheduledAt: useSchedule && scheduledDateTime ? scheduledDateTime.toISOString() : null,
+                                                                        focusType: staffFocusType,
+                                                                        focusDepartmentCode: staffFocusType === 'ON_SITE' ? (staffDepartmentCode || null) : null
+                                                                    }
                                                                 );
                                                                 setStaffReasonInput('');
                                                                 setSelectedStaffIds([]);
+                                                                setStaffFocusType('AT_OFFICE');
+                                                                setStaffDepartmentCode(undefined);
                                                                 setUseSchedule(false);
                                                                 setScheduledDateTime(null);
                                                                 setFocusPopoverOpen(false);
@@ -462,22 +564,34 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                     </div>
                                 }
                             >
-                                <button
-                                    type="button"
-                                    className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-all shadow-sm ${autoAssignDisabled
-                                            ? 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100 ring-2 ring-amber-400/20'
-                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
-                                        }`}
-                                    title="Chế độ tập trung - Miễn nhận việc tự động và tự tạo yêu cầu theo dõi"
+                                <Tooltip
+                                    {...(focusPopoverOpen ? { open: false } : {})}
+                                    placement="bottom"
+                                    classNames={{ root: 'max-w-[380px]' }}
+                                    title={
+                                        autoAssignDisabled && focusReason ? (
+                                            <div className="space-y-1 text-xs">
+                                                <div className="font-semibold text-amber-300">🎯 Nhiệm vụ đang tập trung:</div>
+                                                <div className="whitespace-pre-wrap break-words leading-relaxed">{focusReason}</div>
+                                            </div>
+                                        ) : (
+                                            'Chế độ tập trung - Miễn nhận việc tự động và tự tạo yêu cầu theo dõi'
+                                        )
+                                    }
                                 >
-                                    <AimOutlined className={autoAssignDisabled ? 'text-amber-600 text-base animate-pulse' : 'text-slate-400 text-base'} />
-                                    <span>
-                                        {autoAssignDisabled
-                                            ? (focusReason ? `🎯 ${focusReason}` : '🎯 Đang tập trung')
-                                            : '🎯 Chế độ tập trung'
-                                        }
-                                    </span>
-                                </button>
+                                    <button
+                                        type="button"
+                                        className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0 ${autoAssignDisabled
+                                                ? 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100 ring-2 ring-amber-400/20'
+                                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
+                                            }`}
+                                    >
+                                        <AimOutlined className={autoAssignDisabled ? 'text-amber-600 text-base animate-pulse' : 'text-slate-400 text-base'} />
+                                        <span>
+                                            {autoAssignDisabled ? '🎯 Đang tập trung' : '🎯 Chế độ tập trung'}
+                                        </span>
+                                    </button>
+                                </Tooltip>
                             </Popover>
                         )}
 
@@ -486,7 +600,7 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                             onClick={onOpenSettings}
                             title="Cài đặt cảnh báo"
                             size="middle"
-                            className="text-slate-500 hover:text-blue-500 rounded-xl"
+                            className="text-slate-500 hover:text-blue-500 rounded-xl shrink-0"
                         />
                     </div>
                 )}
@@ -516,7 +630,7 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                     onClick={onOpenWeeklyBriefing}
                                     className="flex-1 sm:flex-initial font-medium text-indigo-700 bg-indigo-50/80 border-indigo-300 hover:bg-indigo-100 rounded-xl whitespace-nowrap"
                                 >
-                                    <span>📊 Giao ban Tuần</span>
+                                    <span>Giao ban Tuần</span>
                                 </Button>
                             )}
                             <Link href={`/error-management/vendor-tasks?targetDepartment=${targetDepartment}`} className="flex-1 sm:flex-initial">
@@ -526,7 +640,7 @@ export const TicketHeader: React.FC<TicketHeaderProps> = ({
                                     icon={<ShopOutlined />}
                                     className="w-full sm:w-auto font-medium text-amber-700 bg-amber-50/80 border-amber-300 hover:bg-amber-100 rounded-xl whitespace-nowrap"
                                 >
-                                    <span>🏢 Việc gửi ngoài</span>
+                                    <span>Việc gửi ngoài</span>
                                 </Button>
                             </Link>
                         </>

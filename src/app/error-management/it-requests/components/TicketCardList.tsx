@@ -28,6 +28,7 @@ dayjs.extend(relativeTime);
 dayjs.locale('vi');
 
 import { Ticket } from '../types';
+import { getFocusTaskDisplayMeta } from '../utils/focusTaskUtils';
 import { isXmlTicket, openXmlErrorDestination } from '../utils/xmlTicketUtils';
 import { TicketImage } from '@/components/shared/TicketImage';
 import { getBasePath } from '@/utils/config';
@@ -265,6 +266,8 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                         statusBadge = <Tag color="success" className="m-0 font-semibold">✅ Hoàn thành</Tag>;
                     }
 
+                    const focusMeta = getFocusTaskDisplayMeta(ticket, departments);
+
                     return (
                         <div
                             key={ticket.id}
@@ -281,10 +284,12 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                     </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                    {ticket.isFocusTask && (
-                                        <Tag color="purple" className="m-0 font-bold border-purple-300 text-[10px] px-1.5 py-0.5">
-                                            🚶 Đi khoa
-                                        </Tag>
+                                    {focusMeta && (
+                                        <Tooltip title={focusMeta.tooltip}>
+                                            <Tag color={focusMeta.tagColor} className="m-0 font-bold text-[10px] px-1.5 py-0.5">
+                                                {focusMeta.compactLabel}
+                                            </Tag>
+                                        </Tooltip>
                                     )}
                                     {statusBadge}
                                 </div>
@@ -552,7 +557,7 @@ export const TicketCardList: React.FC<TicketCardListProps> = ({
                                     )}
 
                                     {/* 4. Đi khoa / Về VP */}
-                                    {ticket.status === 'IN_PROGRESS' && isMyTask && (
+                                    {ticket.status === 'IN_PROGRESS' && isMyTask && !focusMeta?.isAtOffice && (
                                         <Button
                                             size="middle"
                                             loading={togglingOnSiteId === ticket.id}
