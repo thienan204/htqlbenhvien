@@ -54,6 +54,11 @@ export default function DeptSelfProcessModal({
 }: DeptSelfProcessModalProps) {
     const [form] = Form.useForm();
     const [submittingMode, setSubmittingMode] = useState<'SAVE' | 'REVIEW' | null>(null);
+    const [isClientMounted, setIsClientMounted] = useState(false);
+
+    useEffect(() => {
+        setIsClientMounted(true);
+    }, []);
 
     const eligibleStaff = useMemo(() => {
         if (!record) return [];
@@ -216,7 +221,7 @@ export default function DeptSelfProcessModal({
 
     return (
         <Modal
-            forceRender
+            forceRender={isClientMounted}
             title={
                 <div className="flex items-center gap-2">
                     <CheckCircleOutlined className="text-emerald-600" />

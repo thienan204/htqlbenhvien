@@ -3124,7 +3124,7 @@ export default function ClinicalSchedulingPage() {
                                                             }
                                                         }}
                                                     >
-                                                        <Space direction="vertical" size="middle">
+                                                        <Space orientation="vertical" size="middle">
                                                             <Radio value="FLEXIBLE">
                                                                 <div>
                                                                     <strong style={{ color: '#16a34a' }}>Chế độ Linh hoạt - Tự động san sẻ ca (Khuyên dùng):</strong>
