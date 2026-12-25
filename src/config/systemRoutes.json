@@ -30,6 +30,11 @@
     "title": "Quản lý hướng dẫn"
   },
   {
+    "value": "/admin/ip-access",
+    "label": "/admin/ip-access (Ip Access)",
+    "title": "/admin/ip-access"
+  },
+  {
     "value": "/admin/menus",
     "label": "/admin/menus (Quản lý Menu)",
     "title": "Quản lý Menu"
@@ -55,6 +60,11 @@
     "title": "/admin/system-health"
   },
   {
+    "value": "/annual-procurement",
+    "label": "/annual-procurement (Annual Procurement)",
+    "title": "/annual-procurement"
+  },
+  {
     "value": "/api-management",
     "label": "/api-management (Quản lý API)",
     "title": "Quản lý API"
@@ -73,6 +83,11 @@
     "value": "/bed-catalog",
     "label": "/bed-catalog (Danh mục giường bệnh)",
     "title": "Danh mục giường bệnh"
+  },
+  {
+    "value": "/blocked-ip",
+    "label": "/blocked-ip (Blocked Ip)",
+    "title": "/blocked-ip"
   },
   {
     "value": "/chuyen-de/[slug]",
