@@ -67,24 +67,67 @@ export function findBestCatalogSuggestion(
     return bestScore >= 0.72 ? best : null;
 }
 
+function buildLineAcronyms(line: string): string[] {
+    const clean = stripVietnameseAccents(line)
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!clean) return [];
+    const words = clean.split(' ').filter(Boolean);
+    const out: string[] = [];
+    if (words.length >= 2) {
+        out.push(words.map((w) => w[0]).join(''));
+    }
+    const withoutPrefix = words.filter((w, idx) => !(idx === 0 && /^(khoa|phong|to|ban)$/.test(w)));
+    if (withoutPrefix.length >= 2) {
+        out.push(withoutPrefix.map((w) => w[0]).join(''));
+    }
+    return out;
+}
+
 export function matchDepartmentFromText(
     text: string,
     departments: DepartmentOptionDTO[]
 ): DepartmentOptionDTO | null {
-    const normText = stripVietnameseAccents(text);
+    const rawLines = (text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const normText = stripVietnameseAccents(text)
+        .replace(/[-–—_/.,]+/g, ' ')
+        .replace(/\s+/g, ' ');
     if (!normText) return null;
 
+    const lineAcronyms = new Set<string>();
+    for (const l of rawLines) {
+        buildLineAcronyms(l).forEach((acr) => lineAcronyms.add(acr));
+    }
+
     let best: DepartmentOptionDTO | null = null;
-    let bestLen = 0;
+    let bestScore = 0;
 
     for (const dept of departments) {
         const candidates = [dept.ten_khoa, dept.ten_khoa_bv || ''].filter(Boolean);
         for (const name of candidates) {
-            const normDept = stripVietnameseAccents(name);
+            const normDept = stripVietnameseAccents(name)
+                .replace(/[-–—_/.,]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
             if (!normDept) continue;
-            if (normText.includes(normDept) && normDept.length > bestLen) {
+
+            if (normText.includes(normDept) && normDept.length + 100 > bestScore) {
                 best = dept;
-                bestLen = normDept.length;
+                bestScore = normDept.length + 100;
+            }
+
+            const coreDept = normDept.replace(/^(khoa|phong|to|ban)\s+/i, '').trim();
+            if (coreDept.length >= 6 && normText.includes(coreDept) && coreDept.length + 50 > bestScore) {
+                best = dept;
+                bestScore = coreDept.length + 50;
+            }
+
+            // Khớp viết tắt (VD: "TCKT" <-> "PHÒNG TÀI CHÍNH KẾ TOÁN", "YHCT" <-> "KHOA Y HỌC CỔ TRUYỀN")
+            const compactDept = normDept.replace(/\s+/g, '');
+            if (compactDept.length >= 3 && lineAcronyms.has(compactDept) && compactDept.length + 40 > bestScore) {
+                best = dept;
+                bestScore = compactDept.length + 40;
             }
         }
     }
@@ -240,12 +283,44 @@ export function parseRawTextToProcurementResult(
             lowerNoAccent.includes('du tru thiet bi') ||
             (lowerNoAccent.includes('ten hang') && lowerNoAccent.includes('don vi')) ||
             lowerNoAccent.includes('nguoi lap bieu') ||
-            lowerNoAccent.includes('phu trach khoa')
+            lowerNoAccent.includes('phu trach khoa') ||
+            lowerNoAccent.includes('truong phong') ||
+            lowerNoAccent.includes('lang son, ngay')
         ) {
             continue;
         }
 
-        // Trường hợp phân cách bằng tab hoặc pipe
+        // Trường hợp phân cách bằng tab (Grid OCR chuẩn 7 cột hoặc Excel/Word copy)
+        if (line.includes('\t')) {
+            const cols = line.split('\t').map((c) => c.replace(/\s+/g, ' ').trim());
+            // Nếu có đúng 6 hoặc 7 cột theo thứ tự cố định: giữ nguyên vị trí cột (kể cả khi ĐVT trống!)
+            if (cols.length >= 6) {
+                const hasLeadingStt = /^\d{1,3}[.)]?$/.test(cols[0]) || cols[0] === '';
+                const offset = hasLeadingStt ? 1 : 0;
+                const itemName = cols[offset] || '';
+                const unit = cols[offset + 1] || '';
+                const qtyRaw = String(cols[offset + 2] || '').replace(/[^\d]/g, '');
+                const qtyNum = qtyRaw ? Math.max(1, Number(qtyRaw)) : 1;
+                const purpose = cols[offset + 3] || '';
+                const reason = cols[offset + 4] || '';
+                const note = cols[offset + 5] || '';
+                if (itemName) {
+                    flushItem();
+                    items.push({
+                        rowOrder: items.length,
+                        itemName,
+                        unit: unit || (itemName.toLowerCase().includes('mực') ? 'Hộp' : 'Cái'),
+                        requestedQty: qtyNum,
+                        purpose,
+                        reason,
+                        note,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        // Trường hợp phân cách bằng pipe (|)
         if (line.includes('\t') || line.includes('|')) {
             const cols = line
                 .split(/\t|\|/)
@@ -400,7 +475,7 @@ export function cleanOcrCellText(
         return d || s;
     }
 
-    // Cột 2: Đơn vị tính
+    // Cột 2: Đơn vị tính -> chỉ nhận các ĐVT thực tế, loại ảo giác từ ô trống
     if (colIndex === 2) {
         const noAcc = stripVietnameseAccents(s).replace(/[^a-z]/g, '');
         if (/^(cai|cat|cal|cait|cdi|cau)$/.test(noAcc) || /^c[âăấầẩẫậ]t|c[âăấầẩẫậ]i|c[âă]u$/i.test(s)) return 'Cái';
@@ -409,7 +484,8 @@ export function cleanOcrCellText(
         if (/^(chiec|chlec)$/.test(noAcc)) return 'Chiếc';
         if (/^(cuon)$/.test(noAcc)) return 'Cuộn';
         if (/^(met)$/.test(noAcc)) return 'Mét';
-        return s;
+        if (/^(thanh|o|goi|thung|ram|to|quyen|cay)$/.test(noAcc)) return s;
+        return '';
     }
 
     // Cột 3: Số lượng
@@ -418,19 +494,27 @@ export function cleanOcrCellText(
             .replace(/[OoQD]/g, '0')
             .replace(/[lI|]/g, '1')
             .replace(/[^\d]/g, '');
-        return digits || '1';
+        return digits || '';
     }
+
+    // Làm sạch ký tự rác đầu dòng (VD: _ " T trước Hộp mực)
+    s = s.replace(/^[^a-zA-Z0-9\u00C0-\u1EF9]+/, '').trim();
 
     // Sửa các cụm từ tiếng Việt hay nhầm dấu của Tesseract ở cột Tên hàng / Mục đích / Lý do
     const replacements: Array<[RegExp, string]> = [
+        [/\b[il1]?v[ia]ay\s*[1il]n\b/gi, 'Máy in'],
+        [/\bm[aáâàảã][vy]\s*[1il]n\b/gi, 'Máy in'],
+        [/\bm[aá]y\s*im\b/gi, 'Máy in'],
+        [/\bm[aá]y\s*can\b/gi, 'Máy Scan'],
         [/m[aáâàảã]v\b/gi, 'máy'],
         [/m[aá]n\s*h[iì]nh/gi, 'Màn hình'],
         [/m[aẫ]n\s*h[iì]nh/gi, 'Màn hình'],
         [/đ[eề]\s*b[aà]n/gi, 'để bàn'],
         [/b[aảầ]u?\s*ph[ií]m/gi, 'Bàn phím'],
         [/b[aả]n\s*ph[ií]m/gi, 'Bàn phím'],
+        [/^["'_t]*h[oọộ]p\s*m[uự]c/gi, 'Hộp mực'],
         [/h[oộ]n\s*m[uự]c/gi, 'Hộp mực'],
-        [/m[aá]y\s*im\b/gi, 'Máy in'],
+        [/đen\s*tr[ăa]ng/gi, 'đen trắng'],
         [/m[aá]y\s*m[aã]\s*v[aạ]ch/gi, 'Máy in mã vạch'],
         [/l[aà]m\s*chuy[eê]n\s*m[oôồ]n/gi, 'Làm chuyên môn'],
         [/thay\s*th[eểế]\s*c[aá]i\s*(b[oỏó]ng|h[oỏó]ng)/gi, 'Thay thế cái hỏng'],

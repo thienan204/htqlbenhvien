@@ -67,22 +67,53 @@ export async function runSmartLocalOcr(
                 const rowBlobs = grid.rows[rIdx];
                 const cellTexts: string[] = [];
                 for (let cIdx = 0; cIdx < rowBlobs.length; cIdx++) {
-                    const res = await worker.recognize(rowBlobs[cIdx]);
-                    const cleaned = cleanOcrCellText(res.data.text || '', cIdx);
+                    const cellBlob = rowBlobs[cIdx];
+                    if (!cellBlob) {
+                        cellTexts.push('');
+                        reportStep(`Đang đọc dòng ${rIdx + 1}/${grid.rows.length} (cột ${cIdx + 1})...`);
+                        continue;
+                    }
+
+                    // Cột STT (0) và Số lượng (3): dùng SINGLE_BLOCK (tránh rớt số khi nằm giữa ô cao) kèm whitelist chỉ nhận chữ số
+                    if (cIdx === 0 || cIdx === 3) {
+                        await worker.setParameters({
+                            tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK,
+                            tessedit_char_whitelist: '0123456789',
+                        });
+                    } else {
+                        await worker.setParameters({
+                            tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK,
+                            tessedit_char_whitelist: '',
+                        });
+                    }
+
+                    const res = await worker.recognize(cellBlob);
+                    let cleaned = cleanOcrCellText(res.data.text || '', cIdx);
+                    if (cIdx === 2 && res.data.confidence < 45 && cleaned.length <= 4) {
+                        cleaned = '';
+                    }
+                    if (cIdx === 3 && !/\d/.test(res.data.text || '')) {
+                        cleaned = '';
+                    }
                     cellTexts.push(cleaned);
                     if (cleaned && typeof res.data.confidence === 'number') {
                         confidences.push(res.data.confidence);
                     }
                     reportStep(`Đang đọc dòng ${rIdx + 1}/${grid.rows.length} (cột ${cIdx + 1})...`);
                 }
-                if (cellTexts.some((t) => t.length > 0)) {
-                    // Đảm bảo STT luôn có giá trị số thứ tự nếu OCR ô STT bị mờ
+                if (cellTexts.some((t, idx) => idx !== 0 && t.length > 0)) {
                     if (!/^\d+$/.test(cellTexts[0])) {
                         cellTexts[0] = String(rIdx + 1);
                     }
                     parts.push(cellTexts.join('\t'));
                 }
             }
+
+            // Trả lại chế độ AUTO cho footerBlob
+            await worker.setParameters({
+                tessedit_pageseg_mode: Tesseract.PSM.AUTO,
+                tessedit_char_whitelist: '',
+            });
 
             if (grid.footerBlob) {
                 const ftr = await worker.recognize(grid.footerBlob);

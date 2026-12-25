@@ -24,15 +24,18 @@ import {
     RotateLeftOutlined,
     RotateRightOutlined,
     ScanOutlined,
+    ScissorOutlined,
     SwapOutlined,
     UploadOutlined,
 } from '@ant-design/icons';
 import {
     analyzeCanvasImageQuality,
     canvasToFile,
+    cropCanvasByNormalizedRect,
     loadImageFileToCanvas,
     transformCanvasForOcr,
     type ImageQualityReport,
+    type NormalizedCropRect,
 } from '@/lib/annual-procurement/image-quality';
 import { runSmartLocalOcr } from '@/lib/annual-procurement/ocr-client';
 
@@ -54,18 +57,31 @@ interface CameraCaptureAndEnhanceModalProps {
     onClose: () => void;
     onConfirm: (result: CameraEnhancedResult) => void;
     enableQuickOcrTest?: boolean;
+    initialFile?: File | null;
 }
+
+type CropDragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se';
+
+const FULL_CROP: NormalizedCropRect = { x: 0, y: 0, w: 1, h: 1 };
 
 export default function CameraCaptureAndEnhanceModal({
     open,
     onClose,
     onConfirm,
     enableQuickOcrTest = true,
+    initialFile = null,
 }: CameraCaptureAndEnhanceModalProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const fallbackInputRef = useRef<HTMLInputElement | null>(null);
     const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const cropBoxRef = useRef<HTMLDivElement | null>(null);
+    const dragStateRef = useRef<{
+        mode: CropDragMode;
+        startX: number;
+        startY: number;
+        startRect: NormalizedCropRect;
+    } | null>(null);
 
     const [stage, setStage] = useState<'CAMERA' | 'REVIEW'>('CAMERA');
     const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -76,8 +92,10 @@ export default function CameraCaptureAndEnhanceModal({
     const [reviewQuality, setReviewQuality] = useState<ImageQualityReport | null>(null);
 
     const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
-    const [enhanceScan, setEnhanceScan] = useState<boolean>(true);
+    const [enhanceScan, setEnhanceScan] = useState<boolean>(false);
+    const [cropRect, setCropRect] = useState<NormalizedCropRect>(FULL_CROP);
     const [reviewPreviewUrl, setReviewPreviewUrl] = useState<string | null>(null);
+    const [croppedDimensions, setCroppedDimensions] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
     const [testingOcr, setTestingOcr] = useState(false);
     const [ocrTestProgress, setOcrTestProgress] = useState(0);
@@ -130,24 +148,42 @@ export default function CameraCaptureAndEnhanceModal({
         }
     }, [facingMode, stopCamera]);
 
-    // Bật camera khi mở modal ở stage CAMERA
+    // Bật camera khi mở modal ở stage CAMERA, hoặc load thẳng file nếu có initialFile
     useEffect(() => {
         if (!open) {
             stopCamera();
             setStage('CAMERA');
             setQuickOcr(null);
             setRotationDeg(0);
+            setCropRect(FULL_CROP);
             setLiveQuality(null);
             setReviewQuality(null);
             return;
         }
+
+        if (initialFile) {
+            stopCamera();
+            loadImageFileToCanvas(initialFile)
+                .then((canvas) => {
+                    baseCanvasRef.current = canvas;
+                    setRotationDeg(0);
+                    setCropRect(FULL_CROP);
+                    setQuickOcr(null);
+                    setStage('REVIEW');
+                })
+                .catch(() => {
+                    message.error('Không đọc được tệp ảnh để cắt');
+                });
+            return;
+        }
+
         if (stage === 'CAMERA') {
             startCamera();
         } else {
             stopCamera();
         }
         return () => stopCamera();
-    }, [open, stage, startCamera, stopCamera]);
+    }, [open, initialFile, stage, startCamera, stopCamera]);
 
     // Đo chất lượng ảnh real-time mỗi 450ms trên luồng Camera
     useEffect(() => {
@@ -169,13 +205,15 @@ export default function CameraCaptureAndEnhanceModal({
         return () => clearInterval(timer);
     }, [open, stage, cameraReady]);
 
-    // Render lại ảnh xem trước & chấm điểm khi xoay hoặc bật/tắt Scan Đen-Trắng
+    // Render lại ảnh xem trước & chấm điểm theo vùng cắt khi xoay / kéo crop / bật Scan
     const updateReviewPreview = useCallback(
-        (deg: 0 | 90 | 180 | 270, scan: boolean) => {
+        (deg: 0 | 90 | 180 | 270, scan: boolean, rect: NormalizedCropRect) => {
             const base = baseCanvasRef.current;
             if (!base) return;
             const rotatedOriginal = transformCanvasForOcr(base, { rotationDeg: deg, enhanceScan: false });
-            setReviewQuality(analyzeCanvasImageQuality(rotatedOriginal));
+            const croppedForQuality = cropCanvasByNormalizedRect(rotatedOriginal, rect);
+            setReviewQuality(analyzeCanvasImageQuality(croppedForQuality));
+            setCroppedDimensions({ w: croppedForQuality.width, h: croppedForQuality.height });
 
             const displayCanvas = scan
                 ? transformCanvasForOcr(base, { rotationDeg: deg, enhanceScan: true })
@@ -187,9 +225,9 @@ export default function CameraCaptureAndEnhanceModal({
 
     useEffect(() => {
         if (stage === 'REVIEW') {
-            updateReviewPreview(rotationDeg, enhanceScan);
+            updateReviewPreview(rotationDeg, enhanceScan, cropRect);
         }
-    }, [stage, rotationDeg, enhanceScan, updateReviewPreview]);
+    }, [stage, rotationDeg, enhanceScan, cropRect, updateReviewPreview]);
 
     const handleCaptureFrame = () => {
         const video = videoRef.current;
@@ -205,6 +243,7 @@ export default function CameraCaptureAndEnhanceModal({
         ctx.drawImage(video, 0, 0);
         baseCanvasRef.current = canvas;
         setRotationDeg(0);
+        setCropRect(FULL_CROP);
         setQuickOcr(null);
         setStage('REVIEW');
     };
@@ -217,10 +256,71 @@ export default function CameraCaptureAndEnhanceModal({
             const canvas = await loadImageFileToCanvas(file);
             baseCanvasRef.current = canvas;
             setRotationDeg(0);
+            setCropRect(FULL_CROP);
             setQuickOcr(null);
             setStage('REVIEW');
         } catch {
             message.error('Không đọc được tệp ảnh vừa chọn');
+        }
+    };
+
+    const handleCropPointerDown = (mode: CropDragMode, e: React.PointerEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        dragStateRef.current = {
+            mode,
+            startX: e.clientX,
+            startY: e.clientY,
+            startRect: { ...cropRect },
+        };
+    };
+
+    const handleCropPointerMove = (e: React.PointerEvent) => {
+        const st = dragStateRef.current;
+        const box = cropBoxRef.current;
+        if (!st || !box) return;
+        const rect = box.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        const dx = (e.clientX - st.startX) / rect.width;
+        const dy = (e.clientY - st.startY) / rect.height;
+        const minSize = 0.12;
+        const s = st.startRect;
+        let next: NormalizedCropRect = { ...s };
+
+        if (st.mode === 'move') {
+            next.x = Math.min(1 - s.w, Math.max(0, s.x + dx));
+            next.y = Math.min(1 - s.h, Math.max(0, s.y + dy));
+        } else if (st.mode === 'nw') {
+            const maxX = s.x + s.w - minSize;
+            const maxY = s.y + s.h - minSize;
+            const nx = Math.min(maxX, Math.max(0, s.x + dx));
+            const ny = Math.min(maxY, Math.max(0, s.y + dy));
+            next = { x: nx, y: ny, w: s.x + s.w - nx, h: s.y + s.h - ny };
+        } else if (st.mode === 'ne') {
+            const maxY = s.y + s.h - minSize;
+            const nw = Math.min(1 - s.x, Math.max(minSize, s.w + dx));
+            const ny = Math.min(maxY, Math.max(0, s.y + dy));
+            next = { x: s.x, y: ny, w: nw, h: s.y + s.h - ny };
+        } else if (st.mode === 'sw') {
+            const maxX = s.x + s.w - minSize;
+            const nx = Math.min(maxX, Math.max(0, s.x + dx));
+            const nh = Math.min(1 - s.y, Math.max(minSize, s.h + dy));
+            next = { x: nx, y: s.y, w: s.x + s.w - nx, h: nh };
+        } else if (st.mode === 'se') {
+            const nw = Math.min(1 - s.x, Math.max(minSize, s.w + dx));
+            const nh = Math.min(1 - s.y, Math.max(minSize, s.h + dy));
+            next = { x: s.x, y: s.y, w: nw, h: nh };
+        }
+
+        setCropRect(next);
+    };
+
+    const handleCropPointerUp = () => {
+        if (dragStateRef.current) {
+            dragStateRef.current = null;
+            setQuickOcr(null);
         }
     };
 
@@ -230,12 +330,13 @@ export default function CameraCaptureAndEnhanceModal({
         setTestingOcr(true);
         setOcrTestProgress(10);
         try {
-            // Giữ ảnh đã xoay chưa nén threshold cứng để runSmartLocalOcr tự phát hiện lưới bảng & khử sắc đỏ
+            // Xoay + Cắt đúng vùng chọn (chưa nén threshold cứng) để runSmartLocalOcr phát hiện lưới bảng tối ưu
             const rotatedCanvas = transformCanvasForOcr(base, {
                 rotationDeg,
                 enhanceScan: false,
             });
-            const ocrFile = await canvasToFile(rotatedCanvas, 'ocr-test.png', 'image/png', 1);
+            const croppedCanvas = cropCanvasByNormalizedRect(rotatedCanvas, cropRect);
+            const ocrFile = await canvasToFile(croppedCanvas, 'ocr-test.png', 'image/png', 1);
             const out = await runSmartLocalOcr(ocrFile, (prog) => {
                 setOcrTestProgress(prog.percent);
             });
@@ -247,7 +348,7 @@ export default function CameraCaptureAndEnhanceModal({
             if (out.confidence >= 65 && out.lineCount >= 2) {
                 message.success(`OCR đọc thử đạt ${out.confidence}% (${out.lineCount} dòng) — Rất tốt!`);
             } else {
-                message.warning(`Độ tin cậy OCR mới đạt ${out.confidence}% — nên kiểm tra lại độ nét hoặc chụp gần hơn.`);
+                message.warning(`Độ tin cậy OCR mới đạt ${out.confidence}% — hãy kéo khung cắt gọn vào bảng hơn hoặc kiểm tra độ nét.`);
             }
         } catch {
             message.error('Lỗi khi chạy kiểm tra đọc thử OCR');
@@ -266,14 +367,11 @@ export default function CameraCaptureAndEnhanceModal({
                 rotationDeg,
                 enhanceScan: false,
             });
-            const ocrCanvas = transformCanvasForOcr(base, {
-                rotationDeg,
-                enhanceScan,
-            });
+            const croppedForOcr = cropCanvasByNormalizedRect(rotatedOriginal, cropRect);
             const ts = Date.now();
             const [originalFile, ocrReadyFile] = await Promise.all([
                 canvasToFile(rotatedOriginal, `scan-goc-${ts}.jpg`),
-                canvasToFile(ocrCanvas, `scan-ocr-${ts}.jpg`),
+                canvasToFile(croppedForOcr, `scan-crop-${ts}.png`, 'image/png', 1),
             ]);
             onConfirm({
                 originalFile,
@@ -361,7 +459,7 @@ export default function CameraCaptureAndEnhanceModal({
                         <Alert
                             type="warning"
                             showIcon
-                            message="Không thể mở luồng Camera nhúng"
+                            title="Không thể mở luồng Camera nhúng"
                             description={
                                 <div className="space-y-2">
                                     <div>{cameraError}</div>
@@ -462,20 +560,34 @@ export default function CameraCaptureAndEnhanceModal({
                             <Button
                                 size="small"
                                 icon={<RotateLeftOutlined />}
-                                onClick={() =>
-                                    setRotationDeg((d) => (((d + 270) % 360) as 0 | 90 | 180 | 270))
-                                }
+                                onClick={() => {
+                                    setRotationDeg((d) => (((d + 270) % 360) as 0 | 90 | 180 | 270));
+                                    setCropRect(FULL_CROP);
+                                    setQuickOcr(null);
+                                }}
                             >
                                 Xoay trái 90°
                             </Button>
                             <Button
                                 size="small"
                                 icon={<RotateRightOutlined />}
-                                onClick={() =>
-                                    setRotationDeg((d) => (((d + 90) % 360) as 0 | 90 | 180 | 270))
-                                }
+                                onClick={() => {
+                                    setRotationDeg((d) => (((d + 90) % 360) as 0 | 90 | 180 | 270));
+                                    setCropRect(FULL_CROP);
+                                    setQuickOcr(null);
+                                }}
                             >
                                 Xoay phải 90°
+                            </Button>
+                            <Button
+                                size="small"
+                                icon={<ScissorOutlined />}
+                                onClick={() => {
+                                    setCropRect(FULL_CROP);
+                                    setQuickOcr(null);
+                                }}
+                            >
+                                Đặt lại toàn ảnh
                             </Button>
                             <Space size={6}>
                                 <Switch
@@ -486,28 +598,99 @@ export default function CameraCaptureAndEnhanceModal({
                                         setQuickOcr(null);
                                     }}
                                 />
-                                <Text className="text-xs font-medium">Tăng nét Scan Đen-Trắng</Text>
+                                <Text className="text-xs font-medium">Xem thử Scan Đen-Trắng</Text>
                             </Space>
                         </Space>
                     </div>
 
+                    <Alert
+                        type="info"
+                        showIcon
+                        className="py-1.5"
+                        title="Mẹo: Hãy kéo 4 góc xanh dương bao trọn từ dòng TÊN KHOA/PHÒNG phía trên đến hết phần CHỮ KÝ phía dưới (chỉ bỏ mặt bàn và bóng tối xung quanh)."
+                    />
+
                     <Row gutter={[16, 12]}>
                         <Col xs={24} md={14}>
-                            <div className="border rounded-lg bg-slate-100 p-2 flex justify-center items-center max-h-[430px] overflow-auto">
+                            <div className="border rounded-lg bg-slate-900 p-2 flex justify-center items-center select-none">
                                 {reviewPreviewUrl && (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                        src={reviewPreviewUrl}
-                                        alt="Ảnh kiểm tra chất lượng"
-                                        className="max-h-[400px] w-auto object-contain"
-                                    />
+                                    <div
+                                        ref={cropBoxRef}
+                                        className="relative inline-block touch-none"
+                                        onPointerMove={handleCropPointerMove}
+                                        onPointerUp={handleCropPointerUp}
+                                        onPointerCancel={handleCropPointerUp}
+                                    >
+                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                        <img
+                                            src={reviewPreviewUrl}
+                                            alt="Ảnh kiểm tra & cắt vùng đọc"
+                                            draggable={false}
+                                            className="max-h-[420px] w-auto block object-contain pointer-events-none"
+                                        />
+
+                                        {/* Lớp tối 4 phía ngoài khung cắt */}
+                                        <div
+                                            className="absolute inset-x-0 top-0 bg-black/45 pointer-events-none"
+                                            style={{ height: `${cropRect.y * 100}%` }}
+                                        />
+                                        <div
+                                            className="absolute inset-x-0 bottom-0 bg-black/45 pointer-events-none"
+                                            style={{ height: `${(1 - cropRect.y - cropRect.h) * 100}%` }}
+                                        />
+                                        <div
+                                            className="absolute left-0 bg-black/45 pointer-events-none"
+                                            style={{
+                                                top: `${cropRect.y * 100}%`,
+                                                height: `${cropRect.h * 100}%`,
+                                                width: `${cropRect.x * 100}%`,
+                                            }}
+                                        />
+                                        <div
+                                            className="absolute right-0 bg-black/45 pointer-events-none"
+                                            style={{
+                                                top: `${cropRect.y * 100}%`,
+                                                height: `${cropRect.h * 100}%`,
+                                                width: `${(1 - cropRect.x - cropRect.w) * 100}%`,
+                                            }}
+                                        />
+
+                                        {/* Khung vùng cắt kéo di chuyển & 4 góc */}
+                                        <div
+                                            className="absolute border-2 border-sky-400 cursor-move"
+                                            style={{
+                                                left: `${cropRect.x * 100}%`,
+                                                top: `${cropRect.y * 100}%`,
+                                                width: `${cropRect.w * 100}%`,
+                                                height: `${cropRect.h * 100}%`,
+                                            }}
+                                            onPointerDown={(e) => handleCropPointerDown('move', e)}
+                                        >
+                                            <div
+                                                className="absolute -left-2 -top-2 w-4 h-4 bg-sky-500 border-2 border-white rounded-sm cursor-nwse-resize"
+                                                onPointerDown={(e) => handleCropPointerDown('nw', e)}
+                                            />
+                                            <div
+                                                className="absolute -right-2 -top-2 w-4 h-4 bg-sky-500 border-2 border-white rounded-sm cursor-nesw-resize"
+                                                onPointerDown={(e) => handleCropPointerDown('ne', e)}
+                                            />
+                                            <div
+                                                className="absolute -left-2 -bottom-2 w-4 h-4 bg-sky-500 border-2 border-white rounded-sm cursor-nesw-resize"
+                                                onPointerDown={(e) => handleCropPointerDown('sw', e)}
+                                            />
+                                            <div
+                                                className="absolute -right-2 -bottom-2 w-4 h-4 bg-sky-500 border-2 border-white rounded-sm cursor-nwse-resize"
+                                                onPointerDown={(e) => handleCropPointerDown('se', e)}
+                                            />
+                                        </div>
+                                    </div>
                                 )}
                             </div>
                         </Col>
 
                         <Col xs={24} md={10} className="space-y-3">
                             {reviewQuality && (
-                                <Card size="small" title="Đánh giá ảnh chụp">
+                                <Card size="small" title="Đánh giá vùng ảnh đang chọn">
                                     <div className="space-y-2 text-xs">
                                         <div className="flex justify-between">
                                             <span>Độ sắc nét:</span>
@@ -522,9 +705,10 @@ export default function CameraCaptureAndEnhanceModal({
                                             <Text strong>{reviewQuality.contrastScore}/100</Text>
                                         </div>
                                         <div className="flex justify-between">
-                                            <span>Kích thước:</span>
+                                            <span>Kích thước vùng cắt:</span>
                                             <Text strong>
-                                                {reviewQuality.width} × {reviewQuality.height}
+                                                {croppedDimensions.w || reviewQuality.width} ×{' '}
+                                                {croppedDimensions.h || reviewQuality.height}
                                             </Text>
                                         </div>
                                     </div>
@@ -533,7 +717,7 @@ export default function CameraCaptureAndEnhanceModal({
                                             className="mt-2"
                                             type={reviewQuality.status === 'POOR' ? 'error' : 'warning'}
                                             showIcon
-                                            message={reviewQuality.issues[0]}
+                                            title={reviewQuality.issues[0]}
                                         />
                                     )}
                                 </Card>
@@ -541,7 +725,7 @@ export default function CameraCaptureAndEnhanceModal({
 
                             {enableQuickOcrTest && (
                                 <Card size="small" title="Kiểm chứng OCR đọc thử">
-                                    <Space direction="vertical" className="w-full" size={8}>
+                                    <div className="flex flex-col gap-2 w-full">
                                         <Button
                                             block
                                             icon={<ScanOutlined />}
@@ -561,7 +745,7 @@ export default function CameraCaptureAndEnhanceModal({
                                                         : 'warning'
                                                 }
                                                 showIcon
-                                                message={`Độ tin cậy OCR: ${quickOcr.confidence}% (${quickOcr.lineCount} dòng)`}
+                                                title={`Độ tin cậy OCR: ${quickOcr.confidence}% (${quickOcr.lineCount} dòng)`}
                                                 description={
                                                     <div className="max-h-28 overflow-y-auto text-xs whitespace-pre-wrap mt-1 bg-white p-1.5 rounded border">
                                                         {quickOcr.text.slice(0, 350) || '(Không đọc được chữ)'}
@@ -569,22 +753,32 @@ export default function CameraCaptureAndEnhanceModal({
                                                 }
                                             />
                                         )}
-                                    </Space>
+                                    </div>
                                 </Card>
                             )}
                         </Col>
                     </Row>
 
                     <div className="flex justify-between flex-wrap gap-2 pt-2">
-                        <Button
-                            icon={<ReloadOutlined />}
-                            onClick={() => {
-                                setQuickOcr(null);
-                                setStage('CAMERA');
-                            }}
-                        >
-                            Chụp lại
-                        </Button>
+                        {initialFile ? (
+                            <Button
+                                icon={<UploadOutlined />}
+                                onClick={() => fallbackInputRef.current?.click()}
+                            >
+                                Chọn ảnh khác
+                            </Button>
+                        ) : (
+                            <Button
+                                icon={<ReloadOutlined />}
+                                onClick={() => {
+                                    setQuickOcr(null);
+                                    setCropRect(FULL_CROP);
+                                    setStage('CAMERA');
+                                }}
+                            >
+                                Chụp lại
+                            </Button>
+                        )}
                         <Space>
                             <Button onClick={onClose}>Đóng</Button>
                             <Button
@@ -593,7 +787,7 @@ export default function CameraCaptureAndEnhanceModal({
                                 loading={confirming}
                                 onClick={handleConfirmImage}
                             >
-                                Dùng ảnh này
+                                Dùng vùng ảnh này & Đọc
                             </Button>
                         </Space>
                     </div>

@@ -131,8 +131,9 @@ function AnnualProcurementInner() {
 
     if (loading && !contextData) {
         return (
-            <div className="flex justify-center items-center py-20">
-                <Spin size="large" tip="Đang tải dữ liệu Dự trù thiết bị hàng năm..." />
+            <div className="flex flex-col justify-center items-center py-20 gap-3">
+                <Spin size="large" />
+                <Text type="secondary">Đang tải dữ liệu Dự trù thiết bị hàng năm...</Text>
             </div>
         );
     }
@@ -207,8 +208,6 @@ function AnnualProcurementInner() {
                               departments={departments}
                               catalogs={catalogs}
                               unitSuggestions={domainMeta.unitSuggestions}
-                              purposeSuggestions={domainMeta.purposeSuggestions}
-                              reasonSuggestions={domainMeta.reasonSuggestions}
                               onImported={() => {
                                   bumpRefresh();
                                   setActiveTab('progress');
@@ -260,12 +259,12 @@ function AnnualProcurementInner() {
     ];
 
     return (
-        <div className="p-4 max-w-[1440px] mx-auto space-y-4">
+        <div className="p-4 max-w-[1680px] mx-auto space-y-4">
             {/* Header module */}
             <Card size="small" className="shadow-xs border-slate-200">
                 <Row gutter={[16, 12]} align="middle" justify="space-between">
                     <Col xs={24} lg={12}>
-                        <Space direction="vertical" size={2}>
+                        <div className="flex flex-col gap-0.5">
                             <Space wrap>
                                 <Title level={4} className="m-0">
                                     {domainMeta.label}
@@ -277,7 +276,7 @@ function AnnualProcurementInner() {
                                 Tài khoản: <b>{userContext.name}</b>
                                 {userContext.ten_khoa ? ` — ${userContext.ten_khoa}` : ''}
                             </Text>
-                        </Space>
+                        </div>
                     </Col>
 
                     <Col xs={24} lg={12}>
@@ -317,7 +316,7 @@ function AnnualProcurementInner() {
                         className="mt-3"
                         type="info"
                         showIcon
-                        message={`Chưa có đợt dự trù nào cho nhóm ${domainMeta.shortLabel}`}
+                        title={`Chưa có đợt dự trù nào cho nhóm ${domainMeta.shortLabel}`}
                         description={
                             isAdmin
                                 ? 'Bấm nút bên dưới để mở ngay đợt dự trù đầu tiên cho năm tới.'

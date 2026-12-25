@@ -410,7 +410,7 @@ export default function ProgressAndReviewTab({
             <Drawer
                 open={drawerOpen}
                 onClose={() => setDrawerOpen(false)}
-                width={1020}
+                size={1020}
                 title={
                     activeRequest ? (
                         <Space>

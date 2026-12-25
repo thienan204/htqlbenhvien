@@ -236,7 +236,7 @@ export default function NameMergeTab({
             <Alert
                 type="info"
                 showIcon
-                message="Chuẩn hóa & Đồng nhất tên dự trù (Bảo toàn dữ liệu gốc của Khoa)"
+                title="Chuẩn hóa & Đồng nhất tên dự trù (Bảo toàn dữ liệu gốc của Khoa)"
                 description="Quy tắc gộp tên được lưu riêng trong bảng ánh xạ của phân hệ Dự trù (không làm thay đổi danh mục bên Kiểm kê tài sản). Tên gốc Khoa viết vẫn giữ nguyên trên phiếu ký, còn Bảng tổng hợp sẽ tự gom cộng dồn theo Tên chuẩn."
             />
 

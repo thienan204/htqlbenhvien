@@ -213,7 +213,7 @@ export default function SummaryAndCampaignTab({
                         <Alert
                             type="warning"
                             showIcon
-                            message={`Còn ${summaryData?.stats.unstandardizedCount} dòng mặt hàng chưa qua bước Đồng nhất tên`}
+                            title={`Còn ${summaryData?.stats.unstandardizedCount} dòng mặt hàng chưa qua bước Đồng nhất tên`}
                             description="Anh/chị nên sang tab 'Đồng nhất tên dự trù' để gộp các tên gần giống (VD: Máy tính để bàn / Cây máy tính) trước khi xuất Excel tổng hợp toàn viện."
                         />
                     )}

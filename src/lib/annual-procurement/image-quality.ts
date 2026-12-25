@@ -291,7 +291,7 @@ export function transformCanvasForOcr(
     return out;
 }
 
-function clusterLinePositions(indices: number[], maxGap = 4): number[] {
+function clusterLinePositions(indices: number[], maxGap = 4, maxThickness = 18): number[] {
     if (indices.length === 0) return [];
     const groups: number[][] = [[indices[0]]];
     for (let i = 1; i < indices.length; i++) {
@@ -302,7 +302,182 @@ function clusterLinePositions(indices: number[], maxGap = 4): number[] {
             groups.push([indices[i]]);
         }
     }
-    return groups.map((g) => Math.round(g.reduce((a, b) => a + b, 0) / g.length));
+    return groups
+        .filter((g) => g[g.length - 1] - g[0] <= maxThickness)
+        .map((g) => Math.round(g.reduce((a, b) => a + b, 0) / g.length));
+}
+
+function buildIntegralImage(gray: Uint8Array, w: number, h: number): Float64Array {
+    const stride = w + 1;
+    const integ = new Float64Array(stride * (h + 1));
+    for (let y = 0; y < h; y++) {
+        let rowSum = 0;
+        const grayOff = y * w;
+        const prevRowOff = y * stride;
+        const curRowOff = (y + 1) * stride;
+        for (let x = 0; x < w; x++) {
+            rowSum += gray[grayOff + x];
+            integ[curRowOff + x + 1] = integ[prevRowOff + x + 1] + rowSum;
+        }
+    }
+    return integ;
+}
+
+function computeLocalDarkMap(
+    gray: Uint8Array,
+    w: number,
+    h: number,
+    radius: number,
+    diffThreshold: number
+): Uint8Array {
+    const stride = w + 1;
+    const integ = buildIntegralImage(gray, w, h);
+    const dark = new Uint8Array(w * h);
+
+    for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - radius);
+        const y2 = Math.min(h - 1, y + radius);
+        const r1Off = y1 * stride;
+        const r2Off = (y2 + 1) * stride;
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+            const x1 = Math.max(0, x - radius);
+            const x2 = Math.min(w - 1, x + radius);
+            const area = (x2 - x1 + 1) * (y2 - y1 + 1);
+            const sum =
+                integ[r2Off + x2 + 1] -
+                integ[r1Off + x2 + 1] -
+                integ[r2Off + x1] +
+                integ[r1Off + x1];
+            const mean = sum / area;
+            const v = gray[rowOff + x];
+            if (v < mean - diffThreshold && v < 215) {
+                dark[rowOff + x] = 1;
+            }
+        }
+    }
+    return dark;
+}
+
+/**
+ * Ước lượng góc nghiêng (-5.5°..+5.5°) bằng Projection Profile Variance trên bản đồ nét tối
+ */
+function estimateSkewAngle(dark: Uint8Array, w: number, h: number): number {
+    const step = w > 1100 ? 3 : w > 650 ? 2 : 1;
+    let bestAngle = 0;
+    let bestScore = -1;
+    const cx = w / 2;
+    const cy = h / 2;
+    const yMin = Math.floor(h * 0.15);
+    const yMax = Math.floor(h * 0.92);
+    const xMin = Math.floor(w * 0.06);
+    const xMax = Math.floor(w * 0.94);
+
+    for (let deg = -5.5; deg <= 5.5; deg += 0.25) {
+        const rad = (deg * Math.PI) / 180;
+        const sin = Math.sin(rad);
+        const cos = Math.cos(rad);
+        const hist = new Uint32Array(h);
+
+        for (let y = yMin; y < yMax; y += step) {
+            const rowOff = y * w;
+            const dy = y - cy;
+            for (let x = xMin; x < xMax; x += step) {
+                if (!dark[rowOff + x]) continue;
+                const ny = Math.round((x - cx) * sin + dy * cos + cy);
+                if (ny >= 0 && ny < h) hist[ny] += 1;
+            }
+        }
+
+        let score = 0;
+        for (let i = 0; i < h; i++) {
+            score += hist[i] * hist[i];
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestAngle = deg;
+        }
+    }
+    return bestAngle;
+}
+
+function rotateGrayCanvas(srcCanvas: HTMLCanvasElement, angleDeg: number): HTMLCanvasElement {
+    const out = document.createElement('canvas');
+    out.width = srcCanvas.width;
+    out.height = srcCanvas.height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return srcCanvas;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.translate(out.width / 2, out.height / 2);
+    ctx.rotate((angleDeg * Math.PI) / 180);
+    ctx.drawImage(srcCanvas, -srcCanvas.width / 2, -srcCanvas.height / 2);
+    return out;
+}
+
+function extractRedSuppressedGray(canvas: HTMLCanvasElement): Uint8Array {
+    const w = canvas.width;
+    const h = canvas.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const gray = new Uint8Array(w * h);
+    if (!ctx) return gray;
+    const d = ctx.getImageData(0, 0, w, h).data;
+    for (let i = 0; i < w * h; i++) {
+        const idx = i * 4;
+        const r = d[idx];
+        const g = d[idx + 1];
+        const b = d[idx + 2];
+        gray[i] =
+            r - Math.max(g, b) > 28
+                ? Math.min(255, r)
+                : Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    }
+    return gray;
+}
+
+function buildIlluminationNormalizedCanvas(gray: Uint8Array, w: number, h: number, radius: number): HTMLCanvasElement {
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d');
+    if (!ctx) return out;
+
+    const stride = w + 1;
+    const integ = buildIntegralImage(gray, w, h);
+    const imgData = ctx.createImageData(w, h);
+    const d = imgData.data;
+
+    for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - radius);
+        const y2 = Math.min(h - 1, y + radius);
+        const r1Off = y1 * stride;
+        const r2Off = (y2 + 1) * stride;
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+            const x1 = Math.max(0, x - radius);
+            const x2 = Math.min(w - 1, x + radius);
+            const area = (x2 - x1 + 1) * (y2 - y1 + 1);
+            const mean =
+                (integ[r2Off + x2 + 1] -
+                    integ[r1Off + x2 + 1] -
+                    integ[r2Off + x1] +
+                    integ[r1Off + x1]) /
+                area;
+            const diff = mean - gray[rowOff + x];
+            // Khử bóng nền: điểm nào sáng hoặc xấp xỉ nền -> trắng 255; chữ/đường kẻ tối hơn nền -> kéo đậm
+            const val =
+                diff <= 5
+                    ? 255
+                    : Math.max(0, Math.min(255, Math.round(255 - (diff - 4) * 3.4)));
+            const p = (rowOff + x) * 4;
+            d[p] = val;
+            d[p + 1] = val;
+            d[p + 2] = val;
+            d[p + 3] = 255;
+        }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
 }
 
 function cropAndUpscaleCanvasToBlob(
@@ -311,8 +486,7 @@ function cropAndUpscaleCanvasToBlob(
     y0: number,
     x1: number,
     y1: number,
-    scale: number,
-    enhanceScan: boolean
+    scale: number
 ): Promise<Blob | null> {
     const cw = Math.max(1, x1 - x0);
     const ch = Math.max(1, y1 - y0);
@@ -328,12 +502,8 @@ function cropAndUpscaleCanvasToBlob(
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(src, x0, y0, cw, ch, 0, 0, cropped.width, cropped.height);
 
-    const processed = enhanceScan
-        ? transformCanvasForOcr(cropped, { rotationDeg: 0, enhanceScan: true })
-        : cropped;
-
     return new Promise((resolve) => {
-        processed.toBlob((blob) => resolve(blob), 'image/png');
+        cropped.toBlob((blob) => resolve(blob), 'image/png');
     });
 }
 
@@ -341,87 +511,108 @@ export interface TableGridOcrRegions {
     detectedGrid: boolean;
     headerBlob: Blob | null;
     footerBlob: Blob | null;
-    rows: Array<Array<Blob>>;
+    rows: Array<Array<Blob | null>>;
     fallbackFullBlob: Blob | null;
 }
 
+function hasVisibleContentInRect(
+    normalizedCanvas: HTMLCanvasElement,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number
+): boolean {
+    const ctx = normalizedCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    const cw = x1 - x0;
+    const ch = y1 - y0;
+    const padX = Math.max(2, Math.round(cw * 0.12));
+    const padY = Math.max(2, Math.round(ch * 0.14));
+    const ix0 = x0 + padX;
+    const iy0 = y0 + padY;
+    const iw = cw - padX * 2;
+    const ih = ch - padY * 2;
+    if (iw <= 2 || ih <= 2) return false;
+
+    const data = ctx.getImageData(ix0, iy0, iw, ih).data;
+    let darkPixels = 0;
+    const total = iw * ih;
+    for (let i = 0; i < total; i++) {
+        if (data[i * 4] < 185) darkPixels += 1;
+    }
+    return darkPixels >= 14 && darkPixels / total >= 0.004;
+}
+
 /**
- * Phát hiện lưới bảng 6-7 cột trên ảnh để cắt từng ô (bỏ đường kẻ & gạch đỏ chính tả)
- * rồi phóng đại 3x giúp Tesseract đọc chính xác hơn nhiều so với đọc nguyên trang bảng.
+ * Phát hiện lưới bảng 6-7 cột cho cả ảnh chụp điện thoại thật (nghiêng nhẹ, có bóng nền, có viền bàn):
+ * 1) Khử sắc đỏ -> Tính bản đồ tối cục bộ (Integral Image)
+ * 2) Tự động xoay thẳng góc nghiêng (Auto-Deskew -5.5°..+5.5°)
+ * 3) Chuẩn hóa ánh sáng nền -> Tìm đường kẻ bảng mảnh -> Cắt từng ô phóng đại 2-3x
  */
 export async function extractTableGridRegionsFromCanvas(
     sourceCanvas: HTMLCanvasElement
 ): Promise<TableGridOcrRegions> {
-    const w = sourceCanvas.width;
-    const h = sourceCanvas.height;
+    const origW = sourceCanvas.width;
+    const origH = sourceCanvas.height;
 
-    // Tạo bản grayscale khử sắc đỏ để tìm đường kẻ bảng chính xác
-    const work = document.createElement('canvas');
-    work.width = w;
-    work.height = h;
-    const ctx = work.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-        return { detectedGrid: false, headerBlob: null, footerBlob: null, rows: [], fallbackFullBlob: null };
-    }
-    ctx.drawImage(sourceCanvas, 0, 0);
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const d = imgData.data;
-    const gray = new Uint8Array(w * h);
+    const initialGray = extractRedSuppressedGray(sourceCanvas);
+    const localRadius = Math.max(14, Math.min(36, Math.round(origW * 0.022)));
+    const initialDark = computeLocalDarkMap(initialGray, origW, origH, localRadius, 9);
 
-    for (let i = 0; i < w * h; i++) {
-        const idx = i * 4;
-        const r = d[idx];
-        const g = d[idx + 1];
-        const b = d[idx + 2];
-        const luma =
-            r - Math.max(g, b) > 28
-                ? Math.min(255, r)
-                : Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-        gray[i] = luma;
-        d[idx] = luma;
-        d[idx + 1] = luma;
-        d[idx + 2] = luma;
-    }
-    ctx.putImageData(imgData, 0, 0);
+    // 1. Tự xoay thẳng nếu ảnh hơi nghiêng
+    const skewDeg = estimateSkewAngle(initialDark, origW, origH);
+    const alignedCanvas =
+        Math.abs(skewDeg) >= 0.25 ? rotateGrayCanvas(sourceCanvas, skewDeg) : sourceCanvas;
 
-    // 1. Tìm đường kẻ ngang dài > 42% bề ngang ảnh
+    const w = alignedCanvas.width;
+    const h = alignedCanvas.height;
+    const gray = Math.abs(skewDeg) >= 0.25 ? extractRedSuppressedGray(alignedCanvas) : initialGray;
+    const darkForH = computeLocalDarkMap(gray, w, h, localRadius, 8);
+    const normalizedCanvas = buildIlluminationNormalizedCanvas(gray, w, h, localRadius);
+
+    // 2. Tìm đường kẻ ngang mảnh (loại bỏ mảng mặt bàn đen bằng maxThickness) và ghi nhận biên trái-phải thực tế của từng đường kẻ
+    const maxLineThickness = Math.max(10, Math.round(h * 0.015));
     const rawH: number[] = [];
+    const rowSpanByY = new Map<number, { left: number; right: number }>();
+
     for (let y = 0; y < h; y++) {
-        let darkRun = 0;
+        let run = 0;
         let maxRun = 0;
+        let maxRunEnd = 0;
+        let total = 0;
         const rowOff = y * w;
         for (let x = 0; x < w; x++) {
-            if (gray[rowOff + x] < 165) {
-                darkRun += 1;
-                if (darkRun > maxRun) maxRun = darkRun;
+            if (darkForH[rowOff + x]) {
+                total += 1;
+                run += 1;
+                if (run > maxRun) {
+                    maxRun = run;
+                    maxRunEnd = x;
+                }
+            } else if (run > 0 && x + 1 < w && darkForH[rowOff + x + 1]) {
+                run += 1;
             } else {
-                darkRun = 0;
+                run = 0;
             }
         }
-        if (maxRun > w * 0.42) rawH.push(y);
+        if (maxRun > w * 0.28 || total > w * 0.42) {
+            rawH.push(y);
+            rowSpanByY.set(y, {
+                left: Math.max(0, maxRunEnd - maxRun + 1),
+                right: Math.min(w - 1, maxRunEnd),
+            });
+        }
     }
-    const hLines = clusterLinePositions(rawH, 4);
+    const hLines = clusterLinePositions(rawH, 4, maxLineThickness);
 
-    // 2. Tìm đường kẻ dọc trong khoảng chiều cao của bảng
     const topY = hLines[0] ?? 0;
     const botY = hLines[hLines.length - 1] ?? h - 1;
     const tableH = Math.max(1, botY - topY);
-    const rawV: number[] = [];
-    if (hLines.length >= 3 && tableH > 40) {
-        for (let x = 0; x < w; x++) {
-            let darkCount = 0;
-            for (let y = topY; y <= botY; y++) {
-                if (gray[y * w + x] < 165) darkCount += 1;
-            }
-            if (darkCount > tableH * 0.62) rawV.push(x);
-        }
-    }
-    const vLines = clusterLinePositions(rawV, 4);
 
     const upscaleFull = w < 1600 ? 2 : 1.3;
-    const fallbackFullBlob = await cropAndUpscaleCanvasToBlob(work, 0, 0, w, h, upscaleFull, true);
+    const fallbackFullBlob = await cropAndUpscaleCanvasToBlob(normalizedCanvas, 0, 0, w, h, upscaleFull);
 
-    if (hLines.length < 3 || vLines.length < 5) {
+    if (hLines.length < 3 || tableH <= 40) {
         return {
             detectedGrid: false,
             headerBlob: null,
@@ -431,34 +622,119 @@ export async function extractTableGridRegionsFromCanvas(
         };
     }
 
+    // 3. Tìm vạch dọc theo TỪNG HÀNG (Row-wise) để không bị mất các vạch nghiêng do méo hình thang
+    const darkForV = computeLocalDarkMap(gray, w, h, Math.max(10, Math.round(localRadius * 0.7)), 6);
+
+    const findVerticalLinesInBand = (yStart: number, yEnd: number, minRatio: number): number[] => {
+        const bandH = yEnd - yStart + 1;
+        if (bandH < 8) return [];
+        const rawCols: number[] = [];
+        for (let x = 0; x < w; x++) {
+            let darkCount = 0;
+            for (let y = yStart; y <= yEnd; y++) {
+                if (darkForV[y * w + x]) darkCount += 1;
+            }
+            if (darkCount >= bandH * minRatio) rawCols.push(x);
+        }
+        return clusterLinePositions(rawCols, 3, maxLineThickness);
+    };
+
+    // Tìm vạch dọc toàn bảng (nếu thẳng) + vạch dọc từng hàng để ghép 8 đường kẻ (7 cột) chuẩn
+    const globalV = findVerticalLinesInBand(topY, botY, 0.42);
+    const minColWidth = Math.max(10, Math.round(w * 0.025));
+
     const headerBlob =
-        topY > 24 ? await cropAndUpscaleCanvasToBlob(work, 0, 0, w, Math.max(20, topY - 2), 2.5, true) : null;
-    const footerBlob =
-        h - botY > 28
-            ? await cropAndUpscaleCanvasToBlob(work, 0, Math.min(h - 1, botY + 3), w, h, 2.5, true)
+        topY > 24
+            ? await cropAndUpscaleCanvasToBlob(normalizedCanvas, 0, 0, w, Math.max(20, topY - 2), 2.5)
             : null;
 
-    // Bỏ hàng đầu tiên (hLines[0]..hLines[1] là tiêu đề cột) hoặc giữ toàn bộ nếu không chắc, ở đây bắt đầu từ r=1
+    const marginPx = Math.max(2, Math.round(Math.min(w, h) * 0.003));
     const cellScale = w < 1400 ? 3 : 2;
-    const rows: Array<Array<Blob>> = [];
+    const rows: Array<Array<Blob | null>> = [];
+
+    const rowColsList: number[][] = [];
+    for (let r = 0; r < hLines.length - 1; r++) {
+        const y0 = hLines[r] + 2;
+        const y1 = hLines[r + 1] - 2;
+        const bandCols = findVerticalLinesInBand(y0, y1, 0.72);
+        const filtered: number[] = [];
+        for (const cx of bandCols) {
+            if (filtered.length === 0 || cx - filtered[filtered.length - 1] >= minColWidth) {
+                filtered.push(cx);
+            }
+        }
+        rowColsList.push(filtered);
+    }
+
+    const eightColRow = rowColsList.find((cols) => cols.length === 8);
+    const fallbackRefCols = globalV.length === 8 ? globalV : eightColRow || null;
+    let effectiveBotY = botY;
+
     for (let r = 1; r < hLines.length - 1; r++) {
-        const y0 = hLines[r] + 3;
-        const y1 = hLines[r + 1] - 3;
+        const y0 = hLines[r] + marginPx;
+        const y1 = hLines[r + 1] - marginPx;
         if (y1 - y0 < 10) continue;
 
-        const cells: Blob[] = [];
-        for (let c = 0; c < vLines.length - 1; c++) {
-            const x0 = vLines[c] + 3;
-            const x1 = vLines[c + 1] - 3;
-            if (x1 - x0 < 8) continue;
-            const blob = await cropAndUpscaleCanvasToBlob(work, x0, y0, x1, y1, cellScale, true);
-            if (blob) cells.push(blob);
+        let colsForRow = rowColsList[r];
+        if (colsForRow.length !== 8) {
+            const neighbor =
+                [rowColsList[r - 1], rowColsList[r + 1], fallbackRefCols].find(
+                    (c) => c && c.length === 8
+                ) || null;
+            if (!neighbor) continue;
+
+            const tol = Math.max(12, w * 0.025);
+            let matchedCount = 0;
+            const snapped = neighbor.map((refX) => {
+                const near = colsForRow.find((cx) => Math.abs(cx - refX) <= tol);
+                if (near !== undefined) {
+                    matchedCount += 1;
+                    return near;
+                }
+                return refX;
+            });
+
+            // Nếu hàng này không có đủ ít nhất 4 vạch dọc thật của bảng -> đã xuống vùng chữ ký / chân trang, dừng bảng tại đây!
+            if (matchedCount < 4) {
+                effectiveBotY = hLines[r];
+                break;
+            }
+            colsForRow = snapped;
         }
-        if (cells.length >= 4) {
+
+        const cells: Array<Blob | null> = [];
+        for (let c = 0; c < 7; c++) {
+            const x0 = colsForRow[c] + marginPx;
+            const x1 = colsForRow[c + 1] - marginPx;
+            if (x1 - x0 < 6) {
+                cells.push(null);
+                continue;
+            }
+            if (!hasVisibleContentInRect(normalizedCanvas, x0, y0, x1, y1)) {
+                cells.push(null);
+                continue;
+            }
+            const blob = await cropAndUpscaleCanvasToBlob(normalizedCanvas, x0, y0, x1, y1, cellScale);
+            cells.push(blob);
+        }
+        if (cells.length === 7) {
             rows.push(cells);
         }
     }
 
+    const footerBlob =
+        h - effectiveBotY > 28
+            ? await cropAndUpscaleCanvasToBlob(
+                  normalizedCanvas,
+                  0,
+                  Math.min(h - 1, effectiveBotY + 3),
+                  w,
+                  h,
+                  2.5
+              )
+            : null;
+
+    // Nếu không thu được dòng nào đủ 7 cột -> fallback đọc toàn trang đã chuẩn hóa ánh sáng (không để sai cột!)
     return {
         detectedGrid: rows.length > 0,
         headerBlob,
@@ -491,6 +767,42 @@ export function loadImageFileToCanvas(file: Blob): Promise<HTMLCanvasElement> {
         };
         img.src = url;
     });
+}
+
+export interface NormalizedCropRect {
+    x: number; // 0..1
+    y: number; // 0..1
+    w: number; // 0..1
+    h: number; // 0..1
+}
+
+export function cropCanvasByNormalizedRect(
+    sourceCanvas: HTMLCanvasElement,
+    rect: NormalizedCropRect
+): HTMLCanvasElement {
+    const sw = sourceCanvas.width;
+    const sh = sourceCanvas.height;
+    const rx = Math.min(0.95, Math.max(0, rect.x));
+    const ry = Math.min(0.95, Math.max(0, rect.y));
+    const rw = Math.min(1 - rx, Math.max(0.05, rect.w));
+    const rh = Math.min(1 - ry, Math.max(0.05, rect.h));
+
+    const sx = Math.round(rx * sw);
+    const sy = Math.round(ry * sh);
+    const cw = Math.max(20, Math.round(rw * sw));
+    const ch = Math.max(20, Math.round(rh * sh));
+
+    if (sx <= 1 && sy <= 1 && cw >= sw - 2 && ch >= sh - 2) {
+        return sourceCanvas;
+    }
+
+    const out = document.createElement('canvas');
+    out.width = cw;
+    out.height = ch;
+    const ctx = out.getContext('2d');
+    if (!ctx) return sourceCanvas;
+    ctx.drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, cw, ch);
+    return out;
 }
 
 export function canvasToFile(

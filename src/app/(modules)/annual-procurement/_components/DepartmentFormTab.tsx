@@ -410,7 +410,7 @@ export default function DepartmentFormTab({
             <Alert
                 type="info"
                 showIcon
-                message="Chưa có đợt dự trù nào được mở"
+                title="Chưa có đợt dự trù nào được mở"
                 description={`Vui lòng chờ ${domainMeta.leadDeptName} mở đợt dự trù mới (hoặc vào tab Quản lý Đợt để tạo nếu bạn là Quản trị viên).`}
             />
         );
@@ -484,7 +484,7 @@ export default function DepartmentFormTab({
                         className="mt-3"
                         type="error"
                         showIcon
-                        message="Phiếu đã bị trả lại để chỉnh sửa"
+                        title="Phiếu đã bị trả lại để chỉnh sửa"
                         description={`Lý do từ ${domainMeta.leadDeptName}: ${returnReason}`}
                     />
                 )}
@@ -495,7 +495,7 @@ export default function DepartmentFormTab({
                         type="success"
                         showIcon
                         icon={<CheckCircleOutlined />}
-                        message={statusMeta.description}
+                        title={statusMeta.description}
                         description="Nếu cần điều chỉnh số liệu, vui lòng liên hệ Phòng phụ trách để mở khóa/trả lại phiếu."
                     />
                 )}

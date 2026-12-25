@@ -31,6 +31,7 @@ import {
     PlusOutlined,
     SafetyCertificateOutlined,
     ScanOutlined,
+    ScissorOutlined,
     SettingOutlined,
     UploadOutlined,
 } from '@ant-design/icons';
@@ -39,11 +40,7 @@ import dayjs from 'dayjs';
 import CameraCaptureAndEnhanceModal, {
     type CameraEnhancedResult,
 } from './CameraCaptureAndEnhanceModal';
-import {
-    analyzeCanvasImageQuality,
-    loadImageFileToCanvas,
-    type ImageQualityReport,
-} from '@/lib/annual-procurement/image-quality';
+import type { ImageQualityReport } from '@/lib/annual-procurement/image-quality';
 import { runSmartLocalOcr } from '@/lib/annual-procurement/ocr-client';
 import type {
     CampaignDTO,
@@ -62,8 +59,6 @@ interface PaperOcrImportTabProps {
     departments: DepartmentOptionDTO[];
     catalogs: CatalogSuggestionDTO[];
     unitSuggestions: string[];
-    purposeSuggestions: string[];
-    reasonSuggestions: string[];
     onImported: () => void;
 }
 
@@ -81,8 +76,6 @@ export default function PaperOcrImportTab({
     departments,
     catalogs,
     unitSuggestions,
-    purposeSuggestions,
-    reasonSuggestions,
     onImported,
 }: PaperOcrImportTabProps) {
     const [settings, setSettings] = useState<OcrVisionSettingsDTO | null>(null);
@@ -98,6 +91,8 @@ export default function PaperOcrImportTab({
     const [uploadedScanUrl, setUploadedScanUrl] = useState<string | null>(null);
     const [uploadedScanName, setUploadedScanName] = useState<string | null>(null);
     const [cameraModalOpen, setCameraModalOpen] = useState<boolean>(false);
+    const [cropInitialFile, setCropInitialFile] = useState<File | null>(null);
+    const [lastImageFile, setLastImageFile] = useState<File | null>(null);
     const [imageQuality, setImageQuality] = useState<ImageQualityReport | null>(null);
     const [rawText, setRawText] = useState<string>('');
     const [engineUsed, setEngineUsed] = useState<string>('');
@@ -181,24 +176,22 @@ export default function PaperOcrImportTab({
 
         const isImage = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(file.name);
         if (isImage) {
-            setPreviewImageUrl(URL.createObjectURL(file));
-            try {
-                const canvas = await loadImageFileToCanvas(file);
-                setImageQuality(analyzeCanvasImageQuality(canvas));
-            } catch {
-                setImageQuality(null);
-            }
-        } else {
-            setPreviewImageUrl(null);
-            setImageQuality(null);
+            // Mở khung cắt & kiểm tra chất lượng trước khi đọc OCR giúp loại bỏ mặt bàn/viền thừa
+            setLastImageFile(file);
+            setCropInitialFile(file);
+            setCameraModalOpen(true);
+            return;
         }
+        setPreviewImageUrl(null);
+        setImageQuality(null);
+        setLastImageFile(null);
 
         setParsing(true);
         setOcrProgress(0);
         setWarnings([]);
 
         try {
-            // 1. Luôn upload lưu file bản giấy gốc lên server làm bằng chứng (chỉ nội bộ server BV)
+            // 1. Luôn upload lưu file gốc lên server làm bằng chứng (chỉ nội bộ server BV)
             const uploadFd = new FormData();
             uploadFd.append('file', file);
             const upRes = await fetch('/api/annual-procurement/upload-scan', {
@@ -211,7 +204,7 @@ export default function PaperOcrImportTab({
                 setUploadedScanName(upData.name);
             }
 
-            // 2. Bóc tách dữ liệu theo chế độ đã cấu hình
+            // 2. Bóc tách dữ liệu từ file mềm (.doc, .docx, .xls, .xlsx, .pdf)
             const parseFd = new FormData();
             parseFd.append('file', file);
             parseFd.append('year', String(campaign.year));
@@ -226,12 +219,8 @@ export default function PaperOcrImportTab({
                 return;
             }
 
-            if (data.requireBrowserOcr && isImage) {
-                await runLocalBrowserOcr(file);
-            } else {
-                applyParsedResult(data as ParsedPaperResultDTO);
-                message.success('Đã bóc tách dữ liệu từ bản giấy!');
-            }
+            applyParsedResult(data as ParsedPaperResultDTO);
+            message.success('Đã bóc tách dữ liệu từ tài liệu!');
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'Lỗi xử lý bản giấy';
             message.error(msg);
@@ -244,6 +233,7 @@ export default function PaperOcrImportTab({
 
     const handleCameraConfirmed = async (result: CameraEnhancedResult) => {
         if (!campaign) return;
+        setLastImageFile(result.originalFile);
         setImageQuality(result.quality);
         setPreviewImageUrl(URL.createObjectURL(result.ocrReadyFile));
         setParsing(true);
@@ -263,7 +253,7 @@ export default function PaperOcrImportTab({
                 setUploadedScanName(upData.name);
             }
 
-            // 2. Nếu người dùng đã chạy đọc thử OCR trong Camera Modal và dùng OCR cục bộ -> dùng ngay kết quả đó
+            // 2. Nếu người dùng đã chạy đọc thử OCR trong Modal và dùng OCR cục bộ -> dùng ngay kết quả đó
             const currentProvider = settings?.provider || 'LOCAL_BROWSER_OCR';
             if (result.quickOcr && currentProvider === 'LOCAL_BROWSER_OCR') {
                 const parseRes = await fetch('/api/annual-procurement/parse-document', {
@@ -272,7 +262,7 @@ export default function PaperOcrImportTab({
                     body: JSON.stringify({
                         rawText: result.quickOcr.text,
                         year: campaign.year,
-                        engineUsed: `OCR Cục bộ (Độ tin cậy ${result.quickOcr.confidence}%)`,
+                        engineUsed: `OCR Cục bộ vùng đã cắt (Độ tin cậy ${result.quickOcr.confidence}%)`,
                     }),
                 });
                 const parsed = await parseRes.json();
@@ -281,11 +271,11 @@ export default function PaperOcrImportTab({
                     return;
                 }
                 applyParsedResult(parsed as ParsedPaperResultDTO);
-                message.success('Đã đưa dữ liệu từ ảnh chụp vào bảng đối soát!');
+                message.success('Đã đưa dữ liệu từ vùng ảnh đã cắt vào bảng đối soát!');
                 return;
             }
 
-            // 3. Nếu chưa chạy đọc thử hoặc dùng AI Vision -> chạy bóc tách trên ảnh đã tăng nét
+            // 3. Chạy OCR hoặc AI Vision trên đúng vùng ảnh ĐÃ CẮT (ocrReadyFile)
             const parseFd = new FormData();
             parseFd.append('file', result.ocrReadyFile);
             parseFd.append('year', String(campaign.year));
@@ -299,10 +289,10 @@ export default function PaperOcrImportTab({
                 return;
             }
             if (data.requireBrowserOcr) {
-                await runLocalBrowserOcr(result.originalFile);
+                await runLocalBrowserOcr(result.ocrReadyFile);
             } else {
                 applyParsedResult(data as ParsedPaperResultDTO);
-                message.success('Đã bóc tách dữ liệu từ ảnh chụp!');
+                message.success('Đã bóc tách dữ liệu từ vùng ảnh đã cắt!');
             }
         } catch (err) {
             message.error(err instanceof Error ? err.message : 'Lỗi xử lý ảnh chụp');
@@ -479,7 +469,7 @@ export default function PaperOcrImportTab({
                     type="info"
                     showIcon
                     className="mb-3"
-                    message="Bảo mật dữ liệu bệnh viện: Mặc định hệ thống chạy OCR cục bộ trên trình duyệt (Tesseract.js) và đọc .docx/.xlsx/.pdf hoàn toàn nội bộ. Nếu bệnh viện có máy chủ Ollama Vision nội bộ, có thể cấu hình tại nút Cấu hình OCR / AI Vision."
+                    title="Bảo mật dữ liệu bệnh viện: Mặc định hệ thống chạy OCR cục bộ trên trình duyệt (Tesseract.js) và đọc .docx/.xlsx/.pdf hoàn toàn nội bộ. Nếu bệnh viện có máy chủ Ollama Vision nội bộ, có thể cấu hình tại nút Cấu hình OCR / AI Vision."
                 />
 
                 <Space wrap>
@@ -487,9 +477,12 @@ export default function PaperOcrImportTab({
                         type="primary"
                         icon={<CameraOutlined />}
                         loading={parsing}
-                        onClick={() => setCameraModalOpen(true)}
+                        onClick={() => {
+                            setCropInitialFile(null);
+                            setCameraModalOpen(true);
+                        }}
                     >
-                        Chụp trực tiếp (Camera) & Kiểm tra chất lượng
+                        Chụp trực tiếp (Camera) & Cắt ảnh
                     </Button>
                     <Upload {...uploadProps}>
                         <Button icon={<UploadOutlined />} loading={parsing}>
@@ -525,7 +518,7 @@ export default function PaperOcrImportTab({
                         className="mt-3"
                         type="warning"
                         showIcon
-                        message="Lưu ý kiểm tra đối soát"
+                        title="Lưu ý kiểm tra đối soát"
                         description={
                             <ul className="list-disc pl-5 m-0">
                                 {warnings.map((w, idx) => (
@@ -540,7 +533,7 @@ export default function PaperOcrImportTab({
             {/* Giao diện đối soát 2 cột */}
             <Row gutter={[16, 16]}>
                 {/* Cột Trái: Ảnh bản giấy gốc & văn bản OCR */}
-                <Col xs={24} lg={9}>
+                <Col xs={24} lg={8} xl={7}>
                     <Card
                         size="small"
                         title={
@@ -548,6 +541,21 @@ export default function PaperOcrImportTab({
                                 <FileImageOutlined />
                                 <span>Bản giấy gốc đối chiếu</span>
                             </Space>
+                        }
+                        extra={
+                            lastImageFile && (
+                                <Button
+                                    size="small"
+                                    icon={<ScissorOutlined />}
+                                    loading={parsing}
+                                    onClick={() => {
+                                        setCropInitialFile(lastImageFile);
+                                        setCameraModalOpen(true);
+                                    }}
+                                >
+                                    Cắt lại vùng ảnh & Đọc OCR
+                                </Button>
+                            )
                         }
                     >
                         {previewImageUrl ? (
@@ -592,7 +600,7 @@ export default function PaperOcrImportTab({
                 </Col>
 
                 {/* Cột Phải: Bảng bóc tách chỉnh nhanh & Lưu tiếp nhận */}
-                <Col xs={24} lg={15}>
+                <Col xs={24} lg={16} xl={17}>
                     <Card
                         size="small"
                         title="Dữ liệu bóc tách (Kiểm tra nhanh rồi bấm Lưu & Tiếp nhận)"
@@ -667,19 +675,20 @@ export default function PaperOcrImportTab({
                         <Table<EditableRow>
                             rowKey="_rowKey"
                             size="small"
+                            tableLayout="fixed"
                             pagination={false}
-                            scroll={{ x: 760 }}
+                            scroll={{ x: 960 }}
                             dataSource={items}
                             columns={[
                                 {
                                     title: 'Stt',
-                                    width: 45,
+                                    width: 44,
                                     align: 'center',
                                     render: (_, __, idx) => idx + 1,
                                 },
                                 {
                                     title: 'Tên hàng',
-                                    width: 210,
+                                    width: 185,
                                     render: (_, row) => (
                                         <AutoComplete
                                             className="w-full"
@@ -694,7 +703,7 @@ export default function PaperOcrImportTab({
                                 },
                                 {
                                     title: 'ĐVT',
-                                    width: 80,
+                                    width: 78,
                                     render: (_, row) => (
                                         <AutoComplete
                                             className="w-full"
@@ -706,7 +715,7 @@ export default function PaperOcrImportTab({
                                 },
                                 {
                                     title: 'SL',
-                                    width: 75,
+                                    width: 68,
                                     render: (_, row) => (
                                         <InputNumber
                                             className="w-full"
@@ -720,31 +729,43 @@ export default function PaperOcrImportTab({
                                 },
                                 {
                                     title: 'Mục đích',
-                                    width: 150,
+                                    width: 175,
                                     render: (_, row) => (
-                                        <AutoComplete
-                                            className="w-full"
+                                        <Input.TextArea
+                                            autoSize={{ minRows: 1, maxRows: 3 }}
                                             value={row.purpose || ''}
-                                            options={purposeSuggestions.map((p) => ({ value: p, label: p }))}
-                                            onChange={(val) => updateRow(row._rowKey, { purpose: val })}
+                                            placeholder="Làm chuyên môn"
+                                            onChange={(e) => updateRow(row._rowKey, { purpose: e.target.value })}
                                         />
                                     ),
                                 },
                                 {
                                     title: 'Lý do dự trù',
-                                    width: 160,
+                                    width: 215,
                                     render: (_, row) => (
-                                        <AutoComplete
-                                            className="w-full"
+                                        <Input.TextArea
+                                            autoSize={{ minRows: 1, maxRows: 3 }}
                                             value={row.reason || ''}
-                                            options={reasonSuggestions.map((r) => ({ value: r, label: r }))}
-                                            onChange={(val) => updateRow(row._rowKey, { reason: val })}
+                                            placeholder="Thay thế cái hỏng"
+                                            onChange={(e) => updateRow(row._rowKey, { reason: e.target.value })}
+                                        />
+                                    ),
+                                },
+                                {
+                                    title: 'Ghi chú',
+                                    width: 155,
+                                    render: (_, row) => (
+                                        <Input.TextArea
+                                            autoSize={{ minRows: 1, maxRows: 3 }}
+                                            value={row.note || ''}
+                                            placeholder="Ghi chú"
+                                            onChange={(e) => updateRow(row._rowKey, { note: e.target.value })}
                                         />
                                     ),
                                 },
                                 {
                                     title: '',
-                                    width: 44,
+                                    width: 38,
                                     render: (_, row) => (
                                         <Button
                                             type="text"
@@ -829,7 +850,7 @@ export default function PaperOcrImportTab({
                                     <Alert
                                         type="success"
                                         showIcon
-                                        message="Ảnh chụp được xử lý trực tiếp trên máy tính của bạn, không gửi ra bên ngoài."
+                                        title="Ảnh chụp được xử lý trực tiếp trên máy tính của bạn, không gửi ra bên ngoài."
                                     />
                                 );
                             }
@@ -870,9 +891,13 @@ export default function PaperOcrImportTab({
 
             <CameraCaptureAndEnhanceModal
                 open={cameraModalOpen}
-                onClose={() => setCameraModalOpen(false)}
+                onClose={() => {
+                    setCameraModalOpen(false);
+                    setCropInitialFile(null);
+                }}
                 onConfirm={handleCameraConfirmed}
                 enableQuickOcrTest
+                initialFile={cropInitialFile}
             />
         </div>
     );
