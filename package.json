@@ -52,6 +52,8 @@
     "react-to-print": "^3.3.0",
     "recharts": "^3.8.1",
     "remark-gfm": "^4.0.1",
+    "tesseract.js": "^7.0.0",
+    "word-extractor": "^1.0.4",
     "xlsx": "^0.18.5",
     "xlsx-js-style": "^1.2.0"
   },

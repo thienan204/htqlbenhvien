@@ -2684,3 +2684,118 @@ model IpBlockLog {
   @@index([ipAddress, createdAt])
   @@index([eventType, createdAt])
 }
+
+// ============================================================
+// MODULE: DỰ TRÙ THIẾT BỊ HÀNG NĂM (ĐA LĨNH VỰC: CNTT, VTYT, HANH_CHINH)
+// Cô lập hoàn toàn — không sửa bất kỳ model cũ nào
+// ============================================================
+
+model AnnualProcurementCampaign {
+  id           String                     @id @default(cuid())
+  asset_domain String                     @default("CNTT") // CNTT | VTYT | HANH_CHINH | KHAC
+  year         Int
+  code         String                     // VD: MAIN_2027, BO_SUNG_1_2027
+  title        String                     // VD: Dự trù thiết bị tin học năm 2027 (Đợt chính thức)
+  campaignType String                     @default("MAIN") // MAIN | SUPPLEMENT
+  hospitalName String                     @default("BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN")
+  reportTitle  String?                    // Tiêu đề in trên mẫu (nếu null dùng mặc định theo domain + year)
+  deadline     DateTime?
+  description  String?
+  status       String                     @default("OPEN") // OPEN | CLOSED
+  createdBy    String?
+  updatedBy    String?
+  createdAt    DateTime                   @default(now())
+  updatedAt    DateTime                   @updatedAt
+  requests     AnnualProcurementRequest[]
+
+  @@unique([asset_domain, year, code])
+  @@index([asset_domain, year])
+  @@index([status])
+}
+
+model AnnualProcurementRequest {
+  id              String                    @id @default(cuid())
+  campaignId      String
+  campaign        AnnualProcurementCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  asset_domain    String                    @default("CNTT")
+  ma_khoa         String
+  ten_khoa        String                    // Snapshot tên khoa để in đúng mẫu
+  hospitalName    String                    @default("BỆNH VIỆN ĐA KHOA TỈNH LẠNG SƠN")
+  reportTitle     String                    // VD: DỰ TRÙ THIẾT BỊ TIN HỌC NĂM 2027
+  locationName    String                    @default("Lạng Sơn")
+  reportDate      DateTime                  @default(now())
+  preparerStaffId String?
+  preparerName    String                    @default("")
+  deptHeadStaffId String?
+  deptHeadName    String                    @default("")
+  status          String                    @default("DRAFT") // DRAFT | SUBMITTED | RECEIVED | RETURNED | APPROVED
+  sourceType      String                    @default("WEB_FORM") // WEB_FORM | PAPER_OCR | FILE_IMPORT
+  signedScanUrl   String?                   // Đường dẫn ảnh/PDF bản giấy có chữ ký khoa
+  signedScanName  String?
+  submittedAt     DateTime?
+  submittedBy     String?
+  receivedAt      DateTime?
+  receivedBy      String?
+  returnReason    String?
+  note            String?
+  createdBy       String?
+  updatedBy       String?
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  items           AnnualProcurementItem[]
+
+  @@unique([campaignId, ma_khoa])
+  @@index([campaignId])
+  @@index([ma_khoa])
+  @@index([asset_domain])
+  @@index([status])
+}
+
+model AnnualProcurementItem {
+  id           String                   @id @default(cuid())
+  requestId    String
+  request      AnnualProcurementRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  rowOrder     Int                      @default(0)
+  catalogId    String?                  // Tham chiếu mềm tới AssetInventoryCatalog.id (nếu có)
+  itemName     String                   // Tên gốc khoa nhập hoặc bóc từ bản giấy
+  standardName String?                  // Tên chuẩn sau bước đồng nhất tên dự trù
+  unit         String                   @default("Cái")
+  requestedQty Int                      @default(1)
+  approvedQty  Int?                     // Số lượng Phòng CNTT/phụ trách thẩm định duyệt
+  purpose      String?                  // Mục đích sử dụng
+  reason       String?                  // Lý do dự trù
+  note         String?                  // Ghi chú của khoa
+  reviewNote   String?                  // Ghi chú thẩm định của Phòng phụ trách
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+
+  @@index([requestId])
+  @@index([catalogId])
+  @@index([standardName])
+}
+
+model AnnualProcurementNameMapping {
+  id           String   @id @default(cuid())
+  asset_domain String   @default("CNTT")
+  rawName      String   // Tên gốc khoa viết (VD: "Cây máy tính")
+  rawNameNorm  String   // Chữ thường, chuẩn hóa khoảng trắng để tra cứu nhanh
+  standardName String   // Tên chuẩn thống nhất (VD: "Máy vi tính để bàn")
+  standardUnit String?  // ĐVT chuẩn gợi ý (VD: "Cái")
+  catalogId    String?  // Tham chiếu mềm tới AssetInventoryCatalog.id (nếu khớp danh mục)
+  createdBy    String?
+  updatedBy    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([asset_domain, rawNameNorm])
+  @@index([asset_domain, standardName])
+}
+
+model AnnualProcurementSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  updatedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
