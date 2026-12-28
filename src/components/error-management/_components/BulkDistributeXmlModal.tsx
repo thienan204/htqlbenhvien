@@ -40,6 +40,8 @@ interface BulkDistributeXmlModalProps {
 interface BulkCandidatesResponse {
     todayStr: string;
     shiftName: string;
+    shiftStartTimeStr?: string;
+    isOfficeHours?: boolean;
     isWeekendOrHoliday: boolean;
     candidates: BulkAssigneeCandidate[];
 }
@@ -60,6 +62,7 @@ export default function BulkDistributeXmlModal({
     const [candidates, setCandidates] = useState<BulkAssigneeCandidate[]>([]);
     const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
     const [shiftName, setShiftName] = useState<string>('');
+    const [shiftStartTimeStr, setShiftStartTimeStr] = useState<string>('');
     const [todayStr, setTodayStr] = useState<string>('');
     const [strategy, setStrategy] = useState<DistributionStrategy>('BALANCED');
     const [commonNote, setCommonNote] = useState<string>('');
@@ -94,6 +97,7 @@ export default function BulkDistributeXmlModal({
             const data: BulkCandidatesResponse = await res.json();
             setCandidates(data.candidates || []);
             setShiftName(data.shiftName || '');
+            setShiftStartTimeStr(data.shiftStartTimeStr || '');
             setTodayStr(data.todayStr || '');
 
             const defaultIds = (data.candidates || [])
@@ -290,7 +294,7 @@ export default function BulkDistributeXmlModal({
                     title={
                         <span>
                             Hệ thống tự động chấm chọn <b>Kỹ thuật viên & Tổ trưởng đi làm ngày {todayStr || 'hôm nay'}</b>{' '}
-                            {shiftName ? `(${shiftName})` : ''}, bỏ chọn sẵn Lãnh đạo phòng & người nghỉ phép. Phiếu tạo ra sẽ ở trạng thái <b>Chờ xử lý</b> để nhân viên bấm tiếp nhận.
+                            {shiftName ? `(${shiftName}${shiftStartTimeStr ? ` • tính tồn từ ${shiftStartTimeStr}` : ''})` : ''}, bỏ chọn sẵn Lãnh đạo phòng & người nghỉ phép. Phiếu tạo ra sẽ ở trạng thái <b>Chờ xử lý</b> để nhân viên bấm tiếp nhận.
                         </span>
                     }
                 />
@@ -402,9 +406,14 @@ export default function BulkDistributeXmlModal({
                                                 </div>
                                             </div>
                                             <div className="text-right shrink-0">
-                                                <div className="text-[11px] text-slate-500">
-                                                    Đang giữ: <b>{c.activeTicketCount}</b>
+                                                <div className="text-[11px] text-slate-600">
+                                                    Tồn trong ca: <b>{c.activeTicketCount}</b>
                                                 </div>
+                                                {typeof c.totalActiveTicketCount === 'number' && (
+                                                    <div className="text-[10px] text-slate-400">
+                                                        Tổng tồn: {c.totalActiveTicketCount}
+                                                    </div>
+                                                )}
                                                 {plusCount > 0 && (
                                                     <div className="text-xs font-bold text-blue-600 mt-0.5">
                                                         +{plusCount} việc
@@ -431,7 +440,7 @@ export default function BulkDistributeXmlModal({
                             className="flex flex-col gap-1.5"
                         >
                             <Radio value="BALANCED" className="text-xs">
-                                <b>Cân bằng tải thông minh</b> (ưu tiên người đang ít việc tồn hơn)
+                                <b>Cân bằng tải thông minh</b> (ưu tiên người đang ít việc tồn trong ca/ngày hiện tại hơn)
                             </Radio>
                             <Radio value="ROUND_ROBIN" className="text-xs">
                                 <b>Chia đều vòng tròn</b> (chia số lượng bằng nhau trong lô này)

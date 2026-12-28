@@ -35,6 +35,7 @@ export interface BulkAssigneeCandidate {
     isWorkingToday: boolean;
     defaultChecked: boolean;
     activeTicketCount: number;
+    totalActiveTicketCount: number;
 }
 
 export interface PortalXmlErrorInput {
@@ -173,6 +174,8 @@ export async function GET(req: NextRequest) {
         const { itConfig, hospitalConfig } = await loadDepartmentShiftContext(targetDepartment);
         const shiftConfig = buildDepartmentShiftConfig(itConfig, hospitalConfig);
         const shiftInfo = getCurrentHospitalShift(shiftConfig);
+        const shiftStart = shiftInfo.startTime;
+        const shiftStartTimeStr = getVietnamTimeParts(shiftStart).currentTimeStr;
         const todayStr = getVietnamTimeParts().dateStr;
         const activeDutyDate = getActiveDutyDate(new Date(), shiftConfig.morningStart || '07:00');
 
@@ -205,7 +208,14 @@ export async function GET(req: NextRequest) {
         const staffIds = staffUsers.map((u) => u.staffId).filter((id): id is string => Boolean(id));
         const userIds = staffUsers.map((u) => u.id);
 
-        const [attendanceRecords, dutyRecords, activeTicketCounts] = await Promise.all([
+        const nonVendorFilter = {
+            AND: [
+                { OR: [{ vendorId: null }, { vendorId: '' }] },
+                { OR: [{ vendorName: null }, { vendorName: '' }] },
+            ],
+        };
+
+        const [attendanceRecords, dutyRecords, shiftActiveTicketCounts, totalActiveTicketCounts] = await Promise.all([
             staffIds.length > 0
                 ? prisma.staffAttendanceRecord.findMany({
                       where: { staffId: { in: staffIds }, workDate: todayStr },
@@ -224,7 +234,21 @@ export async function GET(req: NextRequest) {
                       where: {
                           targetDepartment,
                           assigneeId: { in: userIds },
-                          status: { notIn: ['RESOLVED', 'CLOSED'] },
+                          createdAt: { gte: shiftStart },
+                          status: { in: ['PENDING', 'IN_PROGRESS', 'PAUSED'] },
+                          ...nonVendorFilter,
+                      },
+                      _count: { _all: true },
+                  })
+                : Promise.resolve([]),
+            userIds.length > 0
+                ? prisma.iTRequest.groupBy({
+                      by: ['assigneeId'],
+                      where: {
+                          targetDepartment,
+                          assigneeId: { in: userIds },
+                          status: { in: ['PENDING', 'IN_PROGRESS', 'PAUSED'] },
+                          ...nonVendorFilter,
                       },
                       _count: { _all: true },
                   })
@@ -234,7 +258,10 @@ export async function GET(req: NextRequest) {
         const attMap = new Map(attendanceRecords.map((r) => [r.staffId, r]));
         const dutyMap = new Map(dutyRecords.map((r) => [r.staffId, r]));
         const countMap = new Map(
-            activeTicketCounts.map((c) => [c.assigneeId || '', c._count._all])
+            shiftActiveTicketCounts.map((c) => [c.assigneeId || '', c._count._all])
+        );
+        const totalCountMap = new Map(
+            totalActiveTicketCounts.map((c) => [c.assigneeId || '', c._count._all])
         );
 
         const isWeekendOrHoliday = shiftInfo.shiftType === 'ON_CALL_WEEKEND';
@@ -311,6 +338,7 @@ export async function GET(req: NextRequest) {
                 isWorkingToday,
                 defaultChecked,
                 activeTicketCount: countMap.get(u.id) || 0,
+                totalActiveTicketCount: totalCountMap.get(u.id) || 0,
             };
         });
 
@@ -324,6 +352,8 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({
             todayStr,
             shiftName: shiftInfo.shiftName,
+            shiftStartTimeStr,
+            isOfficeHours: shiftInfo.isOfficeHours,
             isWeekendOrHoliday,
             candidates,
         });

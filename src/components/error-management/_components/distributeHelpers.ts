@@ -11,6 +11,7 @@ export interface BulkAssigneeCandidate {
     isWorkingToday: boolean;
     defaultChecked: boolean;
     activeTicketCount: number;
+    totalActiveTicketCount?: number;
 }
 
 export interface PortalXmlErrorInput {
@@ -54,7 +55,7 @@ export interface DistributedPreviewItem<T> {
 
 /**
  * Phân bổ danh sách hồ sơ/công việc đều cho danh sách nhân viên được chọn.
- * - BALANCED: Mỗi lượt chọn người đang có (activeTicketCount + số việc đã chia trong lô) thấp nhất.
+ * - BALANCED: Mỗi lượt chọn người đang có (activeTicketCount trong ca/ngày hiện tại + số việc đã chia trong lô) thấp nhất.
  * - ROUND_ROBIN: Chia xoay vòng lần lượt 1-2-3 theo thứ tự danh sách đã chọn.
  */
 export function distributeItemsToAssignees<T>(
