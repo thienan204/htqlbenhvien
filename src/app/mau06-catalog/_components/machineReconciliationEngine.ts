@@ -81,14 +81,24 @@ export interface ReconciliationItem {
         rawRowIndex?: number;
     };
 
-    // Chi tiết chênh lệch
+    // Chi tiết chênh lệch & trùng mã trong từng file
     diffFields: string[]; // ['Tên thiết bị', 'Khoa phòng', 'Model/Serial']
+    portalDuplicateRows?: number[]; // Danh sách vị trí dòng Excel bị trùng mã trong file Cổng
+    hisDuplicateRows?: number[];    // Danh sách vị trí dòng Excel bị trùng mã trong file HIS
 }
 
 export interface ReconciliationSummary {
     totalDb: number;
+    totalDbUnique: number;
+    totalDbDuplicates: number;
     totalPortal: number;
+    totalPortalUnique: number;
+    totalPortalDuplicates: number;
+    duplicatePortalCodesCount: number;
     totalHis: number;
+    totalHisUnique: number;
+    totalHisDuplicates: number;
+    duplicateHisCodesCount: number;
     totalUniqueRecords: number;
     matchAllCount: number;
     onlyHisCount: number;             // Rất nguy hiểm
@@ -249,12 +259,18 @@ export function reconcileMachines(
     items: ReconciliationItem[];
     summary: ReconciliationSummary;
 } {
-    // 1. Tạo Map dữ liệu cho từng nguồn theo mã máy chuẩn hóa
+    // 1. Tạo Map dữ liệu cho từng nguồn theo mã máy chuẩn hóa (ưu tiên giữ bản ghi đầu tiên, ghi nhận các dòng trùng lặp)
     const dbByCode = new Map<string, any>();
     const dbBySerial = new Map<string, any>();
+    let totalDbWithCode = 0;
     dbList.forEach(item => {
         const code = normalizeCode(item.MA_MAY);
-        if (code) dbByCode.set(code, item);
+        if (code) {
+            totalDbWithCode++;
+            if (!dbByCode.has(code)) {
+                dbByCode.set(code, item);
+            }
+        }
 
         const serial = normalizeSerial(item.KY_HIEU);
         if (serial && serial.length >= 3 && !dbBySerial.has(serial)) {
@@ -264,9 +280,17 @@ export function reconcileMachines(
 
     const portalByCode = new Map<string, MappedMachineItem>();
     const portalBySerial = new Map<string, MappedMachineItem>();
+    const portalRowIndicesMap = new Map<string, number[]>();
     portalItems.forEach(item => {
         const code = normalizeCode(item.maMay);
-        if (code) portalByCode.set(code, item);
+        if (code) {
+            const list = portalRowIndicesMap.get(code) || [];
+            if (item.rawRowIndex !== undefined) list.push(item.rawRowIndex);
+            portalRowIndicesMap.set(code, list);
+            if (!portalByCode.has(code)) {
+                portalByCode.set(code, item);
+            }
+        }
 
         const serial = normalizeSerial(item.kyHieu);
         if (serial && serial.length >= 3 && !portalBySerial.has(serial)) {
@@ -276,9 +300,17 @@ export function reconcileMachines(
 
     const hisByCode = new Map<string, MappedMachineItem>();
     const hisBySerial = new Map<string, MappedMachineItem>();
+    const hisRowIndicesMap = new Map<string, number[]>();
     hisItems.forEach(item => {
         const code = normalizeCode(item.maMay);
-        if (code) hisByCode.set(code, item);
+        if (code) {
+            const list = hisRowIndicesMap.get(code) || [];
+            if (item.rawRowIndex !== undefined) list.push(item.rawRowIndex);
+            hisRowIndicesMap.set(code, list);
+            if (!hisByCode.has(code)) {
+                hisByCode.set(code, item);
+            }
+        }
 
         const serial = normalizeSerial(item.kyHieu);
         if (serial && serial.length >= 3 && !hisBySerial.has(serial)) {
@@ -427,7 +459,15 @@ export function reconcileMachines(
                 khoa: hisRec.khoa,
                 rawRowIndex: hisRec.rawRowIndex
             } : undefined,
-            diffFields
+            diffFields,
+            portalDuplicateRows: (() => {
+                const rows = portalRowIndicesMap.get(code);
+                return rows && rows.length > 1 ? rows : undefined;
+            })(),
+            hisDuplicateRows: (() => {
+                const rows = hisRowIndicesMap.get(code);
+                return rows && rows.length > 1 ? rows : undefined;
+            })()
         });
     }
 
@@ -445,11 +485,22 @@ export function reconcileMachines(
         item.stt = index + 1;
     });
 
+    const duplicatePortalCodesCount = items.filter(i => i.portalDuplicateRows && i.portalDuplicateRows.length > 1).length;
+    const duplicateHisCodesCount = items.filter(i => i.hisDuplicateRows && i.hisDuplicateRows.length > 1).length;
+
     // Thống kê
     const summary: ReconciliationSummary = {
         totalDb: dbList.length,
+        totalDbUnique: dbByCode.size,
+        totalDbDuplicates: Math.max(0, totalDbWithCode - dbByCode.size),
         totalPortal: portalItems.length,
+        totalPortalUnique: portalByCode.size,
+        totalPortalDuplicates: Math.max(0, portalItems.length - portalByCode.size),
+        duplicatePortalCodesCount,
         totalHis: hisItems.length,
+        totalHisUnique: hisByCode.size,
+        totalHisDuplicates: Math.max(0, hisItems.length - hisByCode.size),
+        duplicateHisCodesCount,
         totalUniqueRecords: items.length,
         matchAllCount: items.filter(i => i.status === 'MATCH_ALL').length,
         onlyHisCount: items.filter(i => i.status === 'ONLY_HIS').length,

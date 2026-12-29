@@ -976,7 +976,7 @@ export default function Mau06CatalogPage() {
                 <MachineReconciliationModal
                     isOpen={isReconciliationModalOpen}
                     onClose={() => setIsReconciliationModalOpen(false)}
-                    dbMachines={data}
+                    dbMachines={data.filter(item => item.isActive === true)}
                 />
                 <Modal
                     title={<span className="text-lg font-bold text-indigo-700">Gắn hàng loạt Mã DV thực hiện ({selectedRowKeys.length} thiết bị)</span>}

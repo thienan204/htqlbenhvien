@@ -182,6 +182,10 @@ export default function MachineReconciliationModal({
                     if (!item.hisItem || !!item.portalItem) return false;
                 } else if (filterStatus === 'NOT_IN_PORTAL_FROM_DB') {
                     if (!item.dbItem || !!item.portalItem) return false;
+                } else if (filterStatus === 'DUPLICATE_IN_PORTAL') {
+                    if (!item.portalDuplicateRows || item.portalDuplicateRows.length < 2) return false;
+                } else if (filterStatus === 'DUPLICATE_IN_HIS') {
+                    if (!item.hisDuplicateRows || item.hisDuplicateRows.length < 2) return false;
                 } else if (item.status !== filterStatus) {
                     return false;
                 }
@@ -448,6 +452,52 @@ export default function MachineReconciliationModal({
             });
         }
 
+        // ---------------------------------------------------------------------
+        // Sheet 6: Danh sách mã máy bị TRÙNG LẶP TRONG FILE EXCEL
+        // ---------------------------------------------------------------------
+        const duplicateItems = reconciliationResult.items.filter(
+            i => (i.portalDuplicateRows && i.portalDuplicateRows.length > 1) || (i.hisDuplicateRows && i.hisDuplicateRows.length > 1)
+        );
+        if (duplicateItems.length > 0) {
+            const wsDup = workbook.addWorksheet('TRÙNG MÃ TRONG FILE');
+            wsDup.columns = [
+                { header: 'STT', key: 'stt', width: 8 },
+                { header: 'Nguồn trùng', key: 'source', width: 18 },
+                { header: 'Mã máy', key: 'maMay', width: 24 },
+                { header: 'Tên thiết bị', key: 'tenTb', width: 35 },
+                { header: 'Số lần lặp', key: 'count', width: 14 },
+                { header: 'Vị trí dòng Excel', key: 'rows', width: 32 }
+            ];
+            const headerRow6 = wsDup.getRow(1);
+            headerRow6.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+            headerRow6.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
+            headerRow6.height = 30;
+
+            let dupIdx = 1;
+            duplicateItems.forEach(item => {
+                if (item.portalDuplicateRows && item.portalDuplicateRows.length > 1) {
+                    wsDup.addRow({
+                        stt: dupIdx++,
+                        source: 'File Cổng (BHYT)',
+                        maMay: item.portalItem?.maMay || item.id,
+                        tenTb: item.portalItem?.tenTb || '',
+                        count: item.portalDuplicateRows.length,
+                        rows: `Dòng ${item.portalDuplicateRows.join(', ')}`
+                    });
+                }
+                if (item.hisDuplicateRows && item.hisDuplicateRows.length > 1) {
+                    wsDup.addRow({
+                        stt: dupIdx++,
+                        source: 'File HIS',
+                        maMay: item.hisItem?.maMay || item.id,
+                        tenTb: item.hisItem?.tenTb || '',
+                        count: item.hisDuplicateRows.length,
+                        rows: `Dòng ${item.hisDuplicateRows.join(', ')}`
+                    });
+                }
+            });
+        }
+
         const buffer = await workbook.xlsx.writeBuffer();
         const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
         saveAs(blob, `DoiSoat_Mau06_Cong_HIS_${dayjs().format('YYYYMMDD_HHmmss')}.xlsx`);
@@ -496,8 +546,17 @@ export default function MachineReconciliationModal({
                 }
                 return (
                     <div className="bg-blue-50/50 p-2 rounded border border-blue-100 text-xs">
-                        <div className="font-mono font-bold text-blue-700">
-                            {r.portalItem.maMay}
+                        <div className="flex items-center justify-between gap-1 flex-wrap">
+                            <span className="font-mono font-bold text-blue-700">
+                                {r.portalItem.maMay}
+                            </span>
+                            {r.portalDuplicateRows && r.portalDuplicateRows.length > 1 && (
+                                <Tooltip title={`Mã này xuất hiện ${r.portalDuplicateRows.length} lần trong file Cổng tại các dòng Excel: ${r.portalDuplicateRows.join(', ')}`}>
+                                    <Tag color="volcano" className="text-[10px] m-0 font-semibold">
+                                        Trùng {r.portalDuplicateRows.length} dòng
+                                    </Tag>
+                                </Tooltip>
+                            )}
                         </div>
                         <div className="text-slate-800 font-medium truncate mt-0.5" title={r.portalItem.tenTb}>
                             {r.portalItem.tenTb}
@@ -527,8 +586,17 @@ export default function MachineReconciliationModal({
                 const isDiffCode = r.status === 'SAME_SERIAL_DIFF_CODE';
                 return (
                     <div className={`p-2 rounded border text-xs ${isDiffCode ? 'bg-red-50 border-red-200' : 'bg-emerald-50/50 border-emerald-100'}`}>
-                        <div className={`font-mono font-bold ${isDiffCode ? 'text-red-600' : 'text-emerald-700'}`}>
-                            {r.hisItem.maMay}
+                        <div className="flex items-center justify-between gap-1 flex-wrap">
+                            <span className={`font-mono font-bold ${isDiffCode ? 'text-red-600' : 'text-emerald-700'}`}>
+                                {r.hisItem.maMay}
+                            </span>
+                            {r.hisDuplicateRows && r.hisDuplicateRows.length > 1 && (
+                                <Tooltip title={`Mã này xuất hiện ${r.hisDuplicateRows.length} lần trong file HIS tại các dòng Excel: ${r.hisDuplicateRows.join(', ')}`}>
+                                    <Tag color="volcano" className="text-[10px] m-0 font-semibold">
+                                        Trùng {r.hisDuplicateRows.length} dòng
+                                    </Tag>
+                                </Tooltip>
+                            )}
                         </div>
                         <div className="text-slate-800 font-medium truncate mt-0.5" title={r.hisItem.tenTb}>
                             {r.hisItem.tenTb}
@@ -926,25 +994,47 @@ export default function MachineReconciliationModal({
                         {/* Thống kê KPI */}
                         <Row gutter={[12, 12]}>
                             <Col span={4}>
-                                <Card size="small" className="bg-slate-50 border-slate-200">
+                                <Card size="small" className="bg-slate-50 border-slate-200 h-full">
                                     <Statistic
-                                        title={<span className="text-xs text-slate-600">Tổng máy Cổng</span>}
-                                        value={reconciliationResult.summary.totalPortal}
+                                        title={<span className="text-xs text-slate-600">Mã Cổng (duy nhất)</span>}
+                                        value={reconciliationResult.summary.totalPortalUnique}
                                         valueStyle={{ color: '#1e40af', fontWeight: 'bold' }}
                                     />
+                                    <div className="text-[11px] mt-1">
+                                        {reconciliationResult.summary.totalPortalDuplicates > 0 ? (
+                                            <span className="text-amber-600 font-medium">
+                                                {reconciliationResult.summary.totalPortal} dòng · {reconciliationResult.summary.totalPortalDuplicates} dòng trùng
+                                            </span>
+                                        ) : (
+                                            <span className="text-slate-400">
+                                                {reconciliationResult.summary.totalPortal} dòng Excel
+                                            </span>
+                                        )}
+                                    </div>
                                 </Card>
                             </Col>
                             <Col span={4}>
-                                <Card size="small" className="bg-slate-50 border-slate-200">
+                                <Card size="small" className="bg-slate-50 border-slate-200 h-full">
                                     <Statistic
-                                        title={<span className="text-xs text-slate-600">Tổng máy HIS</span>}
-                                        value={reconciliationResult.summary.totalHis}
+                                        title={<span className="text-xs text-slate-600">Mã HIS (duy nhất)</span>}
+                                        value={reconciliationResult.summary.totalHisUnique}
                                         valueStyle={{ color: '#047857', fontWeight: 'bold' }}
                                     />
+                                    <div className="text-[11px] mt-1">
+                                        {reconciliationResult.summary.totalHisDuplicates > 0 ? (
+                                            <span className="text-amber-600 font-medium">
+                                                {reconciliationResult.summary.totalHis} dòng · {reconciliationResult.summary.totalHisDuplicates} dòng trùng
+                                            </span>
+                                        ) : (
+                                            <span className="text-slate-400">
+                                                DB đang dùng: {reconciliationResult.summary.totalDb}
+                                            </span>
+                                        )}
+                                    </div>
                                 </Card>
                             </Col>
                             <Col span={4}>
-                                <Card size="small" className="bg-emerald-50 border-emerald-200">
+                                <Card size="small" className="bg-emerald-50 border-emerald-200 h-full">
                                     <Statistic
                                         title={<span className="text-xs text-emerald-700">Khớp 3/3 nguồn</span>}
                                         value={reconciliationResult.summary.matchAllCount}
@@ -954,7 +1044,7 @@ export default function MachineReconciliationModal({
                                 </Card>
                             </Col>
                             <Col span={4}>
-                                <Card size="small" className="bg-red-50 border-red-200">
+                                <Card size="small" className="bg-red-50 border-red-200 h-full">
                                     <Statistic
                                         title={<span className="text-xs text-red-700">Thiếu trên Cổng</span>}
                                         value={reconciliationResult.summary.onlyHisCount + reconciliationResult.summary.dbAndHisNoPortalCount}
@@ -964,7 +1054,7 @@ export default function MachineReconciliationModal({
                                 </Card>
                             </Col>
                             <Col span={4}>
-                                <Card size="small" className="bg-amber-50 border-amber-200">
+                                <Card size="small" className="bg-amber-50 border-amber-200 h-full">
                                     <Statistic
                                         title={<span className="text-xs text-amber-700">Thiếu trên HIS</span>}
                                         value={reconciliationResult.summary.onlyPortalCount + reconciliationResult.summary.dbAndPortalNoHisCount}
@@ -974,7 +1064,7 @@ export default function MachineReconciliationModal({
                                 </Card>
                             </Col>
                             <Col span={4}>
-                                <Card size="small" className="bg-purple-50 border-purple-200">
+                                <Card size="small" className="bg-purple-50 border-purple-200 h-full">
                                     <Statistic
                                         title={<span className="text-xs text-purple-700">Cùng Serial khác Mã</span>}
                                         value={reconciliationResult.summary.sameSerialDiffCodeCount}
@@ -985,6 +1075,20 @@ export default function MachineReconciliationModal({
                             </Col>
                         </Row>
 
+                        {(reconciliationResult.summary.totalPortalDuplicates > 0 || reconciliationResult.summary.totalHisDuplicates > 0) && (
+                            <Alert
+                                type="warning"
+                                showIcon
+                                message={
+                                    <span className="text-xs font-semibold text-amber-800">
+                                        Phát hiện dòng trùng lặp Mã máy trong file Excel:
+                                        {reconciliationResult.summary.totalPortalDuplicates > 0 && ` File Cổng có ${reconciliationResult.summary.totalPortal} dòng nhưng chỉ có ${reconciliationResult.summary.totalPortalUnique} mã duy nhất (${reconciliationResult.summary.totalPortalDuplicates} dòng trùng ở ${reconciliationResult.summary.duplicatePortalCodesCount} mã).`}
+                                        {reconciliationResult.summary.totalHisDuplicates > 0 && ` File HIS có ${reconciliationResult.summary.totalHis} dòng nhưng chỉ có ${reconciliationResult.summary.totalHisUnique} mã duy nhất (${reconciliationResult.summary.totalHisDuplicates} dòng trùng ở ${reconciliationResult.summary.duplicateHisCodesCount} mã).`}
+                                    </span>
+                                }
+                            />
+                        )}
+
                         {/* Thanh lọc & Tìm kiếm */}
                         <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 flex flex-wrap items-center justify-between gap-3">
                             <Space wrap>
@@ -994,6 +1098,8 @@ export default function MachineReconciliationModal({
                                     style={{ width: 320 }}
                                     options={[
                                         { value: 'ALL', label: `Tất cả kết quả (${reconciliationResult.items.length})` },
+                                        ...(reconciliationResult.summary.duplicatePortalCodesCount > 0 ? [{ value: 'DUPLICATE_IN_PORTAL', label: `🔁 Trùng mã trong File Cổng (${reconciliationResult.summary.duplicatePortalCodesCount} mã)` }] : []),
+                                        ...(reconciliationResult.summary.duplicateHisCodesCount > 0 ? [{ value: 'DUPLICATE_IN_HIS', label: `🔁 Trùng mã trong File HIS (${reconciliationResult.summary.duplicateHisCodesCount} mã)` }] : []),
                                         { value: 'NOT_IN_PORTAL_FROM_HIS', label: `🔴 Có trên HIS mà KHÔNG CÓ trên Cổng (${notInPortalFromHisCount})` },
                                         { value: 'NOT_IN_PORTAL_FROM_DB', label: `🟠 Có trong DB mà KHÔNG CÓ trên Cổng (${notInPortalFromDbCount})` },
                                         { value: 'MATCH_ALL', label: `Khớp hoàn toàn 3 nguồn (${reconciliationResult.summary.matchAllCount})` },
@@ -1006,6 +1112,17 @@ export default function MachineReconciliationModal({
                                         { value: 'ONLY_DB', label: `Chỉ có trong DB (${reconciliationResult.summary.onlyDbCount})` }
                                     ]}
                                 />
+
+                                {reconciliationResult.summary.duplicatePortalCodesCount > 0 && (
+                                    <Button
+                                        type={filterStatus === 'DUPLICATE_IN_PORTAL' ? 'primary' : 'default'}
+                                        style={filterStatus === 'DUPLICATE_IN_PORTAL' ? { backgroundColor: '#d97706', borderColor: '#d97706', color: 'white' } : { color: '#b45309', borderColor: '#fcd34d' }}
+                                        onClick={() => setFilterStatus(filterStatus === 'DUPLICATE_IN_PORTAL' ? 'ALL' : 'DUPLICATE_IN_PORTAL')}
+                                        className="font-medium text-xs shadow-sm"
+                                    >
+                                        🔁 Trùng mã File Cổng ({reconciliationResult.summary.duplicatePortalCodesCount})
+                                    </Button>
+                                )}
 
                                 <Button
                                     danger={filterStatus === 'NOT_IN_PORTAL_FROM_HIS'}
@@ -1036,7 +1153,7 @@ export default function MachineReconciliationModal({
                             </Space>
 
                             <div className="text-xs text-slate-500 font-medium">
-                                Hiển thị <b className="text-indigo-600">{filteredItems.length}</b> / <b>{reconciliationResult.items.length}</b> thiết bị
+                                DB: <b className="text-slate-700">{reconciliationResult.summary.totalDb}</b> đang dùng | Hiển thị <b className="text-indigo-600">{filteredItems.length}</b> / <b>{reconciliationResult.items.length}</b> thiết bị
                             </div>
                         </div>
 
