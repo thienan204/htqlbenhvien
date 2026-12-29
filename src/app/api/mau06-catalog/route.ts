@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { getSystemConfig } from '@/lib/systemConfig';
-import { authorizeMau06Action, hasMau06MenuPermission, normalizeMaDichVuList } from './_auth';
+import { authorizeMau06Action, normalizeMaDichVuList } from './_auth';
 import { createDeleteSnapshot, SnapshotLimitError } from '@/lib/deleteProtection';
 
 export const dynamic = 'force-dynamic';
@@ -22,9 +22,9 @@ export async function GET(request: Request) {
         const { searchParams } = new URL(request.url);
         let ma_khoa = searchParams.get('ma_khoa');
 
-        // Bảo vệ phân quyền xem theo khoa ngay tại Backend (Defense in Depth)
+        // Bảo vệ phân quyền xem theo khoa ngay tại Backend (tách biệt độc lập với quyền EDIT)
         const currentUser = await getCurrentUserFromRequest(request);
-        if (currentUser && currentUser.role !== 'ADMIN' && !hasMau06MenuPermission(currentUser, 'EDIT')) {
+        if (currentUser && currentUser.role !== 'ADMIN') {
             const filterRaw = await getSystemConfig('MAU06_FILTER_BY_DEPARTMENT', 'true');
             const filterByDept = filterRaw === 'true' || filterRaw === '1';
             if (filterByDept) {
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
 
         if (ma_khoa) {
             const locations = await prisma.machineLocationHistory.findMany({
-                where: { ma_khoa },
+                where: { ma_khoa, den_ngay: null },
                 select: { ma_may: true }
             });
             const maMayList = locations.map(l => l.ma_may);
@@ -227,6 +227,23 @@ export async function POST(request: Request) {
                 where: { MA_MAY: { in: maMayList }, isActive: true }
             });
 
+            // Nạp danh mục Loại máy để quy đổi cả Mã (MA_LOAI_MAY) và Tên (PHAN_LOAI_MAY) về code chuẩn
+            const machineTypeCategories = await prisma.systemCategory.findMany({
+                where: { type: 'LOAI_MAY' },
+                select: { code: true, name: true }
+            });
+            const machineTypeLookup = new Map<string, string>();
+            for (const cat of machineTypeCategories) {
+                if (cat.code) machineTypeLookup.set(cat.code.trim().toLowerCase(), cat.code.trim());
+                if (cat.name) machineTypeLookup.set(cat.name.trim().toLowerCase(), cat.code.trim());
+            }
+            const normalizeLoaiMayInput = (raw: unknown): string | null => {
+                if (raw === null || raw === undefined) return null;
+                const trimmed = String(raw).trim();
+                if (!trimmed) return null;
+                return machineTypeLookup.get(trimmed.toLowerCase()) || trimmed;
+            };
+
             const existingMap = new Map();
             for (const r of existingActiveRecords) {
                 if (r.MA_MAY) {
@@ -258,7 +275,10 @@ export async function POST(request: Request) {
                     const rawTuNgay = getRowValue(row, 'TU_NGAY', 'Từ ngày', 'Tu ngay');
                     const rawDenNgay = getRowValue(row, 'DEN_NGAY', 'Đến ngày', 'Den ngay');
                     const rawMaCskcb = getRowValue(row, 'MA_CSKCB', 'Mã CSKCB', 'Ma CSKCB');
-                    const rawLoaiMay = getRowValue(row, 'loai_may_code', 'Loại máy', 'Loại Máy', 'Loai may', 'Phân loại', 'Phân loại máy', 'PHAN_LOAI_MAY', 'Phân loại (Loại máy)');
+                    // Ưu tiên cột chứa Mã chuẩn (MA_LOAI_MAY / loai_may_code) trước, rồi mới fallback sang cột Tên hiển thị
+                    const rawLoaiMayCode = getRowValue(row, 'MA_LOAI_MAY', 'loai_may_code');
+                    const rawLoaiMayName = getRowValue(row, 'Loại máy', 'Loại Máy', 'Loai may', 'Phân loại', 'Phân loại máy', 'PHAN_LOAI_MAY', 'Phân loại (Loại máy)');
+                    const rawLoaiMay = normalizeLoaiMayInput(rawLoaiMayCode ?? rawLoaiMayName);
                     const rawMaDichVuThucHien = getRowValue(row, 'ma_dich_vu_thuc_hien', 'MA_DICH_VU_THUC_HIEN', 'Mã DV thực hiện', 'Mã dịch vụ thực hiện', 'MA_DICH_VU', 'Mã DV');
                     const rawStt = getRowValue(row, 'STT', 'Số thứ tự', 'So thu tu');
 

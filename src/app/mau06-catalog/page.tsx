@@ -87,10 +87,10 @@ export default function Mau06CatalogPage() {
                 // Giữ mặc định an toàn nếu chưa lấy được cấu hình
             }
 
+            // Phạm vi xem toàn viện hoàn toàn độc lập với quyền EDIT (chỉ cấu hình qua MAU06_VIEW_ALL_ROLES & MAU06_FILTER_BY_DEPARTMENT)
             const canViewAll = user && (
-                viewAllRoles.includes(user.role) ||
-                hasPermission('MENU_CATALOG_06', 'EDIT') ||
-                hasPermission('MENU_MAU01_CATALOG', 'EDIT')
+                user.role === 'ADMIN' ||
+                viewAllRoles.includes(user.role)
             );
 
             let url = `${getBasePath()}/api/mau06-catalog`;
@@ -140,8 +140,10 @@ export default function Mau06CatalogPage() {
                 const parsedCodes = editingRecord.ma_dich_vu_thuc_hien
                     ? String(editingRecord.ma_dich_vu_thuc_hien).split(/[;,\n]+/).map((s: string) => s.trim()).filter(Boolean)
                     : [];
+                const matchedType = resolveMachineType(editingRecord.loai_may_code);
                 form.setFieldsValue({
                     ...editingRecord,
+                    loai_may_code: matchedType ? matchedType.code : editingRecord.loai_may_code,
                     ma_dich_vu_thuc_hien: parsedCodes
                 });
             } else {
@@ -457,6 +459,15 @@ export default function Mau06CatalogPage() {
         setIsLocationModalOpen(true);
     };
 
+    const resolveMachineType = (rawVal?: string | null) => {
+        if (!rawVal) return null;
+        const norm = String(rawVal).trim().toLowerCase();
+        if (!norm) return null;
+        return machineTypes.find(
+            t => t.code?.trim().toLowerCase() === norm || t.name?.trim().toLowerCase() === norm
+        ) || null;
+    };
+
     const handleDownloadTemplate = () => {
         const headers = [
             'TEN_TB', 'TEN_BV', 'KY_HIEU', 'CONGTY_SX', 'NUOC_SX', 'NAM_SX', 'NAM_SD',
@@ -487,7 +498,7 @@ export default function Mau06CatalogPage() {
         }
 
         const exportRows = sourceData.map((item, index) => {
-            const matchedType = machineTypes.find(t => t.code === item.loai_may_code);
+            const matchedType = resolveMachineType(item.loai_may_code);
             return [
                 index + 1,
                 item.MA_MAY || '',
@@ -495,7 +506,7 @@ export default function Mau06CatalogPage() {
                 item.TEN_BV || '',
                 item.ten_khoa_su_dung || '',
                 matchedType ? matchedType.name : (item.loai_may_code || ''),
-                item.loai_may_code || '',
+                matchedType ? matchedType.code : (item.loai_may_code || ''),
                 item.ma_dich_vu_thuc_hien || '',
                 item.KY_HIEU || '',
                 item.CONGTY_SX || '',
@@ -596,10 +607,14 @@ export default function Mau06CatalogPage() {
             dataIndex: 'loai_may_code', 
             width: 230,
             render: (code: string, record: any) => {
+                const matched = resolveMachineType(code);
+                const fallbackText = code ? String(code).trim() : '';
                 if (!canEdit) {
-                    const matched = machineTypes.find(t => t.code === code);
-                    return matched ? (
-                        <span className="text-slate-700 text-sm">{matched.name}</span>
+                    if (matched) {
+                        return <span className="text-slate-700 text-sm">{matched.name}</span>;
+                    }
+                    return fallbackText ? (
+                        <span className="text-slate-700 text-sm">{fallbackText}</span>
                     ) : (
                         <span className="text-slate-400 italic text-xs">--</span>
                     );
@@ -610,7 +625,7 @@ export default function Mau06CatalogPage() {
                         showSearch
                         allowClear
                         placeholder="-- Chọn loại máy --"
-                        value={code || undefined}
+                        value={matched ? matched.code : (fallbackText || undefined)}
                         className="w-full"
                         onChange={(newCode) => handleUpdateMachineType(record.id, newCode || null)}
                         filterOption={(input, option) =>
