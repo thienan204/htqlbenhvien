@@ -3,6 +3,10 @@ import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { checkStaffAttendanceEligibility } from '@/lib/attendanceStaffFilter';
 import { SOLAR_HOLIDAYS, getHospitalHolidayConfig } from '../attendanceHelper';
+import {
+    computeStaffMonthAssignmentMeta,
+    loadDeptStaffPoolWithAssignments,
+} from '../assignmentHelper';
 
 export async function GET(request: Request) {
     try {
@@ -79,56 +83,32 @@ export async function GET(request: Request) {
             });
         }
 
-        // Lấy danh sách nhân sự của khoa phòng
-        const rawStaffList = await prisma.staff.findMany({
-            where: { ma_khoa },
-            include: {
-                chuc_vu_ref: true,
-                chuc_danh_ref: true,
-                bac_luong_ref: true,
-                he_so_luong_ref: true,
-                trang_thai_ref: true,
-                user: {
-                    select: {
-                        id: true,
-                        username: true,
-                        isAvailable: true
-                    }
-                }
-            },
-            orderBy: [{ ma_nv: 'asc' }]
-        });
-
-        let staffList = rawStaffList;
-        if (!isLeader) {
-            staffList = rawStaffList.filter(s => 
-                s.id === user.staffId || 
-                (user.ma_nv && s.ma_nv === user.ma_nv) || 
-                (user.cccd && s.cccd === user.cccd) || 
-                s.user?.id === user.id ||
-                s.ma_nv === user.username
-            );
-        }
-
-        // Sắp xếp ưu tiên chức vụ
-        staffList.sort((a, b) => {
-            const getRank = (st: any) => {
-                const cv = (st.chuc_vu_ref?.name || '').toLowerCase();
-                if (cv.includes('trưởng phòng') || cv.includes('trưởng khoa') || cv.includes('phụ trách')) return 1;
-                if (cv.includes('phó')) return 2;
-                if (cv.includes('điều dưỡng trưởng') || cv.includes('kỹ thuật viên trưởng')) return 3;
-                if (st.ho_ten.includes('Biên') || st.ho_ten.includes('Hướng')) return 1;
-                return 4;
-            };
-            return getRank(a) - getRank(b);
-        });
-
-        const staffIds = staffList.map(s => s.id);
         const startDateStr = `${year}-${String(month).padStart(2, '0')}-01`;
         const endDateStr = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
-        // Lấy bản ghi chấm độc hại
-        const hazardRecords = await prisma.staffHazardRecord.findMany({
+        // Lấy danh sách khoa phòng để map tên khoa
+        const allDepartments = await prisma.department.findMany({
+            select: { ma_khoa: true, ten_khoa: true }
+        });
+        const deptNameMap = new Map(allDepartments.map(d => [d.ma_khoa, d.ten_khoa]));
+
+        // Lấy danh sách nhân sự của khoa phòng + nhân sự tăng cường hiệu lực trong tháng
+        const {
+            combinedStaffList: staffList,
+            inboundWindows,
+            outboundWindows
+        } = await loadDeptStaffPoolWithAssignments({
+            ma_khoa,
+            startDateStr,
+            endDateStr,
+            isLeader,
+            user
+        });
+
+        const staffIds = staffList.map(s => s.id);
+
+        // Lấy bản ghi chấm độc hại (thuộc khoa đang xem)
+        const allHazardRecords = await prisma.staffHazardRecord.findMany({
             where: {
                 staffId: { in: staffIds },
                 workDate: {
@@ -137,11 +117,13 @@ export async function GET(request: Request) {
                 }
             }
         });
+        const hazardRecords = allHazardRecords.filter(h => h.ma_khoa === ma_khoa);
 
-        // Lấy bản ghi chấm công hành chính để hỗ trợ tham chiếu (nếu cần hiển thị gợi ý)
+        // Lấy bản ghi chấm công hành chính của khoa để hỗ trợ tham chiếu gợi ý
         const attendanceRecords = await prisma.staffAttendanceRecord.findMany({
             where: {
                 staffId: { in: staffIds },
+                ma_khoa,
                 workDate: {
                     gte: startDateStr,
                     lte: endDateStr
@@ -153,6 +135,28 @@ export async function GET(request: Request) {
                 code: true,
                 session: true
             }
+        });
+
+        // Lấy ca trực để tham chiếu khóa ngày và trực tăng cường Cấp cứu
+        const allDutyRecords = await prisma.staffDutyRecord.findMany({
+            where: {
+                staffId: { in: staffIds },
+                dutyDate: {
+                    gte: startDateStr,
+                    lte: endDateStr
+                }
+            },
+            select: {
+                staffId: true,
+                ma_khoa: true,
+                dutyDate: true,
+                dutyCode: true
+            }
+        });
+        const dutyByStaff: Record<string, any[]> = {};
+        allDutyRecords.forEach(d => {
+            if (!dutyByStaff[d.staffId]) dutyByStaff[d.staffId] = [];
+            dutyByStaff[d.staffId].push(d);
         });
 
         // Lấy trạng thái khóa sổ tháng
@@ -184,6 +188,7 @@ export async function GET(request: Request) {
 
         // Lọc nhân sự theo quy tắc nghỉ việc/chuyển công tác
         const eligibleStaffList = staffList.filter(st => {
+            if (st.__isInbound) return true;
             const hasRecord = Boolean(hazardByStaffAndDay[st.id] && Object.keys(hazardByStaffAndDay[st.id]).length > 0);
             const filterInfo = checkStaffAttendanceEligibility(st, year, month, hasRecord);
             return filterInfo.shouldInclude;
@@ -199,6 +204,30 @@ export async function GET(request: Request) {
         const staffData = eligibleStaffList.map((st, index) => {
             const hMap = hazardByStaffAndDay[st.id] || {};
             const attMap = attendanceByStaffAndDay[st.id] || {};
+            const staffDutiesInDept = (dutyByStaff[st.id] || []).filter(d => d.ma_khoa === ma_khoa);
+
+            const isTransferredIn = Boolean(st.__isInbound);
+            const homeDeptCode = st.ma_khoa;
+            const homeDeptName = st.department?.ten_khoa || st.ma_khoa;
+            const assignMeta = computeStaffMonthAssignmentMeta({
+                staffId: st.id,
+                homeDeptCode,
+                homeDeptName,
+                isInbound: isTransferredIn,
+                year,
+                month,
+                daysInMonth,
+                ma_khoa,
+                inboundWindows,
+                outboundWindows,
+                allDutyRecordsForStaff: dutyByStaff[st.id] || [],
+                hasAnyAttInDept: Object.keys(attMap).length > 0,
+                hasAnyDutyInDept: staffDutiesInDept.length > 0,
+                hasAnyHazardInDept: Object.keys(hMap).length > 0,
+                deptNameMap
+            });
+
+            const showOnHazardTab = assignMeta.showOnTabs.HAZARD || staffDutiesInDept.length > 0;
 
             let totalDays = 0;
             let m1Days = 0; // Mức 1: 13.000
@@ -218,7 +247,7 @@ export async function GET(request: Request) {
                     if (level === 1 || rate === 13000) m1Days += val;
                     else if (level === 3 || rate === 26000) m3Days += val;
                     else if (level === 4 || rate === 32000) m4Days += val;
-                    else m2Days += val; // Mặc định mức 2 (20.000)
+                    else m2Days += val;
 
                     totalAmount += val * rate;
                 }
@@ -238,6 +267,13 @@ export async function GET(request: Request) {
                 ho_ten: st.ho_ten,
                 chuc_vu: st.chuc_vu_ref?.name || '',
                 chuc_danh: st.chuc_danh_ref?.name || '',
+                isTransferredIn,
+                homeDeptCode,
+                homeDeptName,
+                inboundWindows: assignMeta.inboundForStaff,
+                outboundWindows: assignMeta.outboundForStaff,
+                showOnTabs: { ...assignMeta.showOnTabs, HAZARD: showOnHazardTab },
+                dayLocks: assignMeta.dayLocks,
                 hazardMap: hMap,
                 attendanceMap: attMap,
                 summary: {

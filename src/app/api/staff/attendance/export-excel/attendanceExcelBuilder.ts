@@ -3,6 +3,10 @@ import ExcelJS from 'exceljs';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { checkStaffAttendanceEligibility } from '@/lib/attendanceStaffFilter';
+import {
+    computeStaffMonthAssignmentMeta,
+    loadDeptStaffPoolWithAssignments,
+} from '../assignmentHelper';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 
@@ -45,18 +49,26 @@ export async function buildAttendanceExcelBuffer({
     const year = parseInt(yearStr, 10);
     const month = parseInt(monthStr, 10);
     const daysInMonth = new Date(year, month, 0).getDate();
+    const startDateStr = `${year}-${String(month).padStart(2, '0')}-01`;
+    const endDateStr = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
-        // Lấy danh sách nhân viên phòng CNTT
-        const staffList = await prisma.staff.findMany({
-            where: { ma_khoa },
-            include: {
-                chuc_vu_ref: true,
-                chuc_danh_ref: true,
-                bac_luong_ref: true,
-                he_so_luong_ref: true,
-                trang_thai_ref: true
-            },
-            orderBy: { ma_nv: 'asc' }
+        const allDepartments = await prisma.department.findMany({
+            select: { ma_khoa: true, ten_khoa: true }
+        });
+        const deptNameMap = new Map(allDepartments.map(d => [d.ma_khoa, d.ten_khoa]));
+
+        // Lấy danh sách nhân sự biên chế + nhân sự tăng cường (Inbound) hiệu lực trong tháng
+        const {
+            combinedStaffList: staffList,
+            homeStaffList,
+            inboundWindows,
+            outboundWindows
+        } = await loadDeptStaffPoolWithAssignments({
+            ma_khoa,
+            startDateStr,
+            endDateStr,
+            isLeader: true,
+            user: {}
         });
 
         // Lấy thông tin khoa phòng
@@ -66,29 +78,49 @@ export async function buildAttendanceExcelBuffer({
         });
         const deptName = department?.ten_khoa ? department.ten_khoa.toUpperCase() : 'PHÒNG CÔNG NGHỆ THÔNG TIN';
 
-        // Sắp xếp ưu tiên: Trưởng khoa/phòng, Phụ trách khoa -> Phó khoa/phòng -> Điều dưỡng trưởng -> Cán bộ
-        staffList.sort((a, b) => {
-            const getRank = (st: any) => {
-                const cv = (st.chuc_vu_ref?.name || '').toLowerCase();
-                if (cv.includes('trưởng phòng') || cv.includes('trưởng khoa') || cv.includes('phụ trách')) return 1;
-                if (cv.includes('phó')) return 2;
-                if (cv.includes('điều dưỡng trưởng') || cv.includes('kỹ thuật viên trưởng')) return 3;
-                if (st.ho_ten.includes('Biên') || st.ho_ten.includes('Hướng')) return 1;
-                return 4;
-            };
-            return getRank(a) - getRank(b);
-        });
-
-        // Tìm tên Trưởng khoa / Phụ trách khoa để ký
-        const leaderStaff = staffList.find(st => {
+        // Tìm tên Trưởng khoa / Phụ trách khoa để ký (chỉ chọn trong biên chế gốc của khoa)
+        const leaderStaff = homeStaffList.find(st => {
             const cv = (st.chuc_vu_ref?.name || '').toLowerCase();
             return (cv.includes('trưởng phòng') || cv.includes('trưởng khoa') || cv.includes('phụ trách')) && !cv.includes('điều dưỡng');
-        }) || staffList[0];
+        }) || homeStaffList[0] || staffList[0];
         const leaderName = leaderStaff?.ho_ten || '';
 
         const staffIds = staffList.map(s => s.id);
-        const startDateStr = `${year}-${String(month).padStart(2, '0')}-01`;
-        const endDateStr = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+
+        const allDutyForMeta = await prisma.staffDutyRecord.findMany({
+            where: {
+                staffId: { in: staffIds },
+                dutyDate: { gte: startDateStr, lte: endDateStr }
+            },
+            select: { staffId: true, ma_khoa: true, dutyDate: true, dutyCode: true }
+        });
+        const dutyMetaByStaff: Record<string, any[]> = {};
+        allDutyForMeta.forEach(d => {
+            if (!dutyMetaByStaff[d.staffId]) dutyMetaByStaff[d.staffId] = [];
+            dutyMetaByStaff[d.staffId].push(d);
+        });
+
+        const assignMetaMap = new Map<string, ReturnType<typeof computeStaffMonthAssignmentMeta>>();
+        for (const st of staffList) {
+            const isTransferredIn = Boolean(st.__isInbound);
+            assignMetaMap.set(
+                st.id,
+                computeStaffMonthAssignmentMeta({
+                    staffId: st.id,
+                    homeDeptCode: st.ma_khoa,
+                    homeDeptName: st.department?.ten_khoa || st.ma_khoa,
+                    isInbound: isTransferredIn,
+                    year,
+                    month,
+                    daysInMonth,
+                    ma_khoa,
+                    inboundWindows,
+                    outboundWindows,
+                    allDutyRecordsForStaff: dutyMetaByStaff[st.id] || [],
+                    deptNameMap
+                })
+            );
+        }
 
         const workbook = new ExcelJS.Workbook();
         workbook.creator = 'Hệ Thống Quản Lý Bệnh Viện Đa Khoa Tỉnh Lạng Sơn';
@@ -114,18 +146,20 @@ export async function buildAttendanceExcelBuffer({
             const sheet = workbook.addWorksheet(`T${month}`);
             sheet.views = [{ showGridLines: true }];
 
-            // Lấy dữ liệu công
+            // Lấy dữ liệu công thuộc khoa này
             const attendanceRecords = await prisma.staffAttendanceRecord.findMany({
                 where: {
                     staffId: { in: staffIds },
+                    ma_khoa,
                     workDate: { gte: startDateStr, lte: endDateStr }
                 }
             });
 
-            // Lấy ghi chú tháng của cán bộ
+            // Lấy ghi chú tháng thuộc khoa này
             const monthlyNotes = await prisma.staffMonthlyAttendanceNote.findMany({
                 where: {
                     staffId: { in: staffIds },
+                    ma_khoa,
                     monthYear
                 }
             });
@@ -271,25 +305,53 @@ export async function buildAttendanceExcelBuffer({
             sheet.getCell('AK8').border = thinBorder;
             sheet.getCell('AK8').font = { name: 'Times New Roman', size: 9 };
 
-            // Lọc nhân sự hợp lệ theo trạng thái làm việc và mốc ngày chuyển công tác
+            // Lọc nhân sự hợp lệ theo trạng thái làm việc, mốc ngày chuyển công tác và phạm vi QĐ tăng cường
             const eligibleStaffList = staffList.filter(st => {
                 const hasAtt = Boolean(attMap && attMap[st.id] && Object.keys(attMap[st.id]).length > 0);
+                if (st.__isInbound) {
+                    const meta = assignMetaMap.get(st.id);
+                    return Boolean(hasAtt || meta?.showOnTabs.ATTENDANCE);
+                }
                 return checkStaffAttendanceEligibility(st, year, month, hasAtt).shouldInclude;
             });
 
+            const homeAttStaff = eligibleStaffList.filter(st => !st.__isInbound);
+            const inboundAttStaff = eligibleStaffList.filter(st => st.__isInbound);
+            const orderedAttStaff = [...homeAttStaff, ...inboundAttStaff];
+
             // Đổ dữ liệu nhân sự (Row 9 trở đi)
             let currentRow = 9;
-            eligibleStaffList.forEach((st, idx) => {
+            let insertedInboundHeader = false;
+            orderedAttStaff.forEach((st, idx) => {
+                if (st.__isInbound && !insertedInboundHeader) {
+                    insertedInboundHeader = true;
+                    const groupRow = sheet.getRow(currentRow);
+                    sheet.mergeCells(`A${currentRow}:AK${currentRow}`);
+                    groupRow.getCell(1).value = 'CÁN BỘ TĂNG CƯỜNG THEO QUYẾT ĐỊNH';
+                    groupRow.getCell(1).font = { name: 'Times New Roman', size: 10, bold: true, italic: true };
+                    groupRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+                    for (let c = 1; c <= 37; c++) {
+                        groupRow.getCell(c).border = thinBorder;
+                        groupRow.getCell(c).fill = {
+                            type: 'pattern',
+                            pattern: 'solid',
+                            fgColor: { argb: 'FFEBF3FF' }
+                        };
+                    }
+                    currentRow++;
+                }
+
+                const meta = assignMetaMap.get(st.id);
                 const row = sheet.getRow(currentRow);
                 row.getCell(1).value = idx + 1;
                 row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
                 row.getCell(1).border = thinBorder;
                 row.getCell(1).font = { name: 'Times New Roman', size: 11 };
 
-                row.getCell(2).value = st.ho_ten;
+                row.getCell(2).value = st.__isInbound ? `${st.ho_ten} (${st.department?.ten_khoa || st.ma_khoa})` : st.ho_ten;
                 row.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
                 row.getCell(2).border = thinBorder;
-                row.getCell(2).font = { name: 'Times New Roman', size: 11, bold: idx === 0 };
+                row.getCell(2).font = { name: 'Times New Roman', size: 11, bold: !st.__isInbound && idx === 0 };
 
                 let luongThoiGian = 0;
                 let nghiKhongLuong = 0;
@@ -373,7 +435,7 @@ export async function buildAttendanceExcelBuffer({
                 row.getCell(36).font = { name: 'Times New Roman', size: 11 };
 
                 // Cột Ghi chú (AK / 37)
-                row.getCell(37).value = noteMap[st.id] || '';
+                row.getCell(37).value = noteMap[st.id] || meta?.autoAssignmentNote || '';
                 row.getCell(37).alignment = { horizontal: 'left', vertical: 'middle' };
                 row.getCell(37).border = thinBorder;
                 row.getCell(37).font = { name: 'Times New Roman', size: 10 };
@@ -486,6 +548,7 @@ export async function buildAttendanceExcelBuffer({
             const dutyRecords = await prisma.staffDutyRecord.findMany({
                 where: {
                     staffId: { in: staffIds },
+                    ma_khoa,
                     dutyDate: { gte: startDateStr, lte: endDateStr }
                 }
             });
@@ -629,25 +692,54 @@ export async function buildAttendanceExcelBuffer({
                 sheet.getCell('AI9').border = thinBorder;
             }
 
-            // Lọc nhân sự hợp lệ (loại bỏ nhân sự đã nghỉ việc không có lịch trực)
+            // Lọc nhân sự hợp lệ (loại bỏ nhân sự đã nghỉ việc không có lịch trực; với Inbound chỉ hiện khi có QĐ trực hoặc có ca trực)
             const eligibleDutyStaff = staffList.filter(st => {
                 const hasDuty = Boolean(dMap && dMap[st.id] && Object.keys(dMap[st.id]).length > 0);
+                if (st.__isInbound) {
+                    const meta = assignMetaMap.get(st.id);
+                    if (isTrucChinh) return Boolean(hasDuty || meta?.showOnTabs.DUTY);
+                    return hasDuty;
+                }
                 return checkStaffAttendanceEligibility(st, year, month, hasDuty).shouldInclude;
             });
 
+            const orderedDutyStaff = [
+                ...eligibleDutyStaff.filter(st => !st.__isInbound),
+                ...eligibleDutyStaff.filter(st => st.__isInbound),
+            ];
+
             // Đổ dữ liệu nhân sự (Row 10 trở đi)
             let currentRow = 10;
-            eligibleDutyStaff.forEach((st, idx) => {
+            let insertedInboundDutyHeader = false;
+            orderedDutyStaff.forEach((st, idx) => {
+                if (st.__isInbound && !insertedInboundDutyHeader) {
+                    insertedInboundDutyHeader = true;
+                    const groupRow = sheet.getRow(currentRow);
+                    sheet.mergeCells(`A${currentRow}:${isTrucChinh ? 'AL' : 'AI'}${currentRow}`);
+                    groupRow.getCell(1).value = 'CÁN BỘ TĂNG CƯỜNG TRỰC THEO QUYẾT ĐỊNH';
+                    groupRow.getCell(1).font = { name: 'Times New Roman', size: 10, bold: true, italic: true };
+                    groupRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+                    for (let c = 1; c <= lastCol; c++) {
+                        groupRow.getCell(c).border = thinBorder;
+                        groupRow.getCell(c).fill = {
+                            type: 'pattern',
+                            pattern: 'solid',
+                            fgColor: { argb: 'FFEBF3FF' }
+                        };
+                    }
+                    currentRow++;
+                }
+
                 const row = sheet.getRow(currentRow);
                 row.getCell(1).value = idx + 1;
                 row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
                 row.getCell(1).border = thinBorder;
                 row.getCell(1).font = { name: 'Times New Roman', size: 10 };
 
-                row.getCell(2).value = st.ho_ten;
+                row.getCell(2).value = st.__isInbound ? `${st.ho_ten} (${st.department?.ten_khoa || st.ma_khoa})` : st.ho_ten;
                 row.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
                 row.getCell(2).border = thinBorder;
-                row.getCell(2).font = { name: 'Times New Roman', size: 10, bold: idx === 0 };
+                row.getCell(2).font = { name: 'Times New Roman', size: 10, bold: !st.__isInbound && idx === 0 };
 
                 row.getCell(3).value = st.he_so_luong_ref?.name || '';
                 row.getCell(3).alignment = { horizontal: 'center', vertical: 'middle' };
@@ -851,10 +943,11 @@ export async function buildAttendanceExcelBuffer({
             const sheet = workbook.addWorksheet('Thêm giờ');
             sheet.views = [{ showGridLines: true }];
 
-            // Lấy dữ liệu làm thêm giờ
+            // Lấy dữ liệu làm thêm giờ thuộc khoa này
             const overtimeRecords = await prisma.staffOvertimeRecord.findMany({
                 where: {
                     staffId: { in: staffIds },
+                    ma_khoa,
                     workDate: { gte: startDateStr, lte: endDateStr }
                 }
             });
@@ -1004,19 +1097,48 @@ export async function buildAttendanceExcelBuffer({
                 }
             }
 
-            // Lọc nhân sự hợp lệ
+            // Lọc nhân sự hợp lệ (với Inbound chỉ hiện khi thuộc QĐ làm thêm giờ hoặc có phát sinh giờ tại khoa)
             const eligibleOtStaff = staffList.filter(st => {
                 const hasOt = Boolean(otMap && otMap[st.id] && Object.keys(otMap[st.id]).length > 0);
+                if (st.__isInbound) {
+                    const meta = assignMetaMap.get(st.id);
+                    return Boolean(hasOt || meta?.showOnTabs.OVERTIME);
+                }
                 return checkStaffAttendanceEligibility(st, year, month, hasOt).shouldInclude;
             });
+
+            const orderedOtStaff = [
+                ...eligibleOtStaff.filter(st => !st.__isInbound),
+                ...eligibleOtStaff.filter(st => st.__isInbound),
+            ];
 
             // Điền dữ liệu cán bộ
             let currentRow = 10;
             let totalDeptDayHours = 0;
             let totalDeptNightHours = 0;
             let totalDeptOvertimeHours = 0;
+            let insertedInboundOtHeader = false;
 
-            eligibleOtStaff.forEach((st, idx) => {
+            orderedOtStaff.forEach((st, idx) => {
+                if (st.__isInbound && !insertedInboundOtHeader) {
+                    insertedInboundOtHeader = true;
+                    const groupRow = sheet.getRow(currentRow);
+                    groupRow.height = 20;
+                    sheet.mergeCells(`A${currentRow}:AK${currentRow}`);
+                    groupRow.getCell(1).value = 'CÁN BỘ TĂNG CƯỜNG THEO QUYẾT ĐỊNH';
+                    groupRow.getCell(1).font = { name: 'Times New Roman', size: 10, bold: true, italic: true };
+                    groupRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+                    for (let c = 1; c <= 37; c++) {
+                        groupRow.getCell(c).border = thinBorder;
+                        groupRow.getCell(c).fill = {
+                            type: 'pattern',
+                            pattern: 'solid',
+                            fgColor: { argb: 'FFEBF3FF' }
+                        };
+                    }
+                    currentRow++;
+                }
+
                 const row = sheet.getRow(currentRow);
                 row.height = 20;
 
@@ -1024,7 +1146,7 @@ export async function buildAttendanceExcelBuffer({
                 row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
                 row.getCell(1).font = { name: 'Times New Roman', size: 10 };
 
-                row.getCell(2).value = st.ho_ten;
+                row.getCell(2).value = st.__isInbound ? `${st.ho_ten} (${st.department?.ten_khoa || st.ma_khoa})` : st.ho_ten;
                 row.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
                 row.getCell(2).font = { name: 'Times New Roman', size: 10, bold: true };
 
@@ -1183,10 +1305,11 @@ export async function buildAttendanceExcelBuffer({
             const sheet = workbook.addWorksheet('ĐỘC HẠI');
             sheet.views = [{ showGridLines: true }];
 
-            // Lấy dữ liệu chấm độc hại
+            // Lấy dữ liệu chấm độc hại thuộc khoa này
             const hazardRecords = await prisma.staffHazardRecord.findMany({
                 where: {
                     staffId: { in: staffIds },
+                    ma_khoa,
                     workDate: { gte: startDateStr, lte: endDateStr }
                 }
             });
@@ -1309,17 +1432,46 @@ export async function buildAttendanceExcelBuffer({
             sheet.getCell('AN5').border = thinBorder;
             sheet.getCell('AN6').border = thinBorder;
 
-            // Lọc nhân sự hợp lệ
+            // Lọc nhân sự hợp lệ (Inbound chỉ xuất khi có QĐ hoặc có bản ghi độc hại tại khoa)
             const eligibleHazStaff = staffList.filter(st => {
                 const hasHaz = Boolean(hMap && hMap[st.id] && Object.keys(hMap[st.id]).length > 0);
+                if (st.__isInbound) {
+                    const meta = assignMetaMap.get(st.id);
+                    return Boolean(hasHaz || meta?.showOnTabs.HAZARD);
+                }
                 return checkStaffAttendanceEligibility(st, year, month, hasHaz).shouldInclude;
             });
+
+            const orderedHazStaff = [
+                ...eligibleHazStaff.filter(st => !st.__isInbound),
+                ...eligibleHazStaff.filter(st => st.__isInbound),
+            ];
 
             // Điền dữ liệu từng cán bộ
             let rowIdx = 7;
             const startStaffRow = 7;
+            let insertedInboundHazHeader = false;
 
-            eligibleHazStaff.forEach((st, idx) => {
+            orderedHazStaff.forEach((st, idx) => {
+                if (st.__isInbound && !insertedInboundHazHeader) {
+                    insertedInboundHazHeader = true;
+                    const groupRow = sheet.getRow(rowIdx);
+                    groupRow.height = 20;
+                    sheet.mergeCells(`A${rowIdx}:AN${rowIdx}`);
+                    groupRow.getCell(1).value = 'CÁN BỘ TĂNG CƯỜNG THEO QUYẾT ĐỊNH';
+                    groupRow.getCell(1).font = { name: 'Times New Roman', size: 10, bold: true, italic: true };
+                    groupRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+                    for (let c = 1; c <= 40; c++) {
+                        groupRow.getCell(c).border = thinBorder;
+                        groupRow.getCell(c).fill = {
+                            type: 'pattern',
+                            pattern: 'solid',
+                            fgColor: { argb: 'FFEBF3FF' }
+                        };
+                    }
+                    rowIdx++;
+                }
+
                 const row = sheet.getRow(rowIdx);
                 row.height = 20;
 
@@ -1328,10 +1480,10 @@ export async function buildAttendanceExcelBuffer({
                 row.getCell(1).border = thinBorder;
                 row.getCell(1).font = { name: 'Times New Roman', size: 10 };
 
-                row.getCell(2).value = st.ho_ten; // Họ tên
+                row.getCell(2).value = st.__isInbound ? `${st.ho_ten} (${st.department?.ten_khoa || st.ma_khoa})` : st.ho_ten; // Họ tên
                 row.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
                 row.getCell(2).border = thinBorder;
-                row.getCell(2).font = { name: 'Times New Roman', size: 10, bold: idx === 0 };
+                row.getCell(2).font = { name: 'Times New Roman', size: 10, bold: !st.__isInbound && idx === 0 };
 
                 row.getCell(3).value = st.chuc_vu_ref?.name || ''; // Chức vụ
                 row.getCell(3).alignment = { horizontal: 'left', vertical: 'middle' };
@@ -1506,14 +1658,22 @@ export async function buildAttendanceExcelBuffer({
             const sheet = workbook.addWorksheet(`Đối soát nghỉ bù T${month}`);
             sheet.views = [{ showGridLines: true }];
 
-            // Lấy toàn bộ ca trực trong tháng
+            // Lấy toàn bộ ca trực tại khoa trong tháng (kèm thông tin nghỉ bù liên kết để đối soát chuẩn chéo khoa)
             const dutyRecords = await prisma.staffDutyRecord.findMany({
-                where: { staffId: { in: staffIds }, dutyDate: { gte: startDateStr, lte: endDateStr } }
+                where: {
+                    staffId: { in: staffIds },
+                    ma_khoa,
+                    dutyDate: { gte: startDateStr, lte: endDateStr }
+                },
+                include: {
+                    compensations: { select: { id: true, workDate: true, code: true, value: true } }
+                }
             });
-            // Lấy toàn bộ công nghỉ bù trong tháng
+            // Lấy công nghỉ bù phát sinh tại khoa trong tháng
             const attRecords = await prisma.staffAttendanceRecord.findMany({
                 where: {
                     staffId: { in: staffIds },
+                    ma_khoa,
                     workDate: { gte: startDateStr, lte: endDateStr },
                     code: { in: ['Nb', 'Nb/2'] }
                 }
@@ -1564,43 +1724,64 @@ export async function buildAttendanceExcelBuffer({
                 };
             });
 
-            // Lọc cán bộ hợp lệ
+            // Lọc cán bộ hợp lệ (Inbound chỉ xuất khi có trực/QĐ trực tại khoa)
             const eligibleCompStaff = staffList.filter(st => {
                 const staffDuties = dutyRecords.filter(d => d.staffId === st.id);
                 const staffAtts = attRecords.filter(a => a.staffId === st.id);
                 const hasActivity = staffDuties.length > 0 || staffAtts.length > 0;
+                if (st.__isInbound) {
+                    const meta = assignMetaMap.get(st.id);
+                    return Boolean(hasActivity || meta?.showOnTabs.COMPENSATORY);
+                }
                 return checkStaffAttendanceEligibility(st, year, month, hasActivity).shouldInclude;
             });
 
+            const orderedCompStaff = [
+                ...eligibleCompStaff.filter(st => !st.__isInbound),
+                ...eligibleCompStaff.filter(st => st.__isInbound),
+            ];
+
             // Đổ dữ liệu cán bộ
             let curRow = 8;
-            eligibleCompStaff.forEach((st, idx) => {
+            let insertedInboundCompHeader = false;
+            orderedCompStaff.forEach((st, idx) => {
+                if (st.__isInbound && !insertedInboundCompHeader) {
+                    insertedInboundCompHeader = true;
+                    const groupRow = sheet.getRow(curRow);
+                    groupRow.height = 20;
+                    sheet.mergeCells(`A${curRow}:I${curRow}`);
+                    groupRow.getCell(1).value = 'CÁN BỘ TĂNG CƯỜNG TRỰC THEO QUYẾT ĐỊNH';
+                    groupRow.getCell(1).font = { name: 'Times New Roman', size: 10, bold: true, italic: true };
+                    groupRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+                    for (let c = 1; c <= 9; c++) {
+                        groupRow.getCell(c).border = thinBorder;
+                        groupRow.getCell(c).fill = {
+                            type: 'pattern',
+                            pattern: 'solid',
+                            fgColor: { argb: 'FFEBF3FF' }
+                        };
+                    }
+                    curRow++;
+                }
+
                 const staffDuties = dutyRecords.filter(d => d.staffId === st.id);
                 const totalDuties = staffDuties.length;
-                const eligibleDays = totalDuties;
+                const eligibleDays = staffDuties.reduce((acc, d) => acc + (d.allowanceDays ?? 1.0), 0);
 
+                // Đối soát thực tế gồm cả nghỉ bù liên khoa gắn dutyRecordId
+                const compensatedFromDuties = staffDuties.reduce((acc, d) => acc + (d.compensatedDays ?? 0), 0);
                 const staffAtts = attRecords.filter(a => a.staffId === st.id);
-                let actualCompDays = 0;
+                let compInDeptMonth = 0;
                 staffAtts.forEach(a => {
-                    if (a.code === 'Nb') actualCompDays += 1;
-                    else if (a.code === 'Nb/2') actualCompDays += 0.5;
+                    if (a.code === 'Nb') compInDeptMonth += 1;
+                    else if (a.code === 'Nb/2') compInDeptMonth += 0.5;
                 });
+                const actualCompDays = staffDuties.length > 0 ? compensatedFromDuties : compInDeptMonth;
 
                 const remainingDays = Math.max(0, eligibleDays - actualCompDays);
 
-                // Lấy chi tiết các ca trực còn dư
-                const usedDuties = new Set<string>();
-                staffAtts.forEach(a => {
-                    if (a.note && a.note.includes('bù')) {
-                        const m = a.note.match(/\d{2}\/\d{2}/);
-                        if (m) usedDuties.add(m[0]);
-                    }
-                });
                 const availableDutyList = staffDuties
-                    .filter(d => {
-                        const dStr = dayjs(d.dutyDate).format('DD/MM');
-                        return !usedDuties.has(dStr);
-                    })
+                    .filter(d => Math.max(0, (d.allowanceDays ?? 1.0) - (d.compensatedDays ?? 0)) > 0)
                     .map(d => dayjs(d.dutyDate).format('DD/MM'))
                     .join(', ');
 
@@ -1608,13 +1789,13 @@ export async function buildAttendanceExcelBuffer({
                 row.height = 22;
                 row.getCell(1).value = idx + 1;
                 row.getCell(2).value = st.ma_nv;
-                row.getCell(3).value = st.ho_ten;
+                row.getCell(3).value = st.__isInbound ? `${st.ho_ten} (${st.department?.ten_khoa || st.ma_khoa})` : st.ho_ten;
                 row.getCell(4).value = st.chuc_vu_ref?.name || '';
                 row.getCell(5).value = totalDuties;
                 row.getCell(6).value = `${eligibleDays} ngày`;
                 row.getCell(7).value = `${actualCompDays} ngày`;
                 row.getCell(8).value = `${remainingDays} ngày`;
-                row.getCell(9).value = remainingDays > 0 ? (availableDutyList || 'Có ca chưa bù') : 'Đã bù hết';
+                row.getCell(9).value = remainingDays > 0 ? (availableDutyList || 'Có ca chưa bù') : (totalDuties > 0 ? 'Đã bù hết' : '-');
 
                 row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
                 row.getCell(2).alignment = { horizontal: 'center', vertical: 'middle' };

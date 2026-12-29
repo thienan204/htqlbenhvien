@@ -2,6 +2,12 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { checkStaffAttendanceEligibility } from '@/lib/attendanceStaffFilter';
+import {
+    doesAssignmentAffectScope,
+    getAttendanceUserPermissions,
+    loadDeptStaffPoolWithAssignments,
+    resolveStaffDayOwnership,
+} from '../assignmentHelper';
 
 export async function POST(request: Request) {
     try {
@@ -36,6 +42,19 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Thiếu ngày chấm công (date)' }, { status: 400 });
         }
 
+        const perms = getAttendanceUserPermissions(user);
+        if (!perms.isSuperAdmin && !perms.isTCCB && perms.userMaKhoa !== ma_khoa) {
+            return NextResponse.json({ error: 'Bạn chỉ có quyền chấm nhanh cho khoa mình phụ trách!' }, { status: 403 });
+        }
+
+        const monthYearStr = date.slice(0, 7);
+        const lock = await prisma.staffMonthlyLock.findFirst({
+            where: { ma_khoa, monthYear: monthYearStr, sheetType: 'CHAM_CONG', isLocked: true }
+        });
+        if (lock) {
+            return NextResponse.json({ error: `Bảng công tháng ${monthYearStr} của khoa đã bị khóa sổ!` }, { status: 403 });
+        }
+
         // Kiểm tra ngày nghỉ cuối tuần (Thứ 7 & Chủ Nhật)
         const dayOfWeek = new Date(date).getDay(); // 0: Chủ Nhật, 6: Thứ 7
         if (dayOfWeek === 0 || dayOfWeek === 6) {
@@ -62,13 +81,19 @@ export async function POST(request: Request) {
             }
         }
 
-        const staffList = await prisma.staff.findMany({
-            where: { ma_khoa },
-            include: {
-                chuc_vu_ref: true,
-                trang_thai_ref: true,
-                user: true
-            }
+        const { combinedStaffList, inboundWindows, outboundWindows } = await loadDeptStaffPoolWithAssignments({
+            ma_khoa,
+            startDateStr: date,
+            endDateStr: date,
+            isLeader: true,
+            user
+        });
+        const allRelevantWindows = [...inboundWindows, ...outboundWindows];
+        const staffList = combinedStaffList.filter(st => {
+            if (!st.__isInbound) return true;
+            return inboundWindows.some(
+                w => w.staffId === st.id && doesAssignmentAffectScope(w.assignmentType, 'ATTENDANCE')
+            );
         });
 
         if (staffList.length === 0) {
@@ -89,6 +114,17 @@ export async function POST(request: Request) {
             if (!filterInfo.shouldInclude) continue;
             if (filterInfo.resignedDay && dateDay >= filterInfo.resignedDay) continue;
 
+            const ownership = resolveStaffDayOwnership({
+                staffId: st.id,
+                homeDeptCode: st.ma_khoa,
+                dateStr: date,
+                scope: 'ATTENDANCE',
+                windows: allRelevantWindows
+            });
+            if (ownership.ownerDeptCode !== ma_khoa) {
+                continue;
+            }
+
             const existing = await prisma.staffAttendanceRecord.findFirst({
                 where: {
                     staffId: st.id,
@@ -97,8 +133,8 @@ export async function POST(request: Request) {
                 }
             });
 
-            if (!existing || overwrite) {
-                await prisma.staffAttendanceRecord.upsert({
+            if (!existing || (overwrite && existing.ma_khoa === ma_khoa)) {
+                await (prisma as any).staffAttendanceRecord.upsert({
                     where: {
                         staffId_workDate_session: {
                             staffId: st.id,
@@ -107,6 +143,8 @@ export async function POST(request: Request) {
                         }
                     },
                     update: {
+                        ma_khoa,
+                        assignmentDecisionId: ownership.window?.decisionId || null,
                         code,
                         value: 1.0,
                         updatedBy: user.id
@@ -114,6 +152,7 @@ export async function POST(request: Request) {
                     create: {
                         staffId: st.id,
                         ma_khoa,
+                        assignmentDecisionId: ownership.window?.decisionId || null,
                         workDate: date,
                         code,
                         session: 'FULL_DAY',

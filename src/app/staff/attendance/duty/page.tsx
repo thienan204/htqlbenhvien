@@ -7,6 +7,7 @@ import { ClockCircleOutlined, CalendarOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance, StaffMatrixData } from '../AttendanceContext';
 import { DutyPlanModal } from '../_components/DutyPlanModal';
+import { AssignmentStaffTag, AssignmentTabFilterBar, computeAssignmentTabFilter, FullMonthOutboundToggleCheckbox } from '../_components/AssignmentStaffTag';
 import { useScrollToTargetDay } from '../_components/useScrollToTargetDay';
 
 export default function DutySheetPage() {
@@ -22,8 +23,21 @@ export default function DutySheetPage() {
     } = useAttendance();
 
     const [dutyPlanModalOpen, setDutyPlanModalOpen] = useState(false);
+    const [showOtherAssignments, setShowOtherAssignments] = useState(false);
+    const [showFullMonthOutbound, setShowFullMonthOutbound] = useState(false);
 
     const daysInfo = matrixData?.daysInfo || [];
+    const {
+        visibleStaffList,
+        totalInbound,
+        relevantInbound,
+        hiddenOtherCount,
+        fullyTransferredOutCount
+    } = computeAssignmentTabFilter(filteredStaffData, 'DUTY', showOtherAssignments, {
+        showFullMonthOutbound,
+        daysInMonth: matrixData?.daysInMonth || daysInfo.length,
+    });
+
     const { containerRef: tableContainerRef } = useScrollToTargetDay({
         targetDateStr: selectedDate.format('YYYY-MM-DD'),
         ready: !loading && daysInfo.length > 0,
@@ -140,6 +154,7 @@ export default function DutySheetPage() {
                         {hasPosition && (
                             <div className="text-[11px] text-blue-700 font-semibold mt-0.5 leading-none">{record.chuc_vu}</div>
                         )}
+                        <AssignmentStaffTag record={record} />
                     </div>
                 );
             }
@@ -196,6 +211,30 @@ export default function DutySheetPage() {
                     : '',
                 render: (duty: any, record: StaffMatrixData) => {
                     const attOnThisDay = record.attendanceMap?.[d.day];
+                    const dayLock = record.dayLocks?.[d.day];
+
+                    if (dayLock?.dutyBlockedBy) {
+                        return (
+                            <Tooltip title={`Ngày này cán bộ đang có ca trực / biệt phái tại ${dayLock.dutyBlockedBy}`}>
+                                <div className="py-1 flex items-center justify-center bg-orange-50/70 rounded cursor-not-allowed select-none">
+                                    <Tag color="orange" className="m-0 text-[10px] px-1 py-0 font-bold leading-4">
+                                        {dayLock.dutyBlockedDept || 'Trực khác'}
+                                    </Tag>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
+
+                    if (record.isTransferredIn && dayLock?.outsideDutyInbound) {
+                        return (
+                            <Tooltip title="Ngày này ngoài thời gian QĐ trực tăng cường hoặc QĐ chỉ áp dụng giờ hành chính">
+                                <div className="py-1 flex items-center justify-center bg-slate-100/70 rounded cursor-not-allowed select-none opacity-60">
+                                    <span className="text-slate-400 text-[10px] font-mono">—</span>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
+
                     const dutyNode = (
                         <div className="relative flex items-center justify-center py-1">
                             {renderDutyTag(duty)}
@@ -309,14 +348,22 @@ export default function DutySheetPage() {
     return (
         <div>
             <div className="flex justify-between items-center mb-2">
-                <div className="text-xs text-slate-500">
-                    Tổng quân số: <b className="text-slate-800">{filteredStaffData.length} cán bộ</b>
-                    {searchText.trim() && (
-                        <span className="text-blue-600 font-semibold ml-1">
-                            (Lọc từ {matrixData?.staffData?.length || 0} cán bộ)
-                        </span>
-                    )} | Tổng phiên trực toàn khoa: <b className="text-blue-700">{matrixData?.totalDeptDuty?.tongSo || 0} phiên</b>{' '}
-                    (Thường: <b>{matrixData?.totalDeptDuty?.ngayThuong || 0}</b>, T7/CN: <b>{matrixData?.totalDeptDuty?.t7cn || 0}</b>, Lễ Tết: <b>{matrixData?.totalDeptDuty?.leTet || 0}</b>, Trực kèm: <b className="text-teal-700">{matrixData?.totalDeptDuty?.trucKem || 0}</b>, Thường trú: <b className="text-indigo-700">{matrixData?.totalDeptDuty?.thuongTru || 0}</b>)
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
+                    <span>
+                        Tổng quân số: <b className="text-slate-800">{visibleStaffList.length} cán bộ</b>
+                        {searchText.trim() && (
+                            <span className="text-blue-600 font-semibold ml-1">
+                                (Lọc từ {matrixData?.staffData?.length || 0} cán bộ)
+                            </span>
+                        )}{' '}
+                        | Tổng phiên trực toàn khoa: <b className="text-blue-700">{matrixData?.totalDeptDuty?.tongSo || 0} phiên</b>{' '}
+                        (Thường: <b>{matrixData?.totalDeptDuty?.ngayThuong || 0}</b>, T7/CN: <b>{matrixData?.totalDeptDuty?.t7cn || 0}</b>, Lễ Tết: <b>{matrixData?.totalDeptDuty?.leTet || 0}</b>, Trực kèm: <b className="text-teal-700">{matrixData?.totalDeptDuty?.trucKem || 0}</b>, Thường trú: <b className="text-indigo-700">{matrixData?.totalDeptDuty?.thuongTru || 0}</b>)
+                    </span>
+                    <FullMonthOutboundToggleCheckbox
+                        count={fullyTransferredOutCount}
+                        checked={showFullMonthOutbound}
+                        onChange={setShowFullMonthOutbound}
+                    />
                 </div>
                 <div className="flex items-center gap-2">
                     <Link href="/staff/attendance/duty/schedule">
@@ -342,10 +389,18 @@ export default function DutySheetPage() {
                     )}
                 </div>
             </div>
+            <AssignmentTabFilterBar
+                totalInbound={totalInbound}
+                relevantInbound={relevantInbound}
+                hiddenOtherCount={hiddenOtherCount}
+                showOtherAssignments={showOtherAssignments}
+                onToggleOtherAssignments={setShowOtherAssignments}
+                tabLabel="Bảng Chấm Trực"
+            />
             <div ref={tableContainerRef}>
                 <Table
                     columns={columns}
-                    dataSource={filteredStaffData}
+                    dataSource={visibleStaffList}
                     rowKey="staffId"
                     loading={loading}
                     pagination={false}

@@ -5,6 +5,7 @@ import { Table, Tag, Tooltip, Modal, InputNumber, Space, Button, Input } from 'a
 import { ClockCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance, StaffMatrixData } from '../AttendanceContext';
+import { AssignmentStaffTag, AssignmentTabFilterBar, computeAssignmentTabFilter, FullMonthOutboundToggleCheckbox } from '../_components/AssignmentStaffTag';
 import { useScrollToTargetDay } from '../_components/useScrollToTargetDay';
 
 export default function OvertimeSheetPage() {
@@ -41,6 +42,19 @@ export default function OvertimeSheetPage() {
     const [inputNightHours, setInputNightHours] = useState<number>(0);
     const [inputOtNote, setInputOtNote] = useState<string>('');
     const [savingOt, setSavingOt] = useState<boolean>(false);
+    const [showOtherAssignments, setShowOtherAssignments] = useState<boolean>(false);
+    const [showFullMonthOutbound, setShowFullMonthOutbound] = useState<boolean>(false);
+
+    const {
+        visibleStaffList,
+        totalInbound,
+        relevantInbound,
+        hiddenOtherCount,
+        fullyTransferredOutCount
+    } = computeAssignmentTabFilter(filteredStaffData, 'OVERTIME', showOtherAssignments, {
+        showFullMonthOutbound,
+        daysInMonth: matrixData?.daysInMonth || daysInfo.length,
+    });
 
     const handleOpenOvertimeModal = (staff: StaffMatrixData, d: any, ot: any) => {
         setSelectedDate(dayjs(d.dateStr));
@@ -101,6 +115,7 @@ export default function OvertimeSheetPage() {
                         {hasPosition && (
                             <div className="text-[11px] text-blue-700 font-semibold mt-0.5 leading-none">{record.chuc_vu}</div>
                         )}
+                        <AssignmentStaffTag record={record} />
                     </div>
                 );
             }
@@ -157,6 +172,27 @@ export default function OvertimeSheetPage() {
                     : '',
                 render: (ot: any, record: StaffMatrixData) => {
                     const dutyOnThisDay = record.dutyMap?.[d.day];
+                    const dayLock = record.dayLocks?.[d.day];
+
+                    if (dayLock?.attBlockedBy) {
+                        return (
+                            <Tooltip title={`Cán bộ đang công tác tại ${dayLock.attBlockedBy} theo QĐ. Không chấm thêm giờ tại khoa gốc!`}>
+                                <div className="py-1 px-0.5 bg-purple-50/80 rounded text-purple-600 text-[10px] font-semibold cursor-not-allowed select-none">
+                                    {dayLock.attBlockedDept || 'BP'}
+                                </div>
+                            </Tooltip>
+                        );
+                    }
+
+                    if (record.isTransferredIn && dayLock?.outsideAttInbound) {
+                        return (
+                            <Tooltip title="Ngày này ngoài phạm vi thời gian hoặc loại QĐ tại khoa">
+                                <div className="py-1 flex items-center justify-center bg-slate-100/70 rounded cursor-not-allowed select-none opacity-60">
+                                    <span className="text-slate-400 text-[10px]">—</span>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
 
                     // Nếu ngày này cán bộ đã có ca trực (T, C, L, Te, Tk, TT) -> Không được chấm thêm giờ
                     if (dutyOnThisDay) {
@@ -230,11 +266,18 @@ export default function OvertimeSheetPage() {
     return (
         <div>
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2 mb-2 p-2 bg-amber-50/70 rounded-lg border border-amber-200">
-                <div className="text-xs text-slate-700">
-                    Tổng quân số: <b className="text-slate-800">{filteredStaffData.length}</b>
-                    {searchText.trim() && <span className="text-blue-600 font-semibold ml-1">(Lọc từ {matrixData?.staffData?.length || 0})</span>} cán bộ |{' '}
-                    Tổng giờ làm thêm toàn phòng: <b className="text-amber-800 text-sm">{matrixData?.totalDeptOvertime?.totalOvertimeHours || 0} giờ</b>{' '}
-                    (Giờ ngày: <b className="text-amber-700">{matrixData?.totalDeptOvertime?.totalDayHours || 0}h</b>, Giờ đêm: <b className="text-indigo-700">{matrixData?.totalDeptOvertime?.totalNightHours || 0}h</b>)
+                <div className="text-xs text-slate-700 flex flex-wrap items-center gap-1.5">
+                    <span>
+                        Tổng quân số: <b className="text-slate-800">{visibleStaffList.length}</b>
+                        {searchText.trim() && <span className="text-blue-600 font-semibold ml-1">(Lọc từ {matrixData?.staffData?.length || 0})</span>} cán bộ |{' '}
+                        Tổng giờ làm thêm toàn phòng: <b className="text-amber-800 text-sm">{matrixData?.totalDeptOvertime?.totalOvertimeHours || 0} giờ</b>{' '}
+                        (Giờ ngày: <b className="text-amber-700">{matrixData?.totalDeptOvertime?.totalDayHours || 0}h</b>, Giờ đêm: <b className="text-indigo-700">{matrixData?.totalDeptOvertime?.totalNightHours || 0}h</b>)
+                    </span>
+                    <FullMonthOutboundToggleCheckbox
+                        count={fullyTransferredOutCount}
+                        checked={showFullMonthOutbound}
+                        onChange={setShowFullMonthOutbound}
+                    />
                 </div>
                 <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1">
@@ -246,10 +289,19 @@ export default function OvertimeSheetPage() {
                 </div>
             </div>
 
+            <AssignmentTabFilterBar
+                totalInbound={totalInbound}
+                relevantInbound={relevantInbound}
+                hiddenOtherCount={hiddenOtherCount}
+                showOtherAssignments={showOtherAssignments}
+                onToggleOtherAssignments={setShowOtherAssignments}
+                tabLabel="Bảng Chấm Thêm Giờ"
+            />
+
             <div ref={tableContainerRef}>
                 <Table
                     columns={columns}
-                    dataSource={filteredStaffData}
+                    dataSource={visibleStaffList}
                     rowKey="staffId"
                     loading={loading}
                     pagination={false}

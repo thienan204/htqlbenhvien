@@ -147,6 +147,8 @@ model Department {
   workHistories StaffWorkHistory[]
   assetInventorySessions AssetInventorySession[]
   assetEquipmentStagings AssetEquipmentStaging[]
+  assignmentDecisionsTarget StaffAssignmentDecision[] @relation("AssignmentTargetDept")
+  assignmentMembersHome     StaffAssignmentMember[]   @relation("AssignmentHomeDept")
 }
 
 model Staff {
@@ -240,6 +242,7 @@ model Staff {
   leaveRequests       StaffLeaveRequest[]
   hazardRecords       StaffHazardRecord[]
   assetInventoryMembers AssetInventoryTeamMember[]
+  assignmentMembers   StaffAssignmentMember[]
 
   @@index([cccd_hash])
   @@index([so_dien_thoai_hash])
@@ -2142,14 +2145,17 @@ model StaffDutyRecord {
   isFullyCompensated Boolean                 @default(false)
   note               String?
   updatedBy          String?
+  assignmentDecisionId String?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
 
   staff              Staff                   @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  assignmentDecision StaffAssignmentDecision? @relation(fields: [assignmentDecisionId], references: [id], onDelete: SetNull)
   compensations      StaffAttendanceRecord[]
 
   @@unique([staffId, dutyDate])
   @@index([ma_khoa, dutyDate])
+  @@index([assignmentDecisionId])
 }
 
 model StaffAttendanceRecord {
@@ -2163,6 +2169,8 @@ model StaffAttendanceRecord {
   value         Float            @default(1.0) // Giá trị ngày công (1.0 hoặc 0.5)
   dutyRecordId  String?          // Liên kết ca trực khi là nghỉ bù Nb
   dutyRecord    StaffDutyRecord? @relation(fields: [dutyRecordId], references: [id], onDelete: SetNull)
+  assignmentDecisionId String?
+  assignmentDecision StaffAssignmentDecision? @relation(fields: [assignmentDecisionId], references: [id], onDelete: SetNull)
   note          String?
   updatedBy     String?
   createdAt     DateTime         @default(now())
@@ -2173,6 +2181,7 @@ model StaffAttendanceRecord {
   @@unique([staffId, workDate, session])
   @@index([ma_khoa, workDate])
   @@index([dutyRecordId])
+  @@index([assignmentDecisionId])
 }
 
 model StaffMonthlyLock {
@@ -2202,13 +2211,16 @@ model StaffOvertimeRecord {
   note        String?
   createdBy   String?
   updatedBy   String?
+  assignmentDecisionId String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   staff       Staff    @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  assignmentDecision StaffAssignmentDecision? @relation(fields: [assignmentDecisionId], references: [id], onDelete: SetNull)
 
   @@unique([staffId, workDate])
   @@index([ma_khoa, workDate])
+  @@index([assignmentDecisionId])
 }
 
 model StaffHazardRecord {
@@ -2223,13 +2235,16 @@ model StaffHazardRecord {
   note          String?
   createdBy     String?
   updatedBy     String?
+  assignmentDecisionId String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   staff         Staff    @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  assignmentDecision StaffAssignmentDecision? @relation(fields: [assignmentDecisionId], references: [id], onDelete: SetNull)
 
   @@unique([staffId, workDate])
   @@index([ma_khoa, workDate])
+  @@index([assignmentDecisionId])
 }
 
 model StaffMonthlyAttendanceNote {
@@ -2401,6 +2416,69 @@ model StaffAttendanceDriveConfig {
 
   @@unique([scope, targetId])
   @@index([targetId])
+}
+
+model StaffAssignmentDecision {
+  id             String   @id @default(cuid())
+  decisionNumber String   // Số Quyết định (VD: 123/QĐ-BVĐKLS)
+  title          String   // Trích yếu / Tên đợt tăng cường
+  issuedDate     String?  // Ngày ký QĐ (YYYY-MM-DD)
+  assignmentType String   @default("DAY_ATTENDANCE") // DAY_ATTENDANCE | DUTY_ONLY | FULL_SECONDMENT
+  sessionScope   String   @default("FULL_DAY")       // FULL_DAY | MORNING | AFTERNOON | DUTY
+  targetDeptCode String   // Mã khoa tiếp nhận
+  startDate      String?  // Từ ngày (YYYY-MM-DD) - Phải có mới kích hoạt hiển thị sang khoa tiếp nhận
+  endDate        String?  // Đến ngày (YYYY-MM-DD)
+  startTime      String?  // Giờ bắt đầu tùy chọn (VD: 07:00)
+  endTime        String?  // Giờ kết thúc tùy chọn (VD: 17:00)
+  daysOfWeek     String?  // Tùy chọn các thứ trong tuần (VD: "1,3,5") cho mở rộng sau này
+  attachmentUrl  String?
+  attachmentName String?
+  status         String   @default("ACTIVE") // DRAFT | ACTIVE | CANCELLED
+  note           String?
+  createdBy      String?
+  createdByName  String?
+  createdByDept  String?
+  updatedBy      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  targetDept        Department              @relation("AssignmentTargetDept", fields: [targetDeptCode], references: [ma_khoa])
+  members           StaffAssignmentMember[]
+  attendanceRecords StaffAttendanceRecord[]
+  dutyRecords       StaffDutyRecord[]
+  overtimeRecords   StaffOvertimeRecord[]
+  hazardRecords     StaffHazardRecord[]
+
+  @@index([targetDeptCode, status])
+  @@index([startDate, endDate])
+}
+
+model StaffAssignmentMember {
+  id            String    @id @default(cuid())
+  decisionId    String
+  staffId       String
+  homeDeptCode     String    // Mã khoa gốc tại thời điểm tạo
+  startDate        String?   // Từ ngày riêng của cán bộ (nếu khác quyết định)
+  endDate          String?   // Đến ngày riêng của cán bộ (nếu khác quyết định)
+  applicableMonths String?   // JSON mảng YYYY-MM riêng nếu chỉ định từng tháng (VD: ["2026-01","2026-03"])
+  dutyStation      String?   // Phòng khám / Vị trí phân công (VD: Ngoại TK - LN)
+  startTime        String?
+  endTime       String?
+  sessionScope  String?
+  homeDeptAckAt DateTime?
+  homeDeptAckBy String?
+  note          String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  decision StaffAssignmentDecision @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  staff    Staff                   @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  homeDept Department              @relation("AssignmentHomeDept", fields: [homeDeptCode], references: [ma_khoa])
+
+  @@unique([decisionId, staffId])
+  @@index([staffId])
+  @@index([homeDeptCode])
+  @@index([startDate, endDate])
 }
 
 model DataDeleteSnapshot {

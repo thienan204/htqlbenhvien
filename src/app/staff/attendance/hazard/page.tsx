@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance } from '../AttendanceContext';
+import { AssignmentStaffTag, AssignmentTabFilterBar, computeAssignmentTabFilter, FullMonthOutboundToggleCheckbox } from '../_components/AssignmentStaffTag';
 import { useScrollToTargetDay } from '../_components/useScrollToTargetDay';
 
 interface HazardStaffItem {
@@ -21,6 +22,24 @@ interface HazardStaffItem {
     ho_ten: string;
     chuc_vu: string;
     chuc_danh: string;
+    isTransferredIn?: boolean;
+    homeDeptCode?: string;
+    homeDeptName?: string;
+    inboundWindows?: any[];
+    outboundWindows?: any[];
+    showOnTabs?: {
+        ATTENDANCE: boolean;
+        DUTY: boolean;
+        COMPENSATORY: boolean;
+        OVERTIME: boolean;
+        HAZARD: boolean;
+    };
+    dayLocks?: Record<number, {
+        attBlockedBy?: string;
+        attBlockedDept?: string;
+        outsideAttInbound?: boolean;
+        outsideDutyInbound?: boolean;
+    }>;
     hazardMap: Record<number, {
         id?: string;
         code: string;
@@ -75,6 +94,8 @@ export default function HazardSheetPage() {
     const [syncing, setSyncing] = useState(false);
     const [syncLevel, setSyncLevel] = useState<number>(2);
     const [syncOverwrite, setSyncOverwrite] = useState<boolean>(false);
+    const [showOtherAssignments, setShowOtherAssignments] = useState<boolean>(false);
+    const [showFullMonthOutbound, setShowFullMonthOutbound] = useState<boolean>(false);
 
     const { containerRef: tableContainerRef } = useScrollToTargetDay({
         targetDateStr: selectedDate.format('YYYY-MM-DD'),
@@ -197,16 +218,26 @@ export default function HazardSheetPage() {
     const daysInfo = hazardData?.daysInfo || [];
     const staffList = hazardData?.staffData || [];
 
-    // Lọc theo text tìm kiếm
-    const filteredStaffList = useMemo(() => {
-        if (!searchText || searchText.trim() === '') return staffList;
-        const kw = searchText.trim().toLowerCase();
-        return staffList.filter(s =>
-            s.ho_ten.toLowerCase().includes(kw) ||
-            s.ma_nv.toLowerCase().includes(kw) ||
-            s.chuc_vu.toLowerCase().includes(kw)
-        );
-    }, [staffList, searchText]);
+    // Lọc theo text tìm kiếm + QĐ tăng cường
+    const {
+        visibleStaffList,
+        totalInbound,
+        relevantInbound,
+        hiddenOtherCount,
+        fullyTransferredOutCount
+    } = useMemo(() => {
+        const keywordFiltered = !searchText || searchText.trim() === ''
+            ? staffList
+            : staffList.filter(s =>
+                  s.ho_ten.toLowerCase().includes(searchText.trim().toLowerCase()) ||
+                  s.ma_nv.toLowerCase().includes(searchText.trim().toLowerCase()) ||
+                  s.chuc_vu.toLowerCase().includes(searchText.trim().toLowerCase())
+              );
+        return computeAssignmentTabFilter(keywordFiltered, 'HAZARD', showOtherAssignments, {
+            showFullMonthOutbound,
+            daysInMonth: hazardData?.daysInMonth || daysInfo.length,
+        });
+    }, [staffList, searchText, showOtherAssignments, showFullMonthOutbound, hazardData?.daysInMonth, daysInfo.length]);
 
     // Định nghĩa cột Table
     const columns: any[] = useMemo(() => {
@@ -235,6 +266,7 @@ export default function HazardSheetPage() {
                                 {record.chuc_vu}
                             </span>
                         )}
+                        <AssignmentStaffTag record={record} />
                     </div>
                 )
             }
@@ -281,8 +313,29 @@ export default function HazardSheetPage() {
                 render: (_: any, record: HazardStaffItem) => {
                     const cell = record.hazardMap?.[d.day];
                     const att = record.attendanceMap?.[d.day];
+                    const dayLock = record.dayLocks?.[d.day];
                     const cellKey = `${record.staffId}_${d.day}`;
                     const isOpen = activePopoverKey === cellKey;
+
+                    if (dayLock?.attBlockedBy) {
+                        return (
+                            <Tooltip title={`Đang công tác tại ${dayLock.attBlockedBy} theo QĐ. Không chấm độc hại ở khoa gốc.`}>
+                                <div className="py-1 flex items-center justify-center bg-purple-50/70 rounded cursor-not-allowed">
+                                    <span className="text-purple-600 text-[10px] font-bold">{dayLock.attBlockedDept || 'BP'}</span>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
+
+                    if (record.isTransferredIn && dayLock?.outsideAttInbound && dayLock?.outsideDutyInbound) {
+                        return (
+                            <Tooltip title="Ngày này ngoài phạm vi thời gian QĐ tại khoa">
+                                <div className="py-1 flex items-center justify-center bg-slate-100/70 rounded cursor-not-allowed opacity-60">
+                                    <span className="text-slate-400 text-[10px]">—</span>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
 
                     let tagNode = <span className="text-slate-300 text-xs hover:text-blue-500 font-mono transition-colors select-none">-</span>;
                     if (cell?.code === 'X') {
@@ -505,8 +558,13 @@ export default function HazardSheetPage() {
                     </div>
                     <div className="h-4 w-px bg-slate-200" />
                     <div>
-                        Tổng cán bộ: <strong className="text-blue-700">{grand?.totalStaff ?? 0}</strong>
+                        Tổng cán bộ: <strong className="text-blue-700">{visibleStaffList.length}</strong>
                     </div>
+                    <FullMonthOutboundToggleCheckbox
+                        count={fullyTransferredOutCount}
+                        checked={showFullMonthOutbound}
+                        onChange={setShowFullMonthOutbound}
+                    />
                     <div className="h-4 w-px bg-slate-200" />
                     <div>
                         Tổng ngày hưởng: <strong className="text-emerald-700 text-sm">{(grand?.totalDays ?? 0).toFixed(1)}</strong> ngày
@@ -548,11 +606,19 @@ export default function HazardSheetPage() {
             </div>
 
             {/* Bảng chấm độc hại ma trận */}
+            <AssignmentTabFilterBar
+                totalInbound={totalInbound}
+                relevantInbound={relevantInbound}
+                hiddenOtherCount={hiddenOtherCount}
+                showOtherAssignments={showOtherAssignments}
+                onToggleOtherAssignments={setShowOtherAssignments}
+                tabLabel="Bảng Chấm Độc Hại"
+            />
             <Spin spinning={loading}>
                 <div ref={tableContainerRef} className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-xs">
                     <Table
                         columns={columns}
-                        dataSource={filteredStaffList}
+                        dataSource={visibleStaffList}
                         rowKey="staffId"
                         pagination={false}
                         size="small"

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
+import { checkCellAssignmentAndLockPermission } from '../../assignmentHelper';
 
 export async function POST(request: Request) {
     try {
@@ -40,6 +41,18 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Thiếu thông tin bắt buộc (staffId, date)' }, { status: 400 });
         }
 
+        const actingDeptCode = ma_khoa || user.ma_khoa || 'KP046';
+        const hazardPerm = await checkCellAssignmentAndLockPermission({
+            user,
+            actingDeptCode,
+            staffId,
+            dateStr: date,
+            scope: 'HAZARD',
+        });
+        if (!hazardPerm.allowed) {
+            return NextResponse.json({ error: hazardPerm.error }, { status: hazardPerm.status });
+        }
+
         const cleanCode = (code || '').trim().toUpperCase();
 
         if (!cleanCode) {
@@ -47,7 +60,8 @@ export async function POST(request: Request) {
             await prisma.staffHazardRecord.deleteMany({
                 where: {
                     staffId,
-                    workDate: date
+                    workDate: date,
+                    ma_khoa: hazardPerm.ownerDeptCode
                 }
             });
             return NextResponse.json({ success: true, message: `Đã xóa chấm độc hại ngày ${date}` });
@@ -65,11 +79,13 @@ export async function POST(request: Request) {
         };
         const resolvedRate = allowanceRate || rateMap[hazardLevel] || 20000;
 
-        const record = await prisma.staffHazardRecord.upsert({
+        const record = await (prisma as any).staffHazardRecord.upsert({
             where: {
                 staffId_workDate: { staffId, workDate: date }
             },
             update: {
+                ma_khoa: hazardPerm.ownerDeptCode,
+                assignmentDecisionId: hazardPerm.assignmentDecisionId,
                 code: cleanCode,
                 value,
                 hazardLevel: Number(hazardLevel) || 2,
@@ -79,7 +95,8 @@ export async function POST(request: Request) {
             },
             create: {
                 staffId,
-                ma_khoa: ma_khoa || user.ma_khoa || 'KP046',
+                ma_khoa: hazardPerm.ownerDeptCode,
+                assignmentDecisionId: hazardPerm.assignmentDecisionId,
                 workDate: date,
                 code: cleanCode,
                 value,

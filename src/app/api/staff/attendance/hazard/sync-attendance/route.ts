@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
+import {
+    getAttendanceUserPermissions,
+    loadDeptStaffPoolWithAssignments,
+    resolveStaffDayOwnership,
+} from '../../assignmentHelper';
 
 export async function POST(request: Request) {
     try {
@@ -38,6 +43,18 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Thiếu monthYear hoặc ma_khoa' }, { status: 400 });
         }
 
+        const perms = getAttendanceUserPermissions(user);
+        if (!perms.isSuperAdmin && !perms.isTCCB && perms.userMaKhoa !== ma_khoa) {
+            return NextResponse.json({ error: 'Bạn chỉ có quyền đồng bộ độc hại cho khoa mình phụ trách!' }, { status: 403 });
+        }
+
+        const lock = await prisma.staffMonthlyLock.findFirst({
+            where: { ma_khoa, monthYear, sheetType: 'CHAM_DOC_HAI', isLocked: true }
+        });
+        if (lock) {
+            return NextResponse.json({ error: `Bảng độc hại tháng ${monthYear} của khoa đã bị khóa sổ!` }, { status: 403 });
+        }
+
         const [yearStr, monthStr] = monthYear.split('-');
         const year = parseInt(yearStr, 10);
         const month = parseInt(monthStr, 10);
@@ -45,17 +62,23 @@ export async function POST(request: Request) {
         const startDateStr = `${year}-${String(month).padStart(2, '0')}-01`;
         const endDateStr = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
-        // Lấy danh sách nhân viên khoa
-        const staffList = await prisma.staff.findMany({
-            where: { ma_khoa },
-            select: { id: true, ho_ten: true }
+        // Lấy danh sách nhân viên biên chế + tăng cường hiệu lực trong tháng
+        const { combinedStaffList, inboundWindows, outboundWindows } = await loadDeptStaffPoolWithAssignments({
+            ma_khoa,
+            startDateStr,
+            endDateStr,
+            isLeader: true,
+            user
         });
-        const staffIds = staffList.map(s => s.id);
+        const allRelevantWindows = [...inboundWindows, ...outboundWindows];
+        const staffHomeDeptMap = new Map(combinedStaffList.map(s => [s.id, s.ma_khoa]));
+        const staffIds = combinedStaffList.map(s => s.id);
 
-        // Lấy toàn bộ ngày công hành chính trong tháng của khoa
+        // Lấy toàn bộ ngày công hành chính thuộc khoa này trong tháng
         const attendanceRecords = await prisma.staffAttendanceRecord.findMany({
             where: {
                 staffId: { in: staffIds },
+                ma_khoa,
                 workDate: {
                     gte: startDateStr,
                     lte: endDateStr
@@ -63,7 +86,7 @@ export async function POST(request: Request) {
             }
         });
 
-        // Lấy các bản ghi độc hại hiện có
+        // Lấy các bản ghi độc hại hiện có (trên toàn viện để tránh ghi đè ngày thuộc khoa khác)
         const existingHazardRecords = await prisma.staffHazardRecord.findMany({
             where: {
                 staffId: { in: staffIds },
@@ -75,6 +98,9 @@ export async function POST(request: Request) {
         });
 
         const existingMap = new Set(existingHazardRecords.map(h => `${h.staffId}_${h.workDate}`));
+        const existingOtherDeptSet = new Set(
+            existingHazardRecords.filter(h => h.ma_khoa !== ma_khoa).map(h => `${h.staffId}_${h.workDate}`)
+        );
 
         let syncedCount = 0;
         const rateMap: Record<number, number> = { 1: 13000, 2: 20000, 3: 26000, 4: 32000 };
@@ -83,6 +109,21 @@ export async function POST(request: Request) {
         for (const att of attendanceRecords) {
             const key = `${att.staffId}_${att.workDate}`;
             if (!overwrite && existingMap.has(key)) {
+                continue;
+            }
+            if (existingOtherDeptSet.has(key)) {
+                continue;
+            }
+
+            const homeDept = staffHomeDeptMap.get(att.staffId) || ma_khoa;
+            const ownership = resolveStaffDayOwnership({
+                staffId: att.staffId,
+                homeDeptCode: homeDept,
+                dateStr: att.workDate,
+                scope: 'HAZARD',
+                windows: allRelevantWindows
+            });
+            if (ownership.ownerDeptCode !== ma_khoa) {
                 continue;
             }
 
@@ -101,11 +142,13 @@ export async function POST(request: Request) {
             }
 
             if (hazardCode) {
-                await prisma.staffHazardRecord.upsert({
+                await (prisma as any).staffHazardRecord.upsert({
                     where: {
                         staffId_workDate: { staffId: att.staffId, workDate: att.workDate }
                     },
                     update: {
+                        ma_khoa,
+                        assignmentDecisionId: ownership.window?.decisionId || null,
                         code: hazardCode,
                         value: val,
                         hazardLevel: Number(hazardLevel) || 2,
@@ -115,6 +158,7 @@ export async function POST(request: Request) {
                     create: {
                         staffId: att.staffId,
                         ma_khoa,
+                        assignmentDecisionId: ownership.window?.decisionId || null,
                         workDate: att.workDate,
                         code: hazardCode,
                         value: val,

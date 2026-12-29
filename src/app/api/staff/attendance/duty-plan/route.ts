@@ -2,6 +2,13 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { getHospitalHolidayConfig, checkIsDayOff, cleanSpuriousDayOffAttendance } from '../attendanceHelper';
+import {
+    doesAssignmentAffectScope,
+    getActiveDeptAssignmentWindows,
+    getAttendanceUserPermissions,
+    isDateMatchedByWindow,
+    resolveStaffDayOwnership,
+} from '../assignmentHelper';
 
 export async function POST(request: Request) {
     try {
@@ -53,6 +60,11 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Khoảng ngày áp dụng không hợp lệ' }, { status: 400 });
         }
 
+        const perms = getAttendanceUserPermissions(user);
+        if (!perms.isSuperAdmin && !perms.isTCCB && perms.userMaKhoa !== ma_khoa) {
+            return NextResponse.json({ error: 'Bạn chỉ có quyền phân lịch trực cho khoa mình phụ trách!' }, { status: 403 });
+        }
+
         // Tạo danh sách các ngày hợp lệ theo bộ lọc thứ trong tuần
         const dates: string[] = [];
         const curr = new Date(start);
@@ -93,17 +105,81 @@ export async function POST(request: Request) {
         let appliedCount = 0;
         let skippedCount = 0;
         let skippedCompensatedDuties = 0;
+        let skippedScopeOrLocked = 0;
 
         const { holidays, makeupWorkdays } = await getHospitalHolidayConfig();
 
+        const { inboundWindows, outboundWindows } = await getActiveDeptAssignmentWindows({
+            ma_khoa,
+            rangeStart: startDate,
+            rangeEnd: endDate
+        });
+        const allRelevantWindows = [...inboundWindows, ...outboundWindows];
+
+        const staffRows = await prisma.staff.findMany({
+            where: { id: { in: staffIds } },
+            select: { id: true, ma_khoa: true }
+        });
+        const homeDeptMap = new Map(staffRows.map(s => [s.id, s.ma_khoa]));
+
+        const monthKeys = Array.from(new Set(dates.map(d => d.slice(0, 7))));
+        const lockedMonths = await prisma.staffMonthlyLock.findMany({
+            where: { ma_khoa, monthYear: { in: monthKeys }, sheetType: 'CHAM_TRUC', isLocked: true },
+            select: { monthYear: true }
+        });
+        const lockedMonthSet = new Set(lockedMonths.map(l => l.monthYear));
+
         for (const staffId of staffIds) {
+            const staffHomeDept = homeDeptMap.get(staffId);
+            if (!staffHomeDept) continue;
+
             for (const dateStr of dates) {
+                if (lockedMonthSet.has(dateStr.slice(0, 7))) {
+                    skippedScopeOrLocked++;
+                    continue;
+                }
+
                 const existingDuty = await prisma.staffDutyRecord.findUnique({
                     where: {
                         staffId_dutyDate: { staffId, dutyDate: dateStr }
                     },
                     include: { compensations: true }
                 });
+
+                // Kiểm tra quyền trực tại ma_khoa theo QĐ
+                let matchedDecisionId: string | null = null;
+                if (staffHomeDept !== ma_khoa) {
+                    const inboundDutyWin = inboundWindows.find(
+                        w =>
+                            w.staffId === staffId &&
+                            doesAssignmentAffectScope(w.assignmentType, 'DUTY') &&
+                            isDateMatchedByWindow(dateStr, w)
+                    );
+                    if (!inboundDutyWin) {
+                        skippedScopeOrLocked++;
+                        continue;
+                    }
+                    if (existingDuty && existingDuty.ma_khoa !== ma_khoa) {
+                        skippedScopeOrLocked++;
+                        continue;
+                    }
+                    matchedDecisionId = inboundDutyWin.decisionId;
+                } else {
+                    const fullOutbound = outboundWindows.find(
+                        w =>
+                            w.staffId === staffId &&
+                            w.assignmentType === 'FULL_SECONDMENT' &&
+                            isDateMatchedByWindow(dateStr, w)
+                    );
+                    if (fullOutbound) {
+                        skippedScopeOrLocked++;
+                        continue;
+                    }
+                    if (existingDuty && existingDuty.ma_khoa !== ma_khoa) {
+                        skippedScopeOrLocked++;
+                        continue;
+                    }
+                }
 
                 if (isClear) {
                     if (existingDuty) {
@@ -137,18 +213,20 @@ export async function POST(request: Request) {
                 }
 
                 if (existingDuty) {
-                    await prisma.staffDutyRecord.update({
+                    await (prisma as any).staffDutyRecord.update({
                         where: { id: existingDuty.id },
                         data: {
+                            ma_khoa: ma_khoa || 'KP046',
                             dutyCode: cleanDutyCode,
                             dutyType: resolvedDutyType,
                             allowanceDays,
+                            assignmentDecisionId: matchedDecisionId,
                             note: note || null,
                             updatedBy: user.id
                         }
                     });
                 } else {
-                    await prisma.staffDutyRecord.create({
+                    await (prisma as any).staffDutyRecord.create({
                         data: {
                             staffId,
                             ma_khoa: ma_khoa || 'KP046',
@@ -158,6 +236,7 @@ export async function POST(request: Request) {
                             allowanceDays,
                             compensatedDays: 0.0,
                             isFullyCompensated: false,
+                            assignmentDecisionId: matchedDecisionId,
                             note: note || null,
                             updatedBy: user.id
                         }
@@ -166,30 +245,39 @@ export async function POST(request: Request) {
 
                 appliedCount++;
 
-                // TỰ ĐỘNG ĐỒNG BỘ: Chỉ tạo công đi làm vào ngày hành chính, ngày nghỉ (T7, CN, Lễ, Tết) KHÔNG tính công!
+                // TỰ ĐỘNG ĐỒNG BỘ: Chỉ tạo công đi làm vào ngày hành chính thuộc đúng khoa sở hữu công!
                 const { isDayOff } = checkIsDayOff(dateStr, holidays, makeupWorkdays);
                 if (isDayOff) {
-                    // Dọn dẹp bản ghi công '+' trên ngày nghỉ nếu có
                     await cleanSpuriousDayOffAttendance(staffId, dateStr);
                 } else if (autoCreateAttendance) {
                     try {
-                        const existingAtt = await prisma.staffAttendanceRecord.findFirst({
-                            where: { staffId, workDate: dateStr }
+                        const attOwnership = resolveStaffDayOwnership({
+                            staffId,
+                            homeDeptCode: staffHomeDept,
+                            dateStr,
+                            scope: 'ATTENDANCE',
+                            windows: allRelevantWindows
                         });
-
-                        if (!existingAtt) {
-                            const defaultWorkCode = '+';
-                            await prisma.staffAttendanceRecord.create({
-                                data: {
-                                    staffId,
-                                    ma_khoa: ma_khoa || 'KP046',
-                                    workDate: dateStr,
-                                    code: defaultWorkCode,
-                                    session: 'FULL_DAY',
-                                    value: 1.0,
-                                    updatedBy: user.id
-                                }
+                        if (attOwnership.ownerDeptCode === ma_khoa) {
+                            const existingAtt = await prisma.staffAttendanceRecord.findFirst({
+                                where: { staffId, workDate: dateStr }
                             });
+
+                            if (!existingAtt) {
+                                const defaultWorkCode = '+';
+                                await (prisma as any).staffAttendanceRecord.create({
+                                    data: {
+                                        staffId,
+                                        ma_khoa: ma_khoa || 'KP046',
+                                        assignmentDecisionId: attOwnership.window?.decisionId || null,
+                                        workDate: dateStr,
+                                        code: defaultWorkCode,
+                                        session: 'FULL_DAY',
+                                        value: 1.0,
+                                        updatedBy: user.id
+                                    }
+                                });
+                            }
                         }
                     } catch (errAtt) {
                         console.error('Lỗi tự động tạo công khi phân trực:', errAtt);
@@ -223,6 +311,9 @@ export async function POST(request: Request) {
 
         if (skippedCompensatedDuties > 0) {
             messageText += ` (Đã bỏ qua ${skippedCompensatedDuties} ca trực do đã có ngày nghỉ bù liên kết).`;
+        }
+        if (skippedScopeOrLocked > 0) {
+            messageText += ` (Bỏ qua ${skippedScopeOrLocked} ô do trùng trực khoa khác, ngoài thời gian QĐ hoặc đã khóa sổ).`;
         }
 
         return NextResponse.json({

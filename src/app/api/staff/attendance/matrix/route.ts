@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { checkStaffAttendanceEligibility } from '@/lib/attendanceStaffFilter';
+import {
+    computeStaffMonthAssignmentMeta,
+    loadDeptStaffPoolWithAssignments,
+} from '../assignmentHelper';
 import dayjs from 'dayjs';
 
 export async function GET(request: Request) {
@@ -104,62 +108,34 @@ export async function GET(request: Request) {
             });
         }
 
-        // Lấy danh sách nhân sự của phòng ban
-        const rawStaffList = await prisma.staff.findMany({
-            where: { ma_khoa },
-            include: {
-                chuc_vu_ref: true,
-                chuc_danh_ref: true,
-                bac_luong_ref: true,
-                he_so_luong_ref: true,
-                trang_thai_ref: true,
-                user: {
-                    select: {
-                        id: true,
-                        username: true,
-                        isAvailable: true,
-                        autoAssignDisabled: true
-                    }
-                }
-            },
-            orderBy: [
-                { ma_nv: 'asc' }
-            ]
+        // Lấy danh sách toàn bộ khoa phòng để map tên khoa
+        const allDepartments = await prisma.department.findMany({
+            select: { ma_khoa: true, ten_khoa: true },
+            orderBy: { ten_khoa: 'asc' }
         });
+        const deptNameMap = new Map(allDepartments.map(d => [d.ma_khoa, d.ten_khoa]));
 
-        // Nếu là nhân viên thông thường (không phải lãnh đạo): CHỈ XEM DUY NHẤT CHÍNH MÌNH
-        let staffList = rawStaffList;
-        if (!isLeader) {
-            staffList = rawStaffList.filter(s => 
-                s.id === user.staffId || 
-                (user.ma_nv && s.ma_nv === user.ma_nv) || 
-                (user.cccd && s.cccd === user.cccd) || 
-                s.user?.id === user.id ||
-                s.ma_nv === user.username
-            );
-        }
-
-        // Sắp xếp ưu tiên: Trưởng khoa/phòng, Phụ trách khoa -> Phó khoa/phòng -> Điều dưỡng trưởng -> Cán bộ
-        staffList.sort((a, b) => {
-            const getRank = (st: any) => {
-                const cv = (st.chuc_vu_ref?.name || '').toLowerCase();
-                if (cv.includes('trưởng phòng') || cv.includes('trưởng khoa') || cv.includes('phụ trách')) return 1;
-                if (cv.includes('phó')) return 2;
-                if (cv.includes('điều dưỡng trưởng') || cv.includes('kỹ thuật viên trưởng')) return 3;
-                if (st.ho_ten.includes('Biên') || st.ho_ten.includes('Hướng')) return 1;
-                return 4;
-            };
-            return getRank(a) - getRank(b);
-        });
-
-        const staffIds = staffList.map(s => s.id);
         const startDateStr = `${year}-${String(month).padStart(2, '0')}-01`;
         const endDateStr = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
+        // Lấy danh sách nhân sự biên chế + nhân sự tăng cường (Inbound) hiệu lực trong tháng
+        const {
+            combinedStaffList: staffList,
+            inboundWindows,
+            outboundWindows
+        } = await loadDeptStaffPoolWithAssignments({
+            ma_khoa,
+            startDateStr,
+            endDateStr,
+            isLeader,
+            user
+        });
+
+        const staffIds = staffList.map(s => s.id);
         const db = prisma as any;
 
-        // Lấy tất cả bản ghi chấm công trong tháng
-        const attendanceRecords = await db.staffAttendanceRecord.findMany({
+        // Lấy tất cả bản ghi chấm công trong tháng (sau đó tách rõ theo ma_khoa đang xem)
+        const allAttendanceRecords = await db.staffAttendanceRecord.findMany({
             where: {
                 staffId: { in: staffIds },
                 workDate: {
@@ -171,6 +147,7 @@ export async function GET(request: Request) {
                 dutyRecord: {
                     select: {
                         id: true,
+                        ma_khoa: true,
                         dutyDate: true,
                         dutyCode: true,
                         allowanceDays: true
@@ -178,9 +155,10 @@ export async function GET(request: Request) {
                 }
             }
         });
+        const attendanceRecords = allAttendanceRecords.filter((att: any) => att.ma_khoa === ma_khoa);
 
-        // Lấy tất cả bản ghi chấm trực trong tháng kèm theo thông tin các ngày đã nghỉ bù (compensations)
-        const dutyRecords = await db.staffDutyRecord.findMany({
+        // Lấy tất cả bản ghi chấm trực trong tháng (giữ bản toàn viện để khóa ngày trực chéo khoa, còn bản của khoa mới tính vào bảng trực khoa)
+        const allDutyRecords = await db.staffDutyRecord.findMany({
             where: {
                 staffId: { in: staffIds },
                 dutyDate: {
@@ -192,6 +170,7 @@ export async function GET(request: Request) {
                 compensations: {
                     select: {
                         id: true,
+                        ma_khoa: true,
                         workDate: true,
                         session: true,
                         value: true,
@@ -200,8 +179,9 @@ export async function GET(request: Request) {
                 }
             }
         });
+        const dutyRecords = allDutyRecords.filter((d: any) => d.ma_khoa === ma_khoa);
 
-        // Lấy tất cả các ca trực chưa nghỉ bù của cán bộ (bao gồm cả các tháng trước đến nay)
+        // Lấy tất cả các ca trực chưa nghỉ bù của cán bộ (bao gồm cả các tháng trước & liên khoa)
         const uncompensatedDutyRecords = await db.staffDutyRecord.findMany({
             where: {
                 staffId: { in: staffIds },
@@ -213,6 +193,7 @@ export async function GET(request: Request) {
             select: {
                 id: true,
                 staffId: true,
+                ma_khoa: true,
                 dutyDate: true,
                 dutyCode: true,
                 dutyType: true,
@@ -233,22 +214,26 @@ export async function GET(request: Request) {
                 }
                 const parts = d.dutyDate.split('-');
                 const shortDate = `${parts[2]}/${parts[1]}`;
+                const dutyDeptName = deptNameMap.get(d.ma_khoa) || d.ma_khoa;
+                const deptSuffix = d.ma_khoa !== ma_khoa ? ` · ${dutyDeptName}` : '';
                 uncompensatedByStaff[d.staffId].push({
                     id: d.id,
                     dutyDate: d.dutyDate,
                     dutyCode: d.dutyCode,
                     dutyType: d.dutyType,
+                    dutyDeptCode: d.ma_khoa,
+                    dutyDeptName,
                     allowanceDays: allowance,
                     compensatedDays: comp,
                     remainingDays: remaining,
                     shortDate,
-                    label: `${shortDate} (${d.dutyCode}: ${remaining}d)`
+                    label: `${shortDate} (${d.dutyCode}: ${remaining}d${deptSuffix})`
                 });
             }
         });
 
-        // Lấy dữ liệu Chấm Thêm Giờ (Overtime)
-        const overtimeRecords = await db.staffOvertimeRecord.findMany({
+        // Lấy dữ liệu Chấm Thêm Giờ (Overtime) thuộc khoa đang xem
+        const allOvertimeRecords = await db.staffOvertimeRecord.findMany({
             where: {
                 staffId: { in: staffIds },
                 workDate: {
@@ -257,6 +242,21 @@ export async function GET(request: Request) {
                 }
             }
         });
+        const overtimeRecords = allOvertimeRecords.filter((ot: any) => ot.ma_khoa === ma_khoa);
+
+        // Lấy bản ghi Độc hại của khoa để biết nhân sự Inbound đã có phát sinh dữ liệu Độc hại hay chưa
+        const hazardRecordsInDept = await db.staffHazardRecord.findMany({
+            where: {
+                staffId: { in: staffIds },
+                ma_khoa,
+                workDate: {
+                    gte: startDateStr,
+                    lte: endDateStr
+                }
+            },
+            select: { staffId: true }
+        });
+        const hazardStaffSet = new Set<string>(hazardRecordsInDept.map((h: any) => h.staffId));
 
         // Lấy trạng thái khóa sổ tháng
         const monthlyLocks = await db.staffMonthlyLock.findMany({
@@ -266,16 +266,24 @@ export async function GET(request: Request) {
             }
         });
 
-        // Lấy ghi chú chấm công tháng của cán bộ
+        // Lấy ghi chú chấm công tháng thuộc khoa đang xem
         const monthlyNotes = await db.staffMonthlyAttendanceNote.findMany({
             where: {
                 staffId: { in: staffIds },
+                ma_khoa,
                 monthYear
             }
         });
         const noteByStaff: Record<string, string> = {};
         monthlyNotes.forEach((mn: any) => {
             noteByStaff[mn.staffId] = mn.note;
+        });
+
+        // Nhóm tất cả ca trực theo staffId (bao gồm cả khoa khác) để kiểm tra khóa ngày trực chéo khoa
+        const allDutyRecordsByStaff: Record<string, any[]> = {};
+        allDutyRecords.forEach((d: any) => {
+            if (!allDutyRecordsByStaff[d.staffId]) allDutyRecordsByStaff[d.staffId] = [];
+            allDutyRecordsByStaff[d.staffId].push(d);
         });
 
         // Đánh dấu thêm các ngày có chấm công Lễ (L/Te) hoặc trực Lễ (L/Te)
@@ -359,6 +367,7 @@ export async function GET(request: Request) {
 
         // Lọc nhân sự theo quy tắc: Không hiển thị người đã nghỉ việc / chuyển công tác trước tháng này
         const eligibleStaffList = staffList.filter(st => {
+            if (st.__isInbound) return true;
             const hasAtt = Boolean(attendanceByStaffAndDay[st.id] && Object.keys(attendanceByStaffAndDay[st.id]).length > 0);
             const hasDuty = Boolean(dutyByStaffAndDay[st.id] && Object.keys(dutyByStaffAndDay[st.id]).length > 0);
             const hasRecord = hasAtt || hasDuty;
@@ -370,7 +379,30 @@ export async function GET(request: Request) {
         const staffData = eligibleStaffList.map((st, index) => {
             const attMap = attendanceByStaffAndDay[st.id] || {};
             const dMap = dutyByStaffAndDay[st.id] || {};
+            const otMap = overtimeByStaffAndDay[st.id] || {};
             const filterInfo = checkStaffAttendanceEligibility(st, year, month, true);
+
+            const isTransferredIn = Boolean(st.__isInbound);
+            const homeDeptCode = st.ma_khoa;
+            const homeDeptName = st.department?.ten_khoa || st.ma_khoa;
+            const assignMeta = computeStaffMonthAssignmentMeta({
+                staffId: st.id,
+                homeDeptCode,
+                homeDeptName,
+                isInbound: isTransferredIn,
+                year,
+                month,
+                daysInMonth,
+                ma_khoa,
+                inboundWindows,
+                outboundWindows,
+                allDutyRecordsForStaff: allDutyRecordsByStaff[st.id] || [],
+                hasAnyAttInDept: Object.keys(attMap).length > 0,
+                hasAnyDutyInDept: Object.keys(dMap).length > 0,
+                hasAnyOtInDept: Object.keys(otMap).length > 0,
+                hasAnyHazardInDept: hazardStaffSet.has(st.id),
+                deptNameMap
+            });
 
             // Tính công:
             // - Lương thời gian: x (1.0), Nb (1.0 hoặc 0.5), Nb/x (1.0), x/Nb (1.0), P (1.0), L (1.0), H (1.0)
@@ -490,7 +522,6 @@ export async function GET(request: Request) {
             const actualCompensatedDays = actualCompensatedRecords.reduce((acc, r) => acc + r.value, 0);
 
             // Tính làm thêm giờ (Overtime):
-            const otMap = overtimeByStaffAndDay[st.id] || {};
             let totalDayHours = 0;
             let totalNightHours = 0;
             for (let d = 1; d <= daysInMonth; d++) {
@@ -501,6 +532,9 @@ export async function GET(request: Request) {
                 }
             }
             const totalOvertimeHours = totalDayHours + totalNightHours;
+
+            const manualNote = noteByStaff[st.id] || '';
+            const combinedMonthlyNote = manualNote || assignMeta.autoAssignmentNote || '';
 
             return {
                 stt: index + 1,
@@ -521,10 +555,19 @@ export async function GET(request: Request) {
                 isResignedInMonth: filterInfo.isResignedInMonth,
                 resignedDay: filterInfo.resignedDay,
                 resignedStatus: filterInfo.resignedStatusName,
+                isTransferredIn,
+                homeDeptCode,
+                homeDeptName,
+                inboundWindows: assignMeta.inboundForStaff,
+                outboundWindows: assignMeta.outboundForStaff,
+                showOnTabs: assignMeta.showOnTabs,
+                dayLocks: assignMeta.dayLocks,
+                autoAssignmentNote: assignMeta.autoAssignmentNote,
                 attendanceMap: attMap,
                 dutyMap: dMap,
                 overtimeMap: otMap,
-                monthlyNote: noteByStaff[st.id] || '',
+                monthlyNote: combinedMonthlyNote,
+                manualMonthlyNote: manualNote,
                 attendanceSummary: {
                     luongThoiGian,
                     nghiKhongLuong,
@@ -576,16 +619,35 @@ export async function GET(request: Request) {
             totalOvertimeHours: staffData.reduce((acc, cur) => acc + (cur.overtimeSummary?.totalOvertimeHours || 0), 0),
         };
 
+        // Gom nhóm các QĐ có nhân sự khoa mình đang đi tăng cường (Outbound) để hiển thị banner nhắc nhở
+        const outboundMap = new Map<string, any>();
+        for (const w of outboundWindows) {
+            if (!outboundMap.has(w.decisionId)) {
+                outboundMap.set(w.decisionId, {
+                    decisionId: w.decisionId,
+                    decisionNumber: w.decisionNumber,
+                    title: w.title,
+                    assignmentType: w.assignmentType,
+                    targetDeptCode: w.targetDeptCode,
+                    targetDeptName: w.targetDeptName,
+                    startDate: w.startDate,
+                    endDate: w.endDate,
+                    unacknowledgedCount: w.homeDeptAckAt ? 0 : 1,
+                    staffNames: [w.staffName]
+                });
+            } else {
+                const entry = outboundMap.get(w.decisionId);
+                if (!w.homeDeptAckAt) entry.unacknowledgedCount += 1;
+                entry.staffNames.push(w.staffName);
+            }
+        }
+        const outboundDecisions = Array.from(outboundMap.values());
+        const pendingOutboundAckCount = outboundDecisions.reduce((acc, d) => acc + (d.unacknowledgedCount > 0 ? 1 : 0), 0);
+
         // Lấy tên khoa phòng hiện tại
         const department = await prisma.department.findUnique({
             where: { ma_khoa },
             select: { ten_khoa: true, ma_khoa: true }
-        });
-
-        // Lấy danh sách toàn bộ các khoa phòng trong bệnh viện
-        const allDepartments = await prisma.department.findMany({
-            select: { ma_khoa: true, ten_khoa: true },
-            orderBy: { ten_khoa: 'asc' }
         });
 
         return NextResponse.json({
@@ -600,6 +662,9 @@ export async function GET(request: Request) {
             daysInMonth,
             daysInfo,
             staffData,
+            outboundDecisions,
+            pendingOutboundAckCount,
+            inboundCount: staffData.filter(s => s.isTransferredIn).length,
             totalDeptAttendance,
             totalDeptDuty,
             totalDeptOvertime,

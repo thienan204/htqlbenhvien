@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { checkStaffAttendanceEligibility } from '@/lib/attendanceStaffFilter';
+import {
+    doesAssignmentAffectScope,
+    loadDeptStaffPoolWithAssignments,
+    resolveStaffDayOwnership,
+} from '../assignmentHelper';
 import dayjs from 'dayjs';
 
 export async function POST(request: Request) {
@@ -46,27 +51,42 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: `Tháng ${monthYear} đã bị khóa sổ bởi ${lock.lockedBy || 'Phòng TCCB'}. Không thể chỉnh sửa!` }, { status: 400 });
         }
 
-        // Lấy danh sách nhân viên trong khoa
-        const staffList = await prisma.staff.findMany({
-            where: { ma_khoa },
-            include: { trang_thai_ref: true },
-            orderBy: { ho_ten: 'asc' }
-        });
-
-        if (staffList.length === 0) {
-            return NextResponse.json({ error: 'Không tìm thấy nhân viên trong khoa phòng này' }, { status: 404 });
-        }
-
         const [yearStr, monthStr] = monthYear.split('-');
         const year = parseInt(yearStr, 10);
         const month = parseInt(monthStr, 10);
         const daysInMonth = dayjs(`${year}-${month}-01`).daysInMonth();
+        const startDateStr = `${yearStr}-${String(month).padStart(2, '0')}-01`;
+        const endDateStr = `${yearStr}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
-        // Lọc danh sách nhân viên hợp lệ (loại bỏ người đã nghỉ việc / chuyển công tác trước tháng này)
-        const eligibleStaffList = staffList.filter(st => {
+        // Lấy nhân sự biên chế + tăng cường (Inbound) & cửa sổ QĐ trong tháng
+        const {
+            combinedStaffList,
+            inboundWindows,
+            outboundWindows
+        } = await loadDeptStaffPoolWithAssignments({
+            ma_khoa,
+            startDateStr,
+            endDateStr,
+            isLeader: true,
+            user
+        });
+
+        const allRelevantWindows = [...inboundWindows, ...outboundWindows];
+
+        // Lọc nhân sự hợp lệ (chỉ lấy Inbound có phạm vi ATT / FULL_SECONDMENT)
+        const eligibleStaffList = combinedStaffList.filter(st => {
+            if (st.__isInbound) {
+                return inboundWindows.some(
+                    w => w.staffId === st.id && doesAssignmentAffectScope(w.assignmentType, 'ATTENDANCE')
+                );
+            }
             const filterInfo = checkStaffAttendanceEligibility(st, year, month, false);
             return filterInfo.shouldInclude;
         });
+
+        if (eligibleStaffList.length === 0) {
+            return NextResponse.json({ error: 'Không tìm thấy nhân viên hợp lệ trong khoa phòng này' }, { status: 404 });
+        }
 
         // Lấy cấu hình ngày Lễ & Ngày làm bù toàn viện
         let configHolidays: any[] = [];
@@ -120,6 +140,18 @@ export async function POST(request: Request) {
                     continue;
                 }
 
+                // Kiểm tra quyền sở hữu ngày công hành chính (bỏ qua ngày biệt phái sang khoa khác hoặc ngày ngoài QĐ tăng cường)
+                const ownership = resolveStaffDayOwnership({
+                    staffId: st.id,
+                    homeDeptCode: st.ma_khoa,
+                    dateStr,
+                    scope: 'ATTENDANCE',
+                    windows: allRelevantWindows
+                });
+                if (ownership.ownerDeptCode !== ma_khoa) {
+                    continue;
+                }
+
                 // Kiểm tra xem đã có bản ghi công chưa
                 const existing = await prisma.staffAttendanceRecord.findFirst({
                     where: {
@@ -133,17 +165,19 @@ export async function POST(request: Request) {
                     recordsToCreate.push({
                         staffId: st.id,
                         ma_khoa,
+                        assignmentDecisionId: ownership.window?.decisionId || null,
                         workDate: dateStr,
                         code: defaultCode,
                         session: 'FULL_DAY',
                         value: 1.0,
                         updatedBy: user.id
                     });
-                } else if (overwrite && ['X', '+'].includes(existing.code.trim().toUpperCase())) {
-                    // Nếu overwrite, chỉ cập nhật lại nếu công cũ là x hoặc +
-                    await prisma.staffAttendanceRecord.update({
+                } else if (overwrite && existing.ma_khoa === ma_khoa && ['X', '+'].includes(existing.code.trim().toUpperCase())) {
+                    // Nếu overwrite, chỉ cập nhật lại nếu công cũ thuộc đúng khoa này và là x hoặc +
+                    await (prisma as any).staffAttendanceRecord.update({
                         where: { id: existing.id },
                         data: {
+                            assignmentDecisionId: ownership.window?.decisionId || null,
                             code: defaultCode,
                             value: 1.0,
                             updatedBy: user.id

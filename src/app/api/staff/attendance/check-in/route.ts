@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { generateBlindIndex } from '@/lib/staffCrypto';
+import { resolveEffectiveAttendanceDeptForCheckIn } from '../assignmentHelper';
 
 const CONFIG_SLUG = 'hospital-attendance-config';
 
@@ -352,9 +353,14 @@ export async function POST(request: Request) {
                 }
             });
 
-            // Đồng bộ sang bảng chấm công toàn khoa: Đánh dấu ngày công '+' theo quy định
+            // Đồng bộ sang bảng chấm công theo đúng khoa hành chính hiệu lực (hỗ trợ QĐ tăng cường): Đánh dấu ngày công '+'
+            const effDept = await resolveEffectiveAttendanceDeptForCheckIn({
+                staffId: staff.id,
+                homeDeptCode: staff.ma_khoa,
+                dateStr: todayStr
+            });
             const attendanceCode = '+';
-            await prisma.staffAttendanceRecord.upsert({
+            await (prisma as any).staffAttendanceRecord.upsert({
                 where: {
                     staffId_workDate_session: {
                         staffId: staff.id,
@@ -363,13 +369,16 @@ export async function POST(request: Request) {
                     }
                 },
                 update: {
+                    ma_khoa: effDept.ma_khoa,
+                    assignmentDecisionId: effDept.assignmentDecisionId,
                     code: attendanceCode,
                     value: 1.0,
                     updatedBy: 'Tự chấm công'
                 },
                 create: {
                     staffId: staff.id,
-                    ma_khoa: staff.ma_khoa,
+                    ma_khoa: effDept.ma_khoa,
+                    assignmentDecisionId: effDept.assignmentDecisionId,
                     workDate: todayStr,
                     session: 'FULL_DAY',
                     code: attendanceCode,

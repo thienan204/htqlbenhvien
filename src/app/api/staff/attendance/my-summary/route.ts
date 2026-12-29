@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { getHospitalHolidayConfig, checkIsDayOff } from '../attendanceHelper';
+import { getActiveStaffAssignmentWindows } from '../assignmentHelper';
 
 export async function GET(request: Request) {
     try {
@@ -116,11 +117,25 @@ export async function GET(request: Request) {
             orderBy: { dutyDate: 'desc' }
         });
 
+        const allDepartments = await prisma.department.findMany({
+            select: { ma_khoa: true, ten_khoa: true }
+        });
+        const deptNameMap = new Map(allDepartments.map(d => [d.ma_khoa, d.ten_khoa]));
+
+        const assignmentWindows = await getActiveStaffAssignmentWindows({
+            staffId: targetStaffId,
+            rangeStart: startDateStr,
+            rangeEnd: endDateStr
+        });
+
         const activeDutiesQuota = pendingDuties.map(d => {
             const allowance = d.allowanceDays || 1.0;
             const comp = d.compensatedDays || 0.0;
+            const deptName = deptNameMap.get(d.ma_khoa) || d.ma_khoa;
             return {
                 id: d.id,
+                ma_khoa: d.ma_khoa,
+                ten_khoa: deptName,
                 dutyDate: d.dutyDate,
                 dutyCode: d.dutyCode,
                 dutyType: d.dutyType,
@@ -193,8 +208,8 @@ export async function GET(request: Request) {
                 day: d,
                 dateStr,
                 dayOfWeek: dateObj.getDay(),
-                attendance: att || null,
-                duty: duty || null
+                attendance: att ? { ...att, ten_khoa: deptNameMap.get(att.ma_khoa) || att.ma_khoa } : null,
+                duty: duty ? { ...duty, ten_khoa: deptNameMap.get(duty.ma_khoa) || duty.ma_khoa } : null
             };
         }
 
@@ -212,6 +227,7 @@ export async function GET(request: Request) {
             monthYear,
             daysInMonth,
             dailyMap,
+            assignmentWindows,
             activeDutiesQuota, // Quỹ các ca trực chưa nghỉ bù
             kpiSummary: {
                 luongThoiGian,

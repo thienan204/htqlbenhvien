@@ -4,7 +4,7 @@ import React from 'react';
 import dayjs from 'dayjs';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Card, Tabs, Select, DatePicker, Input, Button, Tag, Dropdown, Tooltip, Alert, Popconfirm, message, Modal, Radio, type MenuProps } from 'antd';
+import { Card, Tabs, Select, DatePicker, Input, Button, Tag, Dropdown, Tooltip, Alert, Popconfirm, message, Modal, Radio, Badge, type MenuProps } from 'antd';
 import {
     ScheduleOutlined,
     CalendarOutlined,
@@ -22,7 +22,8 @@ import {
     SettingOutlined,
     ExperimentOutlined,
     CloudSyncOutlined,
-    SaveOutlined
+    SaveOutlined,
+    SolutionOutlined
 } from '@ant-design/icons';
 import { AttendanceProvider, useAttendance } from './AttendanceContext';
 import { NoteEditModal } from './_components/NoteEditModal';
@@ -61,10 +62,18 @@ const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ childr
         if (pathname.includes('/compensatory')) return 'SO_NGHI_BU';
         if (pathname.includes('/overtime')) return 'CHAM_THEM_GIO';
         if (pathname.includes('/hazard')) return 'CHAM_DOC_HAI';
+        if (pathname.includes('/assignments')) return 'QUYET_DINH';
         return 'CHAM_CONG';
     }, [pathname]);
 
-    const canManageAllDepts = user?.role === 'ADMIN' || !user?.ma_khoa;
+    const userMaKhoaUpper = (user?.ma_khoa || '').toUpperCase();
+    const isTccbOrDirector = Boolean(
+        user?.role === 'TCCB' ||
+        ['TCCB', 'TC_CB', 'P02'].includes(userMaKhoaUpper) ||
+        user?.userLevel === 'LEVEL_1_BGD' ||
+        user?.isDirector
+    );
+    const canManageAllDepts = user?.role === 'ADMIN' || isTccbOrDirector || !user?.ma_khoa;
 
     // Chuyển tab liên kết URL
     const handleTabChange = (key: string) => {
@@ -73,6 +82,7 @@ const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ childr
         else if (key === 'SO_NGHI_BU') router.push('/staff/attendance/compensatory');
         else if (key === 'CHAM_THEM_GIO') router.push('/staff/attendance/overtime');
         else if (key === 'CHAM_DOC_HAI') router.push('/staff/attendance/hazard');
+        else if (key === 'QUYET_DINH') router.push('/staff/attendance/assignments');
     };
 
     const getBasePath = () => {
@@ -420,6 +430,26 @@ const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ childr
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                        {/* Nút Quản Lý Quyết Định Tăng Cường / Biệt Phái (Chuyển nhanh sang Tab 6) */}
+                        <Badge count={matrixData?.pendingOutboundAckCount || 0} size="small" offset={[-4, 2]}>
+                            <Button
+                                icon={<SolutionOutlined className="text-indigo-600" />}
+                                onClick={() => {
+                                    const targetTab = (matrixData?.pendingOutboundAckCount || 0) > 0 ? '?tab=OUTBOUND' : '';
+                                    router.push(`/staff/attendance/assignments${targetTab}`);
+                                }}
+                                className="font-semibold text-indigo-700 border-indigo-300 bg-indigo-50/60 hover:bg-indigo-100"
+                                title="Mở Tab Danh sách Quyết định điều động / tăng cường"
+                            >
+                                📋 QĐ Tăng Cường
+                                {(matrixData?.inboundCount || 0) > 0 && (
+                                    <Tag color="blue" className="ml-1.5 mr-0 text-[10px] px-1 py-0 leading-4 font-bold">
+                                        +{matrixData?.inboundCount}
+                                    </Tag>
+                                )}
+                            </Button>
+                        </Badge>
+
                         {/* Nút Chấm Nhanh & Khởi Tạo Công (Chỉ Lãnh đạo có quyền chấm công mới hiển thị) */}
                         {canEditCurrentDept && (
                             <>
@@ -560,6 +590,43 @@ const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ childr
                 </div>
             </div>
 
+            {/* Thông báo nhắc Khoa gốc đối soát nhân sự vừa được điều động đi tăng cường */}
+            {(matrixData?.pendingOutboundAckCount ?? 0) > 0 && (
+                <Alert
+                    type="warning"
+                    showIcon
+                    title={
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-amber-900">
+                                Có {matrixData?.pendingOutboundAckCount} Quyết định điều động / tăng cường mới liên quan đến cán bộ khoa mình!
+                            </span>
+                            <Button
+                                size="small"
+                                type="primary"
+                                onClick={() => {
+                                    router.push('/staff/attendance/assignments?tab=OUTBOUND');
+                                }}
+                                className="bg-amber-600 hover:bg-amber-500 font-semibold text-xs"
+                            >
+                                Xem & Xác nhận QĐ
+                            </Button>
+                        </div>
+                    }
+                    description={
+                        <div className="text-xs text-slate-700 space-y-0.5 mt-1">
+                            {(matrixData?.outboundDecisions || [])
+                                .filter(d => d.unacknowledgedCount > 0)
+                                .map(d => (
+                                    <div key={d.decisionId}>
+                                        • QĐ <b>{d.decisionNumber}</b> ({d.startDate} → {d.endDate}) đến <b>{d.targetDeptName}</b>: {d.staffNames.join(', ')}
+                                    </div>
+                                ))}
+                        </div>
+                    }
+                    className="mb-4 border-amber-300"
+                />
+            )}
+
             {/* Thông báo hướng dẫn nhanh */}
             {showGuide && (
                 <Alert
@@ -628,6 +695,18 @@ const AttendanceLayoutInner: React.FC<{ children: React.ReactNode }> = ({ childr
                             label: (
                                 <span className="font-semibold px-2">
                                     <ExperimentOutlined /> 5. Bảng Chấm Độc Hại (Bồi Dưỡng Hiện Vật)
+                                </span>
+                            ),
+                            children: null
+                        },
+                        {
+                            key: 'QUYET_DINH',
+                            label: (
+                                <span className="font-semibold px-2 flex items-center gap-1.5">
+                                    <SolutionOutlined /> 6. Danh Sách Quyết Định
+                                    {(matrixData?.pendingOutboundAckCount || 0) > 0 && (
+                                        <Badge count={matrixData?.pendingOutboundAckCount} size="small" />
+                                    )}
                                 </span>
                             ),
                             children: null

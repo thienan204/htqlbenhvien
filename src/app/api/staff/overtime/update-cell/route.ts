@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
+import { checkCellAssignmentAndLockPermission } from '@/app/api/staff/attendance/assignmentHelper';
 import dayjs from 'dayjs';
 
 export async function POST(request: Request) {
@@ -24,20 +25,17 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Thiếu thông tin cán bộ hoặc ngày (staffId, date)' }, { status: 400 });
         }
 
-        // 1. Kiểm tra khóa sổ tháng
-        const monthYearStr = date.substring(0, 7);
-        const lock = await prisma.staffMonthlyLock.findFirst({
-            where: {
-                ma_khoa,
-                monthYear: monthYearStr,
-                sheetType: 'CHAM_CONG',
-                isLocked: true
-            }
+        // 1. Kiểm tra phân quyền, phạm vi QĐ tăng cường và khóa sổ tháng
+        const actingDeptCode = ma_khoa || user.ma_khoa || 'KP046';
+        const otPerm = await checkCellAssignmentAndLockPermission({
+            user,
+            actingDeptCode,
+            staffId,
+            dateStr: date,
+            scope: 'OVERTIME',
         });
-        if (lock) {
-            return NextResponse.json({
-                error: `Bảng công tháng ${monthYearStr} của khoa này đã bị khóa sổ bởi ${lock.lockedBy || 'quản trị viên'}!`
-            }, { status: 403 });
+        if (!otPerm.allowed) {
+            return NextResponse.json({ error: otPerm.error }, { status: otPerm.status });
         }
 
         const parsedDayHours = Math.max(0, parseFloat(String(dayHours)) || 0);
@@ -49,7 +47,8 @@ export async function POST(request: Request) {
             await prisma.staffOvertimeRecord.deleteMany({
                 where: {
                     staffId,
-                    workDate: date
+                    workDate: date,
+                    ma_khoa: otPerm.ownerDeptCode
                 }
             });
             return NextResponse.json({
@@ -98,7 +97,7 @@ export async function POST(request: Request) {
         }
 
         // 5. CẬP NHẬT HOẶC TẠO MỚI BẢN GHI LÀM THÊM GIỜ
-        const record = await prisma.staffOvertimeRecord.upsert({
+        const record = await (prisma as any).staffOvertimeRecord.upsert({
             where: {
                 staffId_workDate: {
                     staffId,
@@ -106,7 +105,8 @@ export async function POST(request: Request) {
                 }
             },
             update: {
-                ma_khoa,
+                ma_khoa: otPerm.ownerDeptCode,
+                assignmentDecisionId: otPerm.assignmentDecisionId,
                 dayHours: parsedDayHours,
                 nightHours: parsedNightHours,
                 totalHours: total,
@@ -115,7 +115,8 @@ export async function POST(request: Request) {
             },
             create: {
                 staffId,
-                ma_khoa,
+                ma_khoa: otPerm.ownerDeptCode,
+                assignmentDecisionId: otPerm.assignmentDecisionId,
                 workDate: date,
                 dayHours: parsedDayHours,
                 nightHours: parsedNightHours,

@@ -3,6 +3,10 @@ import prisma from '@/lib/prisma';
 import { getCurrentUserFromRequest } from '@/actions/auth';
 import { getVietnamTimeParts, getCurrentHospitalShift, getActiveDutyDate, isHalfDayWorkingNow, HospitalShiftConfig, computeStaffAvailabilityStatus } from '@/lib/shiftUtils';
 import { getHospitalHolidayConfig, checkIsDayOff, cleanSpuriousDayOffAttendance } from '../attendanceHelper';
+import {
+    checkCellAssignmentAndLockPermission,
+    resolveEffectiveAttendanceDeptForCheckIn,
+} from '../assignmentHelper';
 
 async function syncStaffAvailability(staffId: string) {
     try {
@@ -158,9 +162,21 @@ export async function POST(request: Request) {
 
         const vnTime = getVietnamTimeParts();
         const todayStr = vnTime.dateStr;
+        const actingDeptCode = ma_khoa || user.ma_khoa || 'KP046';
 
         // 1. XỬ LÝ CHẤM TRỰC (DUTY)
         if (type === 'DUTY') {
+            const dutyPerm = await checkCellAssignmentAndLockPermission({
+                user,
+                actingDeptCode,
+                staffId,
+                dateStr: date,
+                scope: 'DUTY',
+            });
+            if (!dutyPerm.allowed) {
+                return NextResponse.json({ error: dutyPerm.error }, { status: dutyPerm.status });
+            }
+
             const { holidays, makeupWorkdays } = await getHospitalHolidayConfig();
             const { isDayOff } = checkIsDayOff(date, holidays, makeupWorkdays);
 
@@ -206,26 +222,29 @@ export async function POST(request: Request) {
 
             const allowanceDays = (cleanDutyCode === 'L' || cleanDutyCode === 'TE') ? 2.0 : (cleanDutyCode === 'TT' ? 0.0 : 1.0);
 
-            const updatedDuty = await prisma.staffDutyRecord.upsert({
+            const updatedDuty = await (prisma as any).staffDutyRecord.upsert({
                 where: {
                     staffId_dutyDate: { staffId, dutyDate: date }
                 },
                 update: {
+                    ma_khoa: dutyPerm.ownerDeptCode,
                     dutyCode: cleanDutyCode,
                     dutyType: resolvedDutyType,
                     allowanceDays,
+                    assignmentDecisionId: dutyPerm.assignmentDecisionId,
                     note: note || null,
                     updatedBy: user.id
                 },
                 create: {
                     staffId,
-                    ma_khoa: ma_khoa || 'KP046',
+                    ma_khoa: dutyPerm.ownerDeptCode,
                     dutyDate: date,
                     dutyCode: cleanDutyCode,
                     dutyType: resolvedDutyType,
                     allowanceDays,
                     compensatedDays: 0.0,
                     isFullyCompensated: false,
+                    assignmentDecisionId: dutyPerm.assignmentDecisionId,
                     note: note || null,
                     updatedBy: user.id
                 }
@@ -233,30 +252,36 @@ export async function POST(request: Request) {
 
             // TỰ ĐỘNG ĐỒNG BỘ CÔNG:
             // NGUYÊN TẮC: Ngày nghỉ (Thứ 7, CN không làm bù hoặc Ngày Lễ/Tết) KHÔNG tính công hành chính.
-            // Cán bộ trực chỉ hưởng chế độ trực và quỹ nghỉ bù (Nb).
+            // Nếu trực tăng cường (DUTY_ONLY) ở khoa khác, KHÔNG tự tạo công hành chính về khoa trực!
             if (isDayOff) {
-                // Tự động dọn dẹp bản ghi công '+' trên ngày nghỉ nếu có
                 await cleanSpuriousDayOffAttendance(staffId, date);
             } else {
-                // Chỉ tự động tạo công '+' vào ngày làm việc hành chính (Thứ 2 - Thứ 6 hoặc ngày làm bù)
                 try {
-                    const existingAtt = await prisma.staffAttendanceRecord.findFirst({
-                        where: { staffId, workDate: date }
+                    const attRouting = await resolveEffectiveAttendanceDeptForCheckIn({
+                        staffId,
+                        homeDeptCode: dutyPerm.staffHomeDeptCode,
+                        dateStr: date,
                     });
-
-                    if (!existingAtt) {
-                        const defaultWorkCode = '+';
-                        await prisma.staffAttendanceRecord.create({
-                            data: {
-                                staffId,
-                                ma_khoa: ma_khoa || 'KP046',
-                                workDate: date,
-                                code: defaultWorkCode,
-                                session: 'FULL_DAY',
-                                value: 1.0,
-                                updatedBy: user.id
-                            }
+                    if (attRouting.ma_khoa === dutyPerm.ownerDeptCode) {
+                        const existingAtt = await prisma.staffAttendanceRecord.findFirst({
+                            where: { staffId, workDate: date }
                         });
+
+                        if (!existingAtt) {
+                            const defaultWorkCode = '+';
+                            await (prisma as any).staffAttendanceRecord.create({
+                                data: {
+                                    staffId,
+                                    ma_khoa: attRouting.ma_khoa,
+                                    assignmentDecisionId: attRouting.assignmentDecisionId,
+                                    workDate: date,
+                                    code: defaultWorkCode,
+                                    session: 'FULL_DAY',
+                                    value: 1.0,
+                                    updatedBy: user.id
+                                }
+                            });
+                        }
                     }
                 } catch (errAtt) {
                     console.error('Lỗi tự động tạo công đi làm khi chấm trực:', errAtt);
@@ -289,6 +314,17 @@ export async function POST(request: Request) {
 
         // 2. XỬ LÝ CHẤM CÔNG (ATTENDANCE)
         if (type === 'ATTENDANCE') {
+            const attPerm = await checkCellAssignmentAndLockPermission({
+                user,
+                actingDeptCode,
+                staffId,
+                dateStr: date,
+                scope: 'ATTENDANCE',
+            });
+            if (!attPerm.allowed) {
+                return NextResponse.json({ error: attPerm.error }, { status: attPerm.status });
+            }
+
             const cleanCode = (code || '').trim().toUpperCase();
 
             // Lấy tất cả bản ghi chấm công hiện tại của ngày này (để xử lý trọn vẹn cả ngày lẫn nửa ngày)
@@ -407,14 +443,16 @@ export async function POST(request: Request) {
             const oldDutyRecordId = existingAttendance?.dutyRecordId;
 
             if (existingAttendance) {
-                updatedAttendance = await prisma.staffAttendanceRecord.update({
+                updatedAttendance = await (prisma as any).staffAttendanceRecord.update({
                     where: { id: existingAttendance.id },
                     data: {
+                        ma_khoa: attPerm.ownerDeptCode,
                         code: formattedCode,
                         session: finalSession,
                         secondaryCode: finalSecondaryCode,
                         value: finalValue,
                         dutyRecordId: isNb ? finalDutyRecordId : null,
+                        assignmentDecisionId: attPerm.assignmentDecisionId,
                         note: note || null,
                         updatedBy: user.id
                     }
@@ -431,16 +469,17 @@ export async function POST(request: Request) {
                     });
                 }
             } else {
-                updatedAttendance = await prisma.staffAttendanceRecord.create({
+                updatedAttendance = await (prisma as any).staffAttendanceRecord.create({
                     data: {
                         staffId,
-                        ma_khoa: ma_khoa || 'KP046',
+                        ma_khoa: attPerm.ownerDeptCode,
                         workDate: date,
                         code: formattedCode,
                         session: finalSession,
                         secondaryCode: finalSecondaryCode,
                         value: finalValue,
                         dutyRecordId: isNb ? finalDutyRecordId : null,
+                        assignmentDecisionId: attPerm.assignmentDecisionId,
                         note: note || null,
                         updatedBy: user.id
                     }

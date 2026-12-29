@@ -35,6 +35,31 @@ export interface StaffMatrixData {
     isResignedInMonth?: boolean;
     resignedDay?: number;
     resignedStatus?: string;
+    isTransferredIn?: boolean;
+    homeDeptCode?: string;
+    homeDeptName?: string;
+    inboundWindows?: any[];
+    outboundWindows?: any[];
+    showOnTabs?: {
+        ATTENDANCE: boolean;
+        DUTY: boolean;
+        COMPENSATORY: boolean;
+        OVERTIME: boolean;
+        HAZARD: boolean;
+    };
+    dayLocks?: Record<number, {
+        attBlockedBy?: string;
+        attBlockedDept?: string;
+        attBlockedDecisionNumber?: string;
+        attBlockedType?: string;
+        dutyBlockedBy?: string;
+        dutyBlockedDept?: string;
+        dutyBlockedDecisionNumber?: string;
+        outsideAttInbound?: boolean;
+        outsideDutyInbound?: boolean;
+    }>;
+    autoAssignmentNote?: string;
+    manualMonthlyNote?: string;
     attendanceMap: Record<number, any>;
     dutyMap: Record<number, any>;
     overtimeMap: Record<number, any>;
@@ -116,6 +141,20 @@ export interface AttendanceMatrixResponse {
         totalOvertimeHours: number;
     };
     lockMap: Record<string, any>;
+    outboundDecisions?: Array<{
+        decisionId: string;
+        decisionNumber: string;
+        title: string;
+        assignmentType: string;
+        targetDeptCode: string;
+        targetDeptName: string;
+        startDate: string;
+        endDate: string;
+        unacknowledgedCount: number;
+        staffNames: string[];
+    }>;
+    pendingOutboundAckCount?: number;
+    inboundCount?: number;
 }
 
 export const removeVietnameseTones = (str: string): string => {
@@ -187,7 +226,8 @@ export const AttendanceProvider: React.FC<{ children: ReactNode }> = ({ children
     // Xác định người dùng có phải Lãnh đạo khoa/phòng hay không
     const isLeader = useMemo(() => {
         if (!user) return false;
-        if (user.role === 'ADMIN' || user.role === 'TCCB') return true;
+        const maKhoa = (user.ma_khoa || '').toUpperCase();
+        if (user.role === 'ADMIN' || user.role === 'TCCB' || ['TCCB', 'TC_CB', 'P02'].includes(maKhoa)) return true;
         if (user.userLevel === 'LEVEL_1_BGD' || user.userLevel === 'LEVEL_2_LEADER') return true;
         if (user.isDeptLeader || user.isManager) return true;
         const cv = (user.chuc_vu || user.chuc_vu_code || '').toLowerCase();
@@ -197,7 +237,9 @@ export const AttendanceProvider: React.FC<{ children: ReactNode }> = ({ children
 
     // Khởi tạo khoa phòng theo user
     useEffect(() => {
-        if (user?.ma_khoa && user.role !== 'ADMIN') {
+        const maKhoa = (user?.ma_khoa || '').toUpperCase();
+        const isTccb = user?.role === 'TCCB' || ['TCCB', 'TC_CB', 'P02'].includes(maKhoa);
+        if (user?.ma_khoa && user.role !== 'ADMIN' && !isTccb) {
             setSelectedDept(user.ma_khoa);
         }
     }, [user?.ma_khoa, user?.role]);
@@ -205,7 +247,8 @@ export const AttendanceProvider: React.FC<{ children: ReactNode }> = ({ children
     // Quyền chỉnh sửa khoa phòng: BẮT BUỘC là Lãnh đạo (hoặc Admin/TCCB) và đúng khoa mình phụ trách
     const canEditCurrentDept = useMemo(() => {
         if (!user || !isLeader) return false;
-        if (user.role === 'ADMIN' || user.role === 'TCCB') return true;
+        const maKhoa = (user.ma_khoa || '').toUpperCase();
+        if (user.role === 'ADMIN' || user.role === 'TCCB' || ['TCCB', 'TC_CB', 'P02'].includes(maKhoa)) return true;
         if (!user.ma_khoa) return false;
         return user.ma_khoa === selectedDept;
     }, [user, isLeader, selectedDept]);

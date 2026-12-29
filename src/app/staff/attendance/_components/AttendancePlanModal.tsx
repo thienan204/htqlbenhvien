@@ -5,6 +5,7 @@ import { Modal, Form, Select, DatePicker, Checkbox, Button, message, Space, Tag 
 import { CalendarOutlined, CheckCircleOutlined, UsergroupAddOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import { useAttendance } from '../AttendanceContext';
+import { isStaffFullyTransferredOutOnTab } from './AssignmentStaffTag';
 
 const { RangePicker } = DatePicker;
 
@@ -36,7 +37,17 @@ export const AttendancePlanModal: React.FC<AttendancePlanModalProps> = ({ open, 
     const [loading, setLoading] = useState(false);
     const [selectAllStaff, setSelectAllStaff] = useState(false);
 
-    const staffList = matrixData?.staffData || [];
+    const rawStaffList = matrixData?.staffData || [];
+    const daysInMonth = matrixData?.daysInMonth || matrixData?.daysInfo?.length || 0;
+    const staffList = React.useMemo(
+        () =>
+            rawStaffList.filter(
+                s =>
+                    (!s.isTransferredIn || s.showOnTabs?.ATTENDANCE !== false) &&
+                    !isStaffFullyTransferredOutOnTab(s, 'ATTENDANCE', daysInMonth)
+            ),
+        [rawStaffList, daysInMonth]
+    );
     const watchedCode = Form.useWatch('code', form);
     const isNb = watchedCode === 'Nb' || watchedCode === 'Nb/2';
 
@@ -269,9 +280,11 @@ export const AttendancePlanModal: React.FC<AttendancePlanModalProps> = ({ open, 
                                     remDays > 0 ? ` (Quỹ bù: ${remDays}d)` : ''
                                 );
 
+                                const inboundLabel = s.isTransferredIn ? ` [Tăng cường từ ${s.homeDeptName || s.homeDeptCode}]` : '';
+
                                 return {
                                     value: s.staffId,
-                                    label: `${s.ho_ten} (${s.ma_nv || 'Chưa có mã'})${s.chuc_vu ? ` - ${s.chuc_vu}` : ''}${dutyTag}`,
+                                    label: `${s.ho_ten} (${s.ma_nv || 'Chưa có mã'})${s.chuc_vu ? ` - ${s.chuc_vu}` : ''}${inboundLabel}${dutyTag}`,
                                     disabled: isDisabled
                                 };
                             })}

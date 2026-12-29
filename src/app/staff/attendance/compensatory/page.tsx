@@ -1,14 +1,22 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { Table, Tag, Button, Tooltip, Popover } from 'antd';
 import { CalendarOutlined, InfoCircleOutlined, CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import { useRouter } from 'next/navigation';
 import { useAttendance, StaffMatrixData } from '../AttendanceContext';
+import { AssignmentStaffTag, AssignmentTabFilterBar, computeAssignmentTabFilter } from '../_components/AssignmentStaffTag';
 
 export default function CompensatoryLedgerPage() {
     const router = useRouter();
     const { filteredStaffData, loading, matrixData, searchText } = useAttendance();
+    const [showOtherAssignments, setShowOtherAssignments] = useState(false);
+
+    const { visibleStaffList, totalInbound, relevantInbound, hiddenOtherCount } = computeAssignmentTabFilter(
+        filteredStaffData,
+        'COMPENSATORY',
+        showOtherAssignments
+    );
 
     const columns = [
         {
@@ -29,6 +37,7 @@ export default function CompensatoryLedgerPage() {
                     <div className="py-0.5">
                         <span className="font-semibold text-slate-800 block leading-tight">{name}</span>
                         {hasPosition && <div className="text-[11px] text-blue-700 font-semibold mt-0.5 leading-none">{record.chuc_vu}</div>}
+                        <AssignmentStaffTag record={record} />
                     </div>
                 );
             }
@@ -182,7 +191,7 @@ export default function CompensatoryLedgerPage() {
                                                 <span>Ngày {formattedDate}</span>
                                             </div>
                                             <div className="text-[10px] text-slate-300 mt-0.5">
-                                                {typeLabel} (Hạn mức: {item.allowanceDays}d - Đã bù: {item.compensatedDays}d)
+                                                {typeLabel}{(item as any).dutyDeptName ? ` · ${(item as any).dutyDeptName}` : ''} (Hạn mức: {item.allowanceDays}d - Đã bù: {item.compensatedDays}d)
                                             </div>
                                         </div>
                                         <div className="text-right shrink-0">
@@ -238,13 +247,21 @@ export default function CompensatoryLedgerPage() {
                     Bảng đối soát quỹ ngày trực và số ngày đã nghỉ bù của từng cán bộ trong tháng. Bấm vào ô còn dư để xem chi tiết các ca trực cụ thể chưa nghỉ bù.
                 </p>
                 <span className="text-xs text-slate-500 shrink-0">
-                    Quân số: <b className="text-slate-800">{filteredStaffData.length}</b>
+                    Quân số: <b className="text-slate-800">{visibleStaffList.length}</b>
                     {searchText.trim() && <span className="text-blue-600 font-semibold ml-1">(Lọc từ {matrixData?.staffData?.length || 0})</span>} cán bộ
                 </span>
             </div>
+            <AssignmentTabFilterBar
+                totalInbound={totalInbound}
+                relevantInbound={relevantInbound}
+                hiddenOtherCount={hiddenOtherCount}
+                showOtherAssignments={showOtherAssignments}
+                onToggleOtherAssignments={setShowOtherAssignments}
+                tabLabel="Sổ Đối Soát Nghỉ Bù"
+            />
             <Table
                 columns={columns}
-                dataSource={filteredStaffData}
+                dataSource={visibleStaffList}
                 rowKey="staffId"
                 loading={loading}
                 pagination={false}

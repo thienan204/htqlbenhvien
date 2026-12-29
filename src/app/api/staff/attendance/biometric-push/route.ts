@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { generateBlindIndex } from '@/lib/staffCrypto';
+import { resolveEffectiveAttendanceDeptForCheckIn } from '../assignmentHelper';
 
 const CONFIG_SLUG = 'hospital-attendance-config';
 
@@ -261,9 +262,14 @@ export async function POST(request: Request) {
                         }
                     });
 
-                    // 4. Đồng bộ ngày công vào Bảng Chấm Công:
-                    // YÊU CẦU: Ghi dấu '+' (thay vì 'x') theo yêu cầu của user
-                    await prisma.staffAttendanceRecord.upsert({
+                    // 4. Đồng bộ ngày công vào Bảng Chấm Công theo đúng khoa làm hành chính thực tế (hỗ trợ QĐ tăng cường):
+                    const effDept = await resolveEffectiveAttendanceDeptForCheckIn({
+                        staffId: staff.id,
+                        homeDeptCode: staff.ma_khoa,
+                        dateStr: log.workDate
+                    });
+
+                    await (prisma as any).staffAttendanceRecord.upsert({
                         where: {
                             staffId_workDate_session: {
                                 staffId: staff.id,
@@ -272,13 +278,16 @@ export async function POST(request: Request) {
                             }
                         },
                         update: {
+                            ma_khoa: effDept.ma_khoa,
+                            assignmentDecisionId: effDept.assignmentDecisionId,
                             code: '+', // Đổi dấu x thành + theo yêu cầu của user
                             value: 1.0,
                             updatedBy: 'ZKTeco Vân tay'
                         },
                         create: {
                             staffId: staff.id,
-                            ma_khoa: staff.ma_khoa,
+                            ma_khoa: effDept.ma_khoa,
+                            assignmentDecisionId: effDept.assignmentDecisionId,
                             workDate: log.workDate,
                             session: 'FULL_DAY',
                             code: '+', // Đổi dấu x thành + theo yêu cầu của user

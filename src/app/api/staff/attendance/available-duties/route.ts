@@ -26,31 +26,38 @@ export async function GET(request: Request) {
             whereClause.dutyDate = { lte: beforeDate };
         }
 
-        const duties = await prisma.staffDutyRecord.findMany({
-            where: whereClause,
-            orderBy: {
-                dutyDate: 'desc'
-            },
-            include: {
-                compensations: {
-                    select: {
-                        id: true,
-                        workDate: true,
-                        session: true,
-                        value: true,
-                        code: true
+        const [duties, allDepts] = await Promise.all([
+            prisma.staffDutyRecord.findMany({
+                where: whereClause,
+                orderBy: {
+                    dutyDate: 'desc'
+                },
+                include: {
+                    compensations: {
+                        select: {
+                            id: true,
+                            workDate: true,
+                            session: true,
+                            value: true,
+                            code: true
+                        }
                     }
                 }
-            }
-        });
+            }),
+            prisma.department.findMany({
+                select: { ma_khoa: true, ten_khoa: true }
+            })
+        ]);
+        const deptNameMap = new Map(allDepts.map(d => [d.ma_khoa, d.ten_khoa]));
 
         // Tính số ngày còn lại của từng ca trực
         const formatted = duties.map(d => {
             const allowance = d.allowanceDays || 1.0;
             const compensated = d.compensatedDays || 0.0;
             const remaining = Math.max(0, allowance - compensated);
+            const deptName = deptNameMap.get(d.ma_khoa) || d.ma_khoa;
 
-            let label = `Trực ngày ${d.dutyDate} (Ca ${d.dutyCode})`;
+            let label = `Trực ngày ${d.dutyDate} (Ca ${d.dutyCode} · ${deptName})`;
             if (d.dutyCode === 'L' || d.dutyCode === 'TE') {
                 label += ` [Trực Lễ/Tết - Định mức: ${allowance} ngày]`;
             } else {
@@ -60,6 +67,8 @@ export async function GET(request: Request) {
 
             return {
                 id: d.id,
+                ma_khoa: d.ma_khoa,
+                dutyDeptName: deptName,
                 dutyDate: d.dutyDate,
                 dutyCode: d.dutyCode,
                 dutyType: d.dutyType,

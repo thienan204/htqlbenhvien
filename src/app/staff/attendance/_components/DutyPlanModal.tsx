@@ -39,7 +39,11 @@ export const DutyPlanModal: React.FC<DutyPlanModalProps> = ({ open, onClose }) =
     const [loading, setLoading] = useState(false);
     const [selectAllStaff, setSelectAllStaff] = useState(false);
 
-    const staffList = matrixData?.staffData || [];
+    const rawStaffList = matrixData?.staffData || [];
+    const staffList = React.useMemo(
+        () => rawStaffList.filter(s => !s.isTransferredIn || s.showOnTabs?.DUTY !== false),
+        [rawStaffList]
+    );
 
     // Tự động gán mặc định khi mở modal
     useEffect(() => {
@@ -270,9 +274,10 @@ export const DutyPlanModal: React.FC<DutyPlanModalProps> = ({ open, onClose }) =
                             }
                             options={staffList.map(s => {
                                 const currentDuties = s.dutySummary?.tongSo || 0;
+                                const inboundLabel = s.isTransferredIn ? ` [Tăng cường từ ${s.homeDeptName || s.homeDeptCode}]` : '';
                                 return {
                                     value: s.staffId,
-                                    label: `${s.ho_ten} (${s.ma_nv || 'Chưa có mã'})${s.chuc_vu ? ` - ${s.chuc_vu}` : ''} [Đã có ${currentDuties} ca trực]`
+                                    label: `${s.ho_ten} (${s.ma_nv || 'Chưa có mã'})${s.chuc_vu ? ` - ${s.chuc_vu}` : ''}${inboundLabel} [Đã có ${currentDuties} ca trực]`
                                 };
                             })}
                         />

@@ -6,6 +6,7 @@ import { EditOutlined, CalendarOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useAttendance, StaffMatrixData } from './AttendanceContext';
 import { AttendancePlanModal } from './_components/AttendancePlanModal';
+import { AssignmentStaffTag, AssignmentTabFilterBar, computeAssignmentTabFilter, FullMonthOutboundToggleCheckbox } from './_components/AssignmentStaffTag';
 import { useScrollToTargetDay } from './_components/useScrollToTargetDay';
 
 interface AttendanceOptionButtonProps {
@@ -265,10 +266,10 @@ function AttendanceCellPopoverContent({
                                 placeholder="-- Chọn ngày trực cần bù --"
                                 options={fullDutyList.map(u => {
                                     const typeText = u.dutyCode === 'C' ? 'T7/CN' : (u.dutyCode === 'L' || u.dutyCode === 'TE') ? 'Lễ/Tết' : 'Thường';
-                                    const isCurrentActive = u.id === currentDutyRecordId;
+                                    const deptPart = u.dutyDeptName ? ` - ${u.dutyDeptName}` : '';
                                     return {
                                         value: u.id,
-                                        label: `📅 ${u.shortDate} (Ca ${u.dutyCode}: ${typeText}) - Còn: ${u.remainingDays}d`
+                                        label: `📅 ${u.shortDate} (Ca ${u.dutyCode}: ${typeText}${deptPart}) - Còn: ${u.remainingDays}d`
                                     };
                                 })}
                             />
@@ -391,8 +392,21 @@ export default function AttendanceSheetPage() {
 
     const [planModalOpen, setPlanModalOpen] = useState(false);
     const [activePopoverKey, setActivePopoverKey] = useState<string | null>(null);
+    const [showOtherAssignments, setShowOtherAssignments] = useState(false);
+    const [showFullMonthOutbound, setShowFullMonthOutbound] = useState(false);
 
     const daysInfo = matrixData?.daysInfo || [];
+    const {
+        visibleStaffList,
+        totalInbound,
+        relevantInbound,
+        hiddenOtherCount,
+        fullyTransferredOutCount
+    } = computeAssignmentTabFilter(filteredStaffData, 'ATTENDANCE', showOtherAssignments, {
+        showFullMonthOutbound,
+        daysInMonth: matrixData?.daysInMonth || daysInfo.length,
+    });
+
     const { containerRef: tableContainerRef } = useScrollToTargetDay({
         targetDateStr: selectedDate.format('YYYY-MM-DD'),
         ready: !loading && daysInfo.length > 0,
@@ -497,6 +511,7 @@ export default function AttendanceSheetPage() {
                         {hasPosition && (
                             <div className="text-[11px] text-blue-700 font-semibold mt-0.5 leading-none">{record.chuc_vu}</div>
                         )}
+                        <AssignmentStaffTag record={record} />
                         {isResignedInMonth && (
                             <Tag color="orange" className="text-[10px] mt-1 px-1 py-0 border-amber-300 bg-amber-50 text-amber-900 block w-fit font-medium">
                                 {record.resignedStatus || 'Chuyển CT'} từ {record.resignedDay}/{selectedDate.format('MM')}
@@ -559,6 +574,33 @@ export default function AttendanceSheetPage() {
                 render: (att: any, record: StaffMatrixData) => {
                     const dutyOnThisDay = record.dutyMap?.[d.day];
                     const isPostResignation = Boolean(record.resignedDay && d.day >= record.resignedDay);
+                    const dayLock = record.dayLocks?.[d.day];
+
+                    if (dayLock?.attBlockedBy) {
+                        return (
+                            <Tooltip
+                                title={`Đang thực hiện ${dayLock.attBlockedType === 'FULL_SECONDMENT' ? 'biệt phái' : 'giờ hành chính'} tại ${dayLock.attBlockedBy}${
+                                    dayLock.attBlockedDecisionNumber ? ` (${dayLock.attBlockedDecisionNumber})` : ''
+                                } — Không tính công tại khoa gốc`}
+                            >
+                                <div className="py-1 flex items-center justify-center bg-purple-50/70 rounded cursor-not-allowed select-none">
+                                    <Tag color="purple" className="m-0 text-[10px] px-1 py-0 font-bold leading-4">
+                                        {dayLock.attBlockedDept || 'BP'}
+                                    </Tag>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
+
+                    if (record.isTransferredIn && dayLock?.outsideAttInbound) {
+                        return (
+                            <Tooltip title="Ngày này ngoài thời gian hiệu lực QĐ hoặc QĐ chỉ áp dụng trực tăng cường">
+                                <div className="py-1 flex items-center justify-center bg-slate-100/70 rounded cursor-not-allowed select-none opacity-60">
+                                    <span className="text-slate-400 text-[10px] font-mono">—</span>
+                                </div>
+                            </Tooltip>
+                        );
+                    }
 
                     const cellNode = (
                         <div className={`relative flex items-center justify-center py-1 ${isPostResignation && !att?.code ? 'opacity-40 bg-slate-100/60 rounded' : ''}`}>
@@ -674,7 +716,7 @@ export default function AttendanceSheetPage() {
                         onClick={() => {
                             if (canEditCurrentDept) {
                                 setEditingNoteStaff(record);
-                                setTempNoteText(note || '');
+                                setTempNoteText(record.manualMonthlyNote ?? (record.autoAssignmentNote ? '' : (note || '')));
                             }
                         }}
                         className="py-1 px-1.5 flex items-center justify-between gap-1 group min-h-[30px]"
@@ -695,13 +737,21 @@ export default function AttendanceSheetPage() {
     return (
         <div>
             <div className="flex justify-between items-center mb-2 gap-2 flex-wrap">
-                <div className="text-xs text-slate-500">
-                    Tổng quân số: <b className="text-slate-800">{filteredStaffData.length} cán bộ</b>
-                    {searchText.trim() && (
-                        <span className="text-blue-600 font-semibold ml-1">
-                            (Lọc từ {matrixData?.staffData?.length || 0} cán bộ)
-                        </span>
-                    )} | Tổng công hưởng lương: <b className="text-emerald-700">{matrixData?.totalDeptAttendance?.luongThoiGian || 0} công</b>
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
+                    <span>
+                        Tổng quân số: <b className="text-slate-800">{visibleStaffList.length} cán bộ</b>
+                        {searchText.trim() && (
+                            <span className="text-blue-600 font-semibold ml-1">
+                                (Lọc từ {matrixData?.staffData?.length || 0} cán bộ)
+                            </span>
+                        )}{' '}
+                        | Tổng công hưởng lương: <b className="text-emerald-700">{matrixData?.totalDeptAttendance?.luongThoiGian || 0} công</b>
+                    </span>
+                    <FullMonthOutboundToggleCheckbox
+                        count={fullyTransferredOutCount}
+                        checked={showFullMonthOutbound}
+                        onChange={setShowFullMonthOutbound}
+                    />
                 </div>
                 {canEditCurrentDept && (
                     <Button
@@ -715,10 +765,18 @@ export default function AttendanceSheetPage() {
                     </Button>
                 )}
             </div>
+            <AssignmentTabFilterBar
+                totalInbound={totalInbound}
+                relevantInbound={relevantInbound}
+                hiddenOtherCount={hiddenOtherCount}
+                showOtherAssignments={showOtherAssignments}
+                onToggleOtherAssignments={setShowOtherAssignments}
+                tabLabel="Bảng Chấm Công"
+            />
             <div ref={tableContainerRef}>
                 <Table
                     columns={columns}
-                    dataSource={filteredStaffData}
+                    dataSource={visibleStaffList}
                     rowKey="staffId"
                     loading={loading}
                     pagination={false}
