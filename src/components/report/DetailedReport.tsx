@@ -240,7 +240,7 @@ export default function DetailedReport() {
                 const rows: ReportRow[] = [];
                 let index = 1;
 
-                records.forEach((record) => {
+                records.forEach((record, recIdx) => {
                     const errors = record.validationResults.filter(v => v.isError);
                     const ngayVaoNoiTru = formatDateTime(record.summary?.NGAY_VAO_NOI_TRU);
                     const maKhoaRv = getMaKhoaRv(record);
@@ -248,7 +248,7 @@ export default function DetailedReport() {
 
                     if (errors.length === 0) {
                         rows.push({
-                            key: `${record.id}_valid`,
+                            key: `${record.id}_${recIdx}_valid`,
                             stt: index++,
                             ma_lk: renderValue(record.summary?.MA_LK),
                             ma_bn: renderValue(record.summary?.MA_BN),
@@ -320,7 +320,7 @@ export default function DetailedReport() {
                             }
 
                             rows.push({
-                                key: `${record.id}_error_${errIdx}`,
+                                key: `${record.id}_${recIdx}_error_${errIdx}`,
                                 stt: index++, // Excel usually increments row count
                                 ma_lk: renderValue(record.summary?.MA_LK),
                                 ma_bn: renderValue(record.summary?.MA_BN),

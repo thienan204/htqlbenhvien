@@ -1505,7 +1505,8 @@ export class ValidationEngine {
 
             // 0.6.6. Handle CHECK_NOT_IN_ICD10
             cleanCode = cleanCode.replace(/CHECK_NOT_IN_ICD10\(\s*([^)]+)\s*\)/g, (match, field) => {
-                const val = getVal(field.trim());
+                const cleanField = field.trim();
+                const val = getVal(cleanField);
                 const valStr = val !== null && val !== undefined ? String(val).trim() : '';
                 
                 if (!valStr) return "false"; // Empty is handled by other rules if required
@@ -1513,12 +1514,15 @@ export class ValidationEngine {
                 const map = this.externalContext?.icd10Map;
                 if (!map) return "false"; // Cannot validate
 
-                const codes = valStr.split(';').map(s => s.trim()).filter(Boolean);
+                // MA_BENH_CHINH ở XML1 chỉ có 1 mã; các trường khác (MA_BENH_KT, MA_BENH_YHCT, MA_BENH XML2/3) cách nhau bằng ';'
+                const codes = cleanField.toUpperCase() === 'MA_BENH_CHINH'
+                    ? [valStr]
+                    : valStr.split(';').map(s => s.trim()).filter(Boolean);
                 let isMissing = false;
                 const missingList: string[] = [];
 
                 for (const code of codes) {
-                    const info = map[code];
+                    const info = map[code] || map[code.toUpperCase()];
                     if (!info || info.found === false) {
                         isMissing = true;
                         if (!missingList.includes(code)) {
@@ -1528,7 +1532,7 @@ export class ValidationEngine {
                 }
                 
                 if (isMissing) {
-                    const msg = `${field.trim()} [${missingList.join(', ')}] không nằm trong Danh mục ICD TT06`;
+                    const msg = `${cleanField} [${missingList.join(', ')}] không nằm trong Danh mục ICD TT06`;
                     if (this.dynamicMessage) {
                         this.dynamicMessage += ` | ${msg}`;
                     } else {
@@ -1537,6 +1541,92 @@ export class ValidationEngine {
                 }
                 
                 return isMissing ? "true" : "false";
+            });
+
+            // 0.6.6.1. Handle IS_BHYT_HOSO() và IS_BHYT_LINE()
+            const checkIsBhytRecord = (): boolean => {
+                const summaryObj: any = this.currentRecord?.summary || context?.XML1 || context || {};
+                const maDoiTuong = String(this.getDataValue(summaryObj.MA_DOITUONG_KCB ?? summaryObj.MA_DOITUONG ?? getVal('XML1.MA_DOITUONG_KCB')) || '').trim();
+                if (maDoiTuong === '9') return false;
+
+                const tBhttVal = this.getDataValue(summaryObj.T_BHTT ?? getVal('XML1.T_BHTT'));
+                const tBhttNum = Number(tBhttVal);
+                if (tBhttVal !== '' && !isNaN(tBhttNum) && tBhttNum > 0) return true;
+
+                const maThe = String(this.getDataValue(summaryObj.MA_THE_BHYT ?? summaryObj.MA_THE ?? getVal('XML1.MA_THE_BHYT')) || '').trim();
+                const tTongChiBh = Number(this.getDataValue(summaryObj.T_TONGCHI_BH ?? getVal('XML1.T_TONGCHI_BH')));
+                if (maThe !== '' && !isNaN(tTongChiBh) && tTongChiBh > 0) return true;
+
+                return false;
+            };
+
+            cleanCode = cleanCode.replace(/IS_BHYT_HOSO\(\s*\)/g, () => {
+                return checkIsBhytRecord() ? "true" : "false";
+            });
+
+            cleanCode = cleanCode.replace(/IS_BHYT_LINE\(\s*\)/g, () => {
+                if (!checkIsBhytRecord()) return "false";
+                const phamVi = String(this.getDataValue(getVal('PHAM_VI')) || '').trim();
+                if (phamVi === '2') return "false";
+
+                const rawTyle = this.getDataValue(getVal('TYLE_TT_BH'));
+                if (rawTyle !== '' && !isNaN(Number(rawTyle)) && Number(rawTyle) === 0) return "false";
+
+                const rawLineBhtt = this.getDataValue(getVal('T_BHTT'));
+                const rawLineThanhTienBh = this.getDataValue(getVal('THANH_TIEN_BH'));
+                const lineBhtt = rawLineBhtt !== '' ? Number(rawLineBhtt) : null;
+                const lineThanhTienBh = rawLineThanhTienBh !== '' ? Number(rawLineThanhTienBh) : null;
+
+                if (lineBhtt !== null && !isNaN(lineBhtt) && lineBhtt > 0) return "true";
+                if (lineThanhTienBh !== null && !isNaN(lineThanhTienBh) && lineThanhTienBh > 0) return "true";
+                if (rawTyle !== '' && !isNaN(Number(rawTyle)) && Number(rawTyle) > 0 && lineBhtt === null && lineThanhTienBh === null) return "true";
+                if (lineBhtt === null && lineThanhTienBh === null && rawTyle === '') return "true";
+
+                return "false";
+            });
+
+            // 0.6.6.2. Handle HAS_ANY_ICD('Z00.0,Z02.*', MA_BENH_CHINH, MA_BENH_KT, ...)
+            cleanCode = cleanCode.replace(/HAS_ANY_ICD\(\s*['"]([^'"]*)['"]\s*,\s*([^)]+)\s*\)/g, (match, rawTargets, rawFields) => {
+                const targetPatterns = String(rawTargets)
+                    .split(/[;,\n]+/)
+                    .map(s => s.trim().toUpperCase())
+                    .filter(Boolean);
+                if (targetPatterns.length === 0) return "false";
+
+                const fields = String(rawFields).split(',').map(f => f.trim()).filter(Boolean);
+                const matchedHits: string[] = [];
+
+                const matchesPattern = (code: string, pattern: string): boolean => {
+                    if (pattern.endsWith('*')) {
+                        const prefix = pattern.slice(0, -1);
+                        return prefix !== '' && code.startsWith(prefix);
+                    }
+                    return code === pattern;
+                };
+
+                for (const f of fields) {
+                    const val = getVal(f);
+                    const valStr = val !== null && val !== undefined ? String(val).trim() : '';
+                    if (!valStr) continue;
+
+                    const codes = f.toUpperCase() === 'MA_BENH_CHINH'
+                        ? [valStr.toUpperCase()]
+                        : valStr.split(';').map(s => s.trim().toUpperCase()).filter(Boolean);
+
+                    const matchedCodesForField = codes.filter(c =>
+                        targetPatterns.some(pattern => matchesPattern(c, pattern))
+                    );
+                    if (matchedCodesForField.length > 0) {
+                        matchedHits.push(`${f} [${Array.from(new Set(matchedCodesForField)).join(', ')}]`);
+                    }
+                }
+
+                if (matchedHits.length > 0) {
+                    const msg = `Phát hiện mã bệnh không thanh toán BHYT: ${matchedHits.join(' ; ')}`;
+                    this.dynamicMessage = this.dynamicMessage ? `${this.dynamicMessage} | ${msg}` : msg;
+                    return "true";
+                }
+                return "false";
             });
 
             // 0.6.6.5. Handle CHECK_MAX_CODES
@@ -2191,5 +2281,77 @@ export const DEFAULT_RULES: ValidationRule[] = [
         name: 'Mã bệnh kèm theo vượt quá số lượng',
         code: "CHECK_MAX_CODES(MA_BENH_KT, 12)",
         errorMessage: 'Mã bệnh kèm theo (MA_BENH_KT) có nhiều hơn 12 mã bệnh'
+    },
+    {
+        id: 'rule_icd_non_bhyt_xml1',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML1',
+        field: 'MA_BENH_KT',
+        name: 'Cảnh báo mã bệnh khám sức khỏe / không thanh toán BHYT (XML1)',
+        description: 'Kiểm tra hồ sơ có thanh toán BHYT nhưng có mã bệnh thuộc danh sách tự khai báo (mặc định Z00.0) tại MA_BENH_CHINH, MA_BENH_KT hoặc MA_BENH_YHCT. Có thể tự thêm/sửa danh sách mã trong ngoặc đơn (cách nhau dấu phẩy hoặc ;, hỗ trợ dấu *).',
+        code: "IS_BHYT_HOSO() && HAS_ANY_ICD('Z00.0', MA_BENH_CHINH, MA_BENH_KT, MA_BENH_YHCT)",
+        errorMessage: 'Hồ sơ BHYT chứa mã bệnh khám sức khỏe / không được thanh toán BHYT trên XML1'
+    },
+    {
+        id: 'rule_icd_non_bhyt_xml2',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML2',
+        field: 'MA_BENH',
+        name: 'Cảnh báo mã bệnh khám sức khỏe / không thanh toán BHYT (XML2 - Thuốc)',
+        description: 'Kiểm tra từng dòng thuốc thanh toán BHYT trong XML2 có chứa mã bệnh thuộc danh sách tự khai báo (mặc định Z00.0) tại MA_BENH hay không. Có thể tự thêm mã bệnh trong ngoặc đơn.',
+        code: "IS_BHYT_LINE() && HAS_ANY_ICD('Z00.0', MA_BENH)",
+        errorMessage: 'Dòng thuốc BHYT (XML2) chứa mã bệnh khám sức khỏe / không được thanh toán BHYT'
+    },
+    {
+        id: 'rule_icd_non_bhyt_xml3',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML3',
+        field: 'MA_BENH',
+        name: 'Cảnh báo mã bệnh khám sức khỏe / không thanh toán BHYT (XML3 - DVKT)',
+        description: 'Kiểm tra từng dòng DVKT/VTYT thanh toán BHYT trong XML3 có chứa mã bệnh thuộc danh sách tự khai báo (mặc định Z00.0) tại MA_BENH hay không. Có thể tự thêm mã bệnh trong ngoặc đơn.',
+        code: "IS_BHYT_LINE() && HAS_ANY_ICD('Z00.0', MA_BENH)",
+        errorMessage: 'Dòng DVKT/VTYT BHYT (XML3) chứa mã bệnh khám sức khỏe / không được thanh toán BHYT'
+    },
+    {
+        id: 'rule_icd10_yhct_audit',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML1',
+        field: 'MA_BENH_YHCT',
+        name: 'MA_BENH_YHCT không nằm trong Danh mục ICD TT06 2026',
+        description: 'Kiểm tra các mã bệnh YHCT (XML1, phân cách dấu ;) có tồn tại trong Danh mục ICD-10 chuẩn của bệnh viện hay không.',
+        code: "CHECK_NOT_IN_ICD10(MA_BENH_YHCT)",
+        errorMessage: 'MA_BENH_YHCT không nằm trong Danh mục ICD TT06 2026'
+    },
+    {
+        id: 'rule_icd10_xml2_audit',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML2',
+        field: 'MA_BENH',
+        name: 'Mã bệnh (MA_BENH) trong XML2 không nằm trong Danh mục ICD TT06 2026',
+        description: 'Kiểm tra trường MA_BENH trên từng dòng thuốc XML2 (có thể nhiều mã cách nhau dấu ;) xem có mã nào không tồn tại trong Danh mục ICD-10 chuẩn hay không.',
+        code: "CHECK_NOT_IN_ICD10(MA_BENH)",
+        errorMessage: 'Mã bệnh (MA_BENH) trong XML2 không nằm trong Danh mục ICD TT06 2026'
+    },
+    {
+        id: 'rule_icd10_xml3_audit',
+        active: true,
+        checkNotNull: false,
+        type: 'Xuất toán',
+        xmlType: 'XML3',
+        field: 'MA_BENH',
+        name: 'Mã bệnh (MA_BENH) trong XML3 không nằm trong Danh mục ICD TT06 2026',
+        description: 'Kiểm tra trường MA_BENH trên từng dòng DVKT/VTYT XML3 (có thể nhiều mã cách nhau dấu ;) xem có mã nào không tồn tại trong Danh mục ICD-10 chuẩn hay không.',
+        code: "CHECK_NOT_IN_ICD10(MA_BENH)",
+        errorMessage: 'Mã bệnh (MA_BENH) trong XML3 không nằm trong Danh mục ICD TT06 2026'
     }
 ];

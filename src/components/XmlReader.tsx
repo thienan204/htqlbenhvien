@@ -168,27 +168,51 @@ const getDynamicColumns = (
 
 const fetchIcd10Map = async (recordsToValidate: ExtendedHosoRecord[]): Promise<Record<string, any>> => {
     const allCodes = new Set<string>();
+    const extractCodeStr = (v: unknown): string => {
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'object') {
+            const obj = v as Record<string, unknown>;
+            if (obj.__cdata !== undefined) return String(obj.__cdata).trim();
+            if (obj['#text'] !== undefined) return String(obj['#text']).trim();
+        }
+        return String(v).trim();
+    };
+    const addSingleCode = (rawVal: unknown) => {
+        const s = extractCodeStr(rawVal);
+        if (s) {
+            allCodes.add(s);
+            allCodes.add(s.toUpperCase());
+        }
+    };
+    const addMultiCodes = (rawVal: unknown) => {
+        const s = extractCodeStr(rawVal);
+        if (!s) return;
+        s.split(';').forEach(k => {
+            const trimmed = k.trim();
+            if (trimmed) {
+                allCodes.add(trimmed);
+                allCodes.add(trimmed.toUpperCase());
+            }
+        });
+    };
+
     recordsToValidate.forEach(r => {
-        if (r.summary?.MA_BENH) allCodes.add(r.summary.MA_BENH);
-        if (r.summary?.MA_BENHKHAC) {
-            const khac = String(r.summary.MA_BENHKHAC).split(';');
-            khac.forEach(k => {
-                if (k.trim()) allCodes.add(k.trim());
-            });
-        }
-        if (r.summary?.MA_BENH_CHINH) allCodes.add(r.summary.MA_BENH_CHINH);
-        if (r.summary?.MA_BENH_KT) {
-            const kt = String(r.summary.MA_BENH_KT).split(';');
-            kt.forEach(k => {
-                if (k.trim()) allCodes.add(k.trim());
-            });
-        }
-        if (r.summary?.MA_BENH_YHCT) {
-            const yh = String(r.summary.MA_BENH_YHCT).split(';');
-            yh.forEach(k => {
-                if (k.trim()) allCodes.add(k.trim());
-            });
-        }
+        // XML1: MA_BENH_CHINH có 1 mã; MA_BENH_KT, MA_BENH_YHCT có thể nhiều mã cách nhau dấu ';'
+        addSingleCode(r.summary?.MA_BENH);
+        addSingleCode(r.summary?.MA_BENH_CHINH);
+        addMultiCodes(r.summary?.MA_BENHKHAC);
+        addMultiCodes(r.summary?.MA_BENH_KT);
+        addMultiCodes(r.summary?.MA_BENH_YHCT);
+
+        // XML2 & XML3: MA_BENH trên từng dòng chi tiết có thể nhiều mã cách nhau dấu ';'
+        r.groups?.forEach(g => {
+            if (g.type === 'XML2' || g.type === 'XML3') {
+                const items = getXmlDataList(g);
+                if (Array.isArray(items)) {
+                    items.forEach(item => addMultiCodes(item?.MA_BENH));
+                }
+            }
+        });
     });
 
     if (allCodes.size === 0) return {};

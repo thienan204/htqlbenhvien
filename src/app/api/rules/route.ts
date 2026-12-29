@@ -289,6 +289,95 @@ export async function GET() {
             }
         }
 
+        // Tự động bổ sung nhóm rule kiểm soát mã bệnh KSK không thanh toán BHYT (tự cấu hình) và ICD-10 XML1/XML2/XML3 nếu chưa có
+        const icdRulesToSeed = [
+            {
+                id: 'rule_icd_non_bhyt_xml1',
+                active: true,
+                type: 'Xuất toán',
+                xmlType: 'XML1',
+                field: 'MA_BENH_KT',
+                name: 'Cảnh báo mã bệnh khám sức khỏe / không thanh toán BHYT (XML1)',
+                description: 'Kiểm tra hồ sơ có thanh toán BHYT nhưng có mã bệnh thuộc danh sách tự khai báo (mặc định Z00.0) tại MA_BENH_CHINH, MA_BENH_KT hoặc MA_BENH_YHCT. Có thể tự thêm/sửa danh sách mã trong ngoặc đơn (cách nhau dấu phẩy hoặc ;, hỗ trợ dấu *).',
+                code: "IS_BHYT_HOSO() && HAS_ANY_ICD('Z00.0', MA_BENH_CHINH, MA_BENH_KT, MA_BENH_YHCT)",
+                errorMessage: 'Hồ sơ BHYT chứa mã bệnh khám sức khỏe / không được thanh toán BHYT trên XML1',
+                checkNotNull: false
+            },
+            {
+                id: 'rule_icd_non_bhyt_xml2',
+                active: true,
+                type: 'Xuất toán',
+                xmlType: 'XML2',
+                field: 'MA_BENH',
+                name: 'Cảnh báo mã bệnh khám sức khỏe / không thanh toán BHYT (XML2 - Thuốc)',
+                description: 'Kiểm tra từng dòng thuốc thanh toán BHYT trong XML2 có chứa mã bệnh thuộc danh sách tự khai báo (mặc định Z00.0) tại MA_BENH hay không. Có thể tự thêm mã bệnh trong ngoặc đơn.',
+                code: "IS_BHYT_LINE() && HAS_ANY_ICD('Z00.0', MA_BENH)",
+                errorMessage: 'Dòng thuốc BHYT (XML2) chứa mã bệnh khám sức khỏe / không được thanh toán BHYT',
+                checkNotNull: false
+            },
+            {
+                id: 'rule_icd_non_bhyt_xml3',
+                active: true,
+                type: 'Xuất toán',
+                xmlType: 'XML3',
+                field: 'MA_BENH',
+                name: 'Cảnh báo mã bệnh khám sức khỏe / không thanh toán BHYT (XML3 - DVKT)',
+                description: 'Kiểm tra từng dòng DVKT/VTYT thanh toán BHYT trong XML3 có chứa mã bệnh thuộc danh sách tự khai báo (mặc định Z00.0) tại MA_BENH hay không. Có thể tự thêm mã bệnh trong ngoặc đơn.',
+                code: "IS_BHYT_LINE() && HAS_ANY_ICD('Z00.0', MA_BENH)",
+                errorMessage: 'Dòng DVKT/VTYT BHYT (XML3) chứa mã bệnh khám sức khỏe / không được thanh toán BHYT',
+                checkNotNull: false
+            },
+            {
+                id: 'rule_icd10_yhct_audit',
+                active: true,
+                type: 'Xuất toán',
+                xmlType: 'XML1',
+                field: 'MA_BENH_YHCT',
+                name: 'MA_BENH_YHCT không nằm trong Danh mục ICD TT06 2026',
+                description: 'Kiểm tra các mã bệnh YHCT (XML1, phân cách dấu ;) có tồn tại trong Danh mục ICD-10 chuẩn của bệnh viện hay không.',
+                code: 'CHECK_NOT_IN_ICD10(MA_BENH_YHCT)',
+                errorMessage: 'MA_BENH_YHCT không nằm trong Danh mục ICD TT06 2026',
+                checkNotNull: false
+            },
+            {
+                id: 'rule_icd10_xml2_audit',
+                active: true,
+                type: 'Xuất toán',
+                xmlType: 'XML2',
+                field: 'MA_BENH',
+                name: 'Mã bệnh (MA_BENH) trong XML2 không nằm trong Danh mục ICD TT06 2026',
+                description: 'Kiểm tra trường MA_BENH trên từng dòng thuốc XML2 (có thể nhiều mã cách nhau dấu ;) xem có mã nào không tồn tại trong Danh mục ICD-10 chuẩn hay không.',
+                code: 'CHECK_NOT_IN_ICD10(MA_BENH)',
+                errorMessage: 'Mã bệnh (MA_BENH) trong XML2 không nằm trong Danh mục ICD TT06 2026',
+                checkNotNull: false
+            },
+            {
+                id: 'rule_icd10_xml3_audit',
+                active: true,
+                type: 'Xuất toán',
+                xmlType: 'XML3',
+                field: 'MA_BENH',
+                name: 'Mã bệnh (MA_BENH) trong XML3 không nằm trong Danh mục ICD TT06 2026',
+                description: 'Kiểm tra trường MA_BENH trên từng dòng DVKT/VTYT XML3 (có thể nhiều mã cách nhau dấu ;) xem có mã nào không tồn tại trong Danh mục ICD-10 chuẩn hay không.',
+                code: 'CHECK_NOT_IN_ICD10(MA_BENH)',
+                errorMessage: 'Mã bệnh (MA_BENH) trong XML3 không nằm trong Danh mục ICD TT06 2026',
+                checkNotNull: false
+            }
+        ];
+
+        if (rules.length > 0) {
+            for (const ruleDef of icdRulesToSeed) {
+                if (!rules.some(r => r.id === ruleDef.id)) {
+                    try {
+                        const created = await prisma.validationRule.create({ data: ruleDef });
+                        rules = [created, ...rules];
+                    } catch (seedErr) {
+                        console.warn(`Could not auto-seed ${ruleDef.id}:`, seedErr);
+                    }
+                }
+            }
+        }
+
         return NextResponse.json(rules);
     } catch (error) {
         console.error('Error fetching rules:', error);
