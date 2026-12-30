@@ -48,6 +48,8 @@ import {
     filterRecordsByNgayRaRange,
     isDoiTuongPl5Savable,
     mapDoiTuongPl5ItemsToXmlErrors,
+    extractXmlDateKey,
+    buildNgayRaFilterOptions,
 } from './deepAuditUtils';
 
 import { ExtendedHosoRecord } from '@/lib/xml';
@@ -130,6 +132,7 @@ export default function DoiTuongKcbAuditModal({
     const [filterCode, setFilterCode] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
     const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [filterNgayRa, setFilterNgayRa] = useState<string>('ALL');
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [showErrorsOnly, setShowErrorsOnly] = useState<boolean>(true);
     const [includeWarningsInFilter, setIncludeWarningsInFilter] = useState<boolean>(true);
@@ -232,6 +235,7 @@ export default function DoiTuongKcbAuditModal({
                 if (codeVal !== filterCode) return false;
             }
             if (filterDept !== 'ALL' && r.maKhoa !== filterDept) return false;
+            if (filterNgayRa !== 'ALL' && extractXmlDateKey(r.ngayRaStr) !== filterNgayRa) return false;
 
             if (searchText.trim()) {
                 const q = searchText.trim().toLowerCase();
@@ -248,7 +252,7 @@ export default function DoiTuongKcbAuditModal({
             }
             return true;
         });
-    }, [batch.records, showErrorsOnly, includeWarningsInFilter, filterErrorType, filterCode, filterDept, searchText]);
+    }, [batch.records, showErrorsOnly, includeWarningsInFilter, filterErrorType, filterCode, filterDept, filterNgayRa, searchText]);
 
     const defaultSavableRecords = useMemo(
         () => filteredRecords.filter(isDoiTuongPl5Savable),
@@ -268,7 +272,17 @@ export default function DoiTuongKcbAuditModal({
 
     useEffect(() => {
         setSelectedRowKeys([]);
+        setFilterNgayRa('ALL');
     }, [ngayRaRange, isOpen]);
+
+    const ngayRaOptions = useMemo(
+        () => buildNgayRaFilterOptions(
+            batch.records.filter(r => (includeWarningsInFilter ? isDoiTuongPl5Savable(r) : r.isError)),
+            r => r.ngayRaStr,
+            'HS'
+        ),
+        [batch.records, includeWarningsInFilter]
+    );
 
     const buildSavePayloads = () => {
         const targets = activeSelectedKeys.length > 0
@@ -849,6 +863,7 @@ export default function DoiTuongKcbAuditModal({
                     </div>
                     <Space wrap>
                         <DeepAuditSaveButton
+                            auditType="PL5_AUDIT"
                             selectedCount={activeSelectedKeys.length}
                             defaultCount={defaultSavableRecords.length}
                             buildPayloads={buildSavePayloads}
@@ -1295,6 +1310,17 @@ export default function DoiTuongKcbAuditModal({
                                             placeholder={['Từ ngày ra', 'Đến ngày ra']}
                                             allowEmpty={[true, true]}
                                             style={{ width: 245 }}
+                                        />
+                                        <Select
+                                            value={filterNgayRa}
+                                            onChange={setFilterNgayRa}
+                                            style={{ width: 235 }}
+                                            showSearch
+                                            optionFilterProp="label"
+                                            options={[
+                                                { value: 'ALL', label: `Tất cả Ngày ra viện (${ngayRaOptions.reduce((s, o) => s + o.count, 0)} HS)` },
+                                                ...ngayRaOptions,
+                                            ]}
                                         />
                                         <Checkbox checked={showErrorsOnly} onChange={e => setShowErrorsOnly(e.target.checked)}>
                                             Chỉ hiện HS lỗi / cảnh báo

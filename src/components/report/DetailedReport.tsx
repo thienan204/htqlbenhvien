@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Table, Button, Tag, message, Card, Breadcrumb, Select, Space, Tooltip, Modal, Input, AutoComplete, DatePicker, Checkbox, Alert } from 'antd';
+import { Table, Button, Tag, message, Card, Breadcrumb, Select, Space, Tooltip, Modal, Input, AutoComplete, DatePicker } from 'antd';
 import { FileExcelOutlined, ArrowLeftOutlined, FilterOutlined, CloudUploadOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -12,6 +12,8 @@ import { loadRecordsFromDB } from '@/lib/db';
 import { ExtendedHosoRecord, getXmlDataList } from '@/lib/xml';
 import { copyToClipboard } from '@/utils/clipboard';
 import { getBasePath } from '@/utils/config';
+import DeepAuditSaveButton from '@/app/(modules)/xml-checker/_components/DeepAuditSaveButton';
+import type { XmlErrorDbPayload } from '@/app/(modules)/xml-checker/_components/deepAuditUtils';
 
 // --- Helper Functions ---
 const renderValue = (val: any) => {
@@ -131,11 +133,6 @@ export default function DetailedReport() {
     const [isSaveModalVisible, setIsSaveModalVisible] = useState(false);
     const [saveNote, setSaveNote] = useState('');
     const [saveFileName, setSaveFileName] = useState('');
-    const [savePreviewOpen, setSavePreviewOpen] = useState(false);
-    const [savePreviewStats, setSavePreviewStats] = useState<SaveErrorsPreviewStats | null>(null);
-    const [pendingErrorsPayload, setPendingErrorsPayload] = useState<Array<Record<string, unknown>>>([]);
-    const [allowReopenExplained, setAllowReopenExplained] = useState(true);
-    const [isSubmittingErrors, setIsSubmittingErrors] = useState(false);
 
     const resolveTenKhoa = (maKhoa: string) => {
         if (!maKhoa) return '';
@@ -498,144 +495,59 @@ export default function DetailedReport() {
         saveAs(blob, `Bao_cao_${filterType}_${new Date().toISOString().slice(0, 10)}.xlsx`);
     };
 
-    const executeSaveErrors = async (errorsPayload: Array<Record<string, unknown>>, reopenExplained: boolean) => {
-        try {
-            setIsSubmittingErrors(true);
-            message.loading({ content: 'Đang lưu lỗi vào hệ thống...', key: 'saveErrors' });
-            const res = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ errors: errorsPayload, allowReopenExplained: reopenExplained })
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-                const reopened = Number(data.reopenedCount || 0);
-                const pendingSkipped = Number(data.pendingDuplicateCount || 0);
-                if (data.count === 0 && data.duplicateCount > 0) {
-                    message.warning({
-                        content: `Không có lỗi nào được lưu (đã bỏ qua ${pendingSkipped} lỗi Chưa xử lý${data.explainedDuplicateCount > 0 && !reopenExplained ? `, ${data.explainedDuplicateCount} lỗi Đã xử lý` : ''})!`,
-                        key: 'saveErrors'
-                    });
-                } else if (data.duplicateCount > 0 || reopened > 0) {
-                    const details: string[] = [];
-                    if (reopened > 0) details.push(`gồm ${reopened} lỗi Đã xử lý nhưng vẫn còn lỗi`);
-                    if (data.duplicateCount > 0) details.push(`bỏ qua ${data.duplicateCount} lỗi trùng`);
-                    message.success({
-                        content: `Lưu thành công ${data.count} lỗi vào hệ thống (${details.join('; ')})!`,
-                        key: 'saveErrors'
-                    });
-                } else {
-                    message.success({ content: `Lưu thành công ${data.count} lỗi vào hệ thống!`, key: 'saveErrors' });
-                }
-                setSavePreviewOpen(false);
-                setPendingErrorsPayload([]);
-                setSavePreviewStats(null);
-            } else {
-                const err = await res.json();
-                message.error({ content: `Lỗi: ${err.error}`, key: 'saveErrors' });
-            }
-        } catch (error) {
-            message.error({ content: 'Không thể kết nối đến máy chủ', key: 'saveErrors' });
-        } finally {
-            setIsSubmittingErrors(false);
-        }
-    };
-
-    const handleSaveErrorsToDB = async () => {
+    const buildDbErrorPayloads = (): XmlErrorDbPayload[] => {
         const errorRows = filteredDataSource.filter(r => r.isError);
-        
-        if (errorRows.length === 0) {
-            message.warning("Không có dữ liệu lỗi để lưu");
-            return;
-        }
-
-        const errorsToSave = errorRows.map(item => {
-            const parseDateString = (d: any) => {
-                if (!d) return null;
-                if (d instanceof Date) return isNaN(d.getTime()) ? null : d;
-                const dStr = String(d).trim();
-                if (!dStr) return null;
-                if (/^\d{14}$/.test(dStr)) {
-                    return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${dStr.slice(8, 10)}:${dStr.slice(10, 12)}:${dStr.slice(12, 14)}`);
-                }
-                if (/^\d{12}$/.test(dStr)) {
-                    return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${dStr.slice(8, 10)}:${dStr.slice(10, 12)}:00`);
-                }
-                if (/^\d{8}$/.test(dStr)) {
-                    return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T00:00:00`);
-                }
-                const vnMatch = dStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
-                if (vnMatch) {
-                    const day = vnMatch[1].padStart(2, '0');
-                    const month = vnMatch[2].padStart(2, '0');
-                    const year = vnMatch[3];
-                    const hour = (vnMatch[4] || '00').padStart(2, '0');
-                    const min = (vnMatch[5] || '00').padStart(2, '0');
-                    const sec = (vnMatch[6] || '00').padStart(2, '0');
-                    const parsed = new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}`);
-                    return isNaN(parsed.getTime()) ? null : parsed;
-                }
-                const parsed = new Date(dStr);
+        const parseDateString = (d: unknown): Date | null => {
+            if (!d) return null;
+            if (d instanceof Date) return isNaN(d.getTime()) ? null : d;
+            const dStr = String(d).trim();
+            if (!dStr) return null;
+            if (/^\d{14}$/.test(dStr)) {
+                return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${dStr.slice(8, 10)}:${dStr.slice(10, 12)}:${dStr.slice(12, 14)}`);
+            }
+            if (/^\d{12}$/.test(dStr)) {
+                return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${dStr.slice(8, 10)}:${dStr.slice(10, 12)}:00`);
+            }
+            if (/^\d{8}$/.test(dStr)) {
+                return new Date(`${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T00:00:00`);
+            }
+            const vnMatch = dStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+            if (vnMatch) {
+                const day = vnMatch[1].padStart(2, '0');
+                const month = vnMatch[2].padStart(2, '0');
+                const year = vnMatch[3];
+                const hour = (vnMatch[4] || '00').padStart(2, '0');
+                const min = (vnMatch[5] || '00').padStart(2, '0');
+                const sec = (vnMatch[6] || '00').padStart(2, '0');
+                const parsed = new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}`);
                 return isNaN(parsed.getTime()) ? null : parsed;
-            };
-
-            return {
-                ma_lk: item.ma_lk || '',
-                ma_bn: item.ma_bn || '',
-                ma_khoa: item.ma_khoa || '',
-                ho_ten: item.ho_ten || '',
-                ma_the: item.ma_the || '',
-                ngay_vao: parseDateString(item.ngay_vao),
-                ngay_ra: parseDateString(item.ngay_ra),
-                ngay_yl: parseDateString(item.ngay_yl),
-                ngay_th_yl: parseDateString(item.ngay_th_yl),
-                ngay_kq: parseDateString(item.ngay_kq),
-                ngay_vao_noi_tru: parseDateString(item.ngay_vao_noi_tru),
-                ma_dv: item.ma_dv || '',
-                ten_dv: item.ten_dv || '',
-                don_gia_bh: item.don_gia_bh || '',
-                ten_khoa: resolveTenKhoa(item.ma_khoa),
-                ma_khoa_rv: item.ma_khoa_rv || '',
-                ten_khoa_rv: item.ma_khoa_rv ? resolveTenKhoa(item.ma_khoa_rv) : (item.ten_khoa_rv || ''),
-                ma_doituong_kcb: item.ma_doituong_kcb || '',
-                chi_tiet_loi: item.chi_tiet_loi || 'Lỗi XML',
-                sourceType: 'XML'
-            };
-        });
-
-        try {
-            message.loading({ content: 'Đang kiểm tra dữ liệu trùng trước khi lưu...', key: 'saveErrors' });
-            const dryRes = await fetch(`${getBasePath()}/api/error-management/xml-errors`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ errors: errorsToSave, dryRun: true })
-            });
-
-            if (!dryRes.ok) {
-                const err = await dryRes.json();
-                message.error({ content: `Lỗi: ${err.error}`, key: 'saveErrors' });
-                return;
             }
+            const parsed = new Date(dStr);
+            return isNaN(parsed.getTime()) ? null : parsed;
+        };
 
-            const dryData: SaveErrorsPreviewStats = await dryRes.json();
-            if (dryData.pendingDuplicateCount === 0 && dryData.explainedDuplicateCount === 0) {
-                await executeSaveErrors(errorsToSave, true);
-            } else {
-                message.destroy('saveErrors');
-                setPendingErrorsPayload(errorsToSave);
-                setSavePreviewStats(dryData);
-                setAllowReopenExplained(true);
-                setSavePreviewOpen(true);
-            }
-        } catch (error) {
-            message.error({ content: 'Không thể kết nối đến máy chủ', key: 'saveErrors' });
-        }
-    };
-
-    const confirmSaveFromPreview = async () => {
-        if (pendingErrorsPayload.length === 0) return;
-        await executeSaveErrors(pendingErrorsPayload, allowReopenExplained);
+        return errorRows.map(item => ({
+            ma_lk: item.ma_lk || '',
+            ma_bn: item.ma_bn || '',
+            ma_khoa: item.ma_khoa || '',
+            ho_ten: item.ho_ten || '',
+            ma_the: item.ma_the || '',
+            ngay_vao: parseDateString(item.ngay_vao),
+            ngay_ra: parseDateString(item.ngay_ra),
+            ngay_yl: parseDateString(item.ngay_yl),
+            ngay_th_yl: parseDateString(item.ngay_th_yl),
+            ngay_kq: parseDateString(item.ngay_kq),
+            ngay_vao_noi_tru: parseDateString(item.ngay_vao_noi_tru),
+            ma_dv: item.ma_dv || '',
+            ten_dv: item.ten_dv || '',
+            don_gia_bh: item.don_gia_bh ? String(item.don_gia_bh) : '',
+            ten_khoa: resolveTenKhoa(item.ma_khoa),
+            ma_khoa_rv: item.ma_khoa_rv || '',
+            ten_khoa_rv: item.ma_khoa_rv ? resolveTenKhoa(item.ma_khoa_rv) : (item.ten_khoa_rv || ''),
+            ma_doituong_kcb: item.ma_doituong_kcb || '',
+            chi_tiet_loi: item.chi_tiet_loi || 'Lỗi XML',
+            sourceType: 'XML' as const,
+        }));
     };
 
     const handleSaveToServer = () => {
@@ -957,14 +869,12 @@ export default function DetailedReport() {
                             >
                                 Lưu Excel máy chủ
                             </Button>
-                            <Button
-                                type="primary"
-                                icon={<CloudUploadOutlined />}
-                                onClick={handleSaveErrorsToDB}
-                                className="bg-purple-600 hover:bg-purple-700 shadow-md shadow-purple-200"
-                            >
-                                Lưu lỗi vào CSDL
-                            </Button>
+                            <DeepAuditSaveButton
+                                auditType="DETAILED_REPORT"
+                                defaultCount={filteredDataSource.filter(r => r.isError).length}
+                                buildPayloads={buildDbErrorPayloads}
+                                buttonLabel="Lưu lỗi vào CSDL"
+                            />
                         </Space>
                     }
                     variant="borderless"
@@ -1020,71 +930,6 @@ export default function DetailedReport() {
                             />
                         </div>
                     </div>
-                </Modal>
-
-                <Modal
-                    title="Cảnh báo lỗi đã từng lưu vào CSDL"
-                    open={savePreviewOpen}
-                    onOk={confirmSaveFromPreview}
-                    onCancel={() => {
-                        setSavePreviewOpen(false);
-                        setPendingErrorsPayload([]);
-                        setSavePreviewStats(null);
-                    }}
-                    okText={`Xác nhận lưu (${(savePreviewStats?.newCount || 0) + (allowReopenExplained ? (savePreviewStats?.explainedDuplicateCount || 0) : 0)} lỗi)`}
-                    cancelText="Hủy"
-                    confirmLoading={isSubmittingErrors}
-                    okButtonProps={{
-                        disabled: ((savePreviewStats?.newCount || 0) + (allowReopenExplained ? (savePreviewStats?.explainedDuplicateCount || 0) : 0)) === 0
-                    }}
-                    width={580}
-                >
-                    {savePreviewStats && (
-                        <div className="space-y-3 pt-1">
-                            <div className="text-sm text-slate-600">
-                                Hệ thống kiểm tra <b>{savePreviewStats.totalRequested}</b> dòng lỗi chuẩn bị lưu và phát hiện có dữ liệu đã lưu từ trước:
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
-                                <div className="flex items-center justify-between">
-                                    <span className="text-emerald-700 font-medium">1. Lỗi mới hoàn toàn (sẽ lưu):</span>
-                                    <Tag color="success" className="m-0 font-bold">{savePreviewStats.newCount} dòng</Tag>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                    <span className="text-amber-700 font-medium">2. Đã lưu &amp; Đã xử lý nhưng nay vẫn còn lỗi:</span>
-                                    <Tag color="warning" className="m-0 font-bold">{savePreviewStats.explainedDuplicateCount} dòng</Tag>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                    <span className="text-red-700 font-medium">3. Đã lưu &amp; Chưa xử lý (chặn lưu trùng):</span>
-                                    <Tag color="error" className="m-0 font-bold">{savePreviewStats.pendingDuplicateCount} dòng</Tag>
-                                </div>
-                            </div>
-
-                            {savePreviewStats.explainedDuplicateCount > 0 && (
-                                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-                                    <Checkbox
-                                        checked={allowReopenExplained}
-                                        onChange={(e) => setAllowReopenExplained(e.target.checked)}
-                                    >
-                                        <span className="font-medium text-slate-800">
-                                            Cho phép tạo dòng lỗi mới cho các việc Đã xử lý nhưng vẫn còn lỗi ({savePreviewStats.explainedDuplicateCount} dòng)
-                                        </span>
-                                    </Checkbox>
-                                    <div className="text-xs text-slate-500 mt-1 pl-6">
-                                        Bản ghi cũ đã xử lý vẫn được giữ nguyên lịch sử; dòng lỗi mới sẽ tạo ở trạng thái Chờ xử lý (PENDING).
-                                    </div>
-                                </div>
-                            )}
-
-                            {((savePreviewStats.newCount || 0) + (allowReopenExplained ? (savePreviewStats.explainedDuplicateCount || 0) : 0)) === 0 && (
-                                <Alert
-                                    type="warning"
-                                    showIcon
-                                    title="Không có dòng lỗi nào hợp lệ để lưu (các lỗi chưa xử lý không được phép lưu trùng)."
-                                />
-                            )}
-                        </div>
-                    )}
                 </Modal>
             </div>
         </div>

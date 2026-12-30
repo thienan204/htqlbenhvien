@@ -7,26 +7,47 @@ import type { DoiTuongKcbRecordAudit } from './doiTuongKcbCalculator';
 
 export type NgayRaRange = [Dayjs | null, Dayjs | null] | null;
 
+export type XmlErrorAuditType =
+    | 'MACHINE_AUDIT'
+    | 'BED_DAYS_AUDIT'
+    | 'KCB_TYPE_AUDIT'
+    | 'PL5_AUDIT'
+    | 'DETAILED_REPORT';
+
+export type XmlErrorRoutingTarget = 'DEPT' | 'IT_ONLY';
+
+export type XmlErrorDefaultRoutingMap = Record<XmlErrorAuditType, XmlErrorRoutingTarget>;
+
+export const AUDIT_TYPE_LABELS: Record<XmlErrorAuditType, string> = {
+    MACHINE_AUDIT: 'Đối soát Mã máy XML3',
+    BED_DAYS_AUDIT: 'Kiểm soát Tiền ngày giường',
+    KCB_TYPE_AUDIT: 'Rà soát Loại KCB (TT25)',
+    PL5_AUDIT: 'Rà soát Mã đối tượng KCB (PL5)',
+    DETAILED_REPORT: 'Báo cáo chi tiết kiểm tra XML',
+};
+
 export interface XmlErrorDbPayload {
     ma_lk: string;
     ma_bn: string;
     ma_khoa: string;
     ho_ten: string;
     ma_the: string;
-    ngay_vao: string;
-    ngay_ra: string;
-    ngay_yl?: string;
-    ngay_th_yl?: string;
-    ngay_kq?: string;
-    ngay_vao_noi_tru?: string;
+    ngay_vao: string | Date | null;
+    ngay_ra: string | Date | null;
+    ngay_yl?: string | Date | null;
+    ngay_th_yl?: string | Date | null;
+    ngay_kq?: string | Date | null;
+    ngay_vao_noi_tru?: string | Date | null;
     ma_dv?: string;
     ten_dv?: string;
     ma_doituong_kcb?: string;
+    don_gia_bh?: string;
     ma_may?: string;
     ten_khoa?: string;
     ma_khoa_rv?: string;
     ten_khoa_rv?: string;
     chi_tiet_loi: string;
+    khoang_thoi_gian_trung?: string;
     sourceType: 'XML';
 }
 
@@ -39,6 +60,60 @@ export function extractXmlDateNum(val: unknown): number | null {
     if (digits.length < 8) return null;
     const num = Number(digits.slice(0, 8));
     return Number.isFinite(num) ? num : null;
+}
+
+export interface NgayRaSelectOption {
+    value: string;
+    label: string;
+    count: number;
+}
+
+/**
+ * Chuẩn hóa chuỗi ngày XML về khóa 'YYYYMMDD' (hoặc 'UNKNOWN').
+ */
+export function extractXmlDateKey(val: unknown): string {
+    const num = extractXmlDateNum(val);
+    return num !== null ? String(num) : 'UNKNOWN';
+}
+
+/**
+ * Định dạng khóa 'YYYYMMDD' sang 'DD/MM/YYYY'.
+ */
+export function formatXmlDateKeyLabel(dateKey: string): string {
+    if (!dateKey || dateKey === 'UNKNOWN' || dateKey.length !== 8) {
+        return 'Không xác định';
+    }
+    return `${dateKey.slice(6, 8)}/${dateKey.slice(4, 6)}/${dateKey.slice(0, 4)}`;
+}
+
+/**
+ * Gom nhóm & đếm số dòng/hồ sơ theo từng ngày ra viện (sắp xếp mới nhất lên đầu).
+ */
+export function buildNgayRaFilterOptions<T>(
+    items: T[],
+    getNgayRa: (item: T) => unknown,
+    unitLabel = 'lỗi'
+): NgayRaSelectOption[] {
+    const map = new Map<string, number>();
+    items.forEach((item) => {
+        const key = extractXmlDateKey(getNgayRa(item));
+        map.set(key, (map.get(key) || 0) + 1);
+    });
+
+    return Array.from(map.entries())
+        .sort((a, b) => {
+            if (a[0] === 'UNKNOWN') return 1;
+            if (b[0] === 'UNKNOWN') return -1;
+            return b[0].localeCompare(a[0]);
+        })
+        .map(([key, count]) => ({
+            value: key,
+            label:
+                key === 'UNKNOWN'
+                    ? `Không rõ ngày ra (${count} ${unitLabel})`
+                    : `Ra viện ${formatXmlDateKeyLabel(key)} (${count} ${unitLabel})`,
+            count,
+        }));
 }
 
 /**

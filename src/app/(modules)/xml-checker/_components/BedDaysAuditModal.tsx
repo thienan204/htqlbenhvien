@@ -32,7 +32,9 @@ import {
     NgayRaRange,
     filterRecordsByNgayRaRange,
     isBedDaysSavable,
-    mapBedDaysItemsToXmlErrors
+    mapBedDaysItemsToXmlErrors,
+    extractXmlDateKey,
+    buildNgayRaFilterOptions
 } from './deepAuditUtils';
 
 const { Text } = Typography;
@@ -70,6 +72,7 @@ export default function BedDaysAuditModal({
     const [filterStatus, setFilterStatus] = useState<string>('ALL');
     const [filterGroup, setFilterGroup] = useState<string>('ALL');
     const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [filterNgayRa, setFilterNgayRa] = useState<string>('ALL');
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [searchText, setSearchText] = useState<string>('');
 
@@ -155,6 +158,10 @@ export default function BedDaysAuditModal({
             if (filterStatus === 'WARN_09' && !item.warn09) return false;
             if (filterStatus === 'ERROR_ONLY' && item.status === 'CORRECT') return false;
 
+            if (filterNgayRa !== 'ALL' && extractXmlDateKey(item.ngayRaStr) !== filterNgayRa) {
+                return false;
+            }
+
             // Tìm kiếm Text (Mã LK, Mã BN, Họ tên)
             if (searchText.trim()) {
                 const q = searchText.trim().toLowerCase();
@@ -166,7 +173,7 @@ export default function BedDaysAuditModal({
 
             return true;
         });
-    }, [allAudits, filterBedCategory, filterPayment, filterKcb, filterDept, filterStatus, filterGroup, searchText]);
+    }, [allAudits, filterBedCategory, filterPayment, filterKcb, filterDept, filterStatus, filterGroup, filterNgayRa, searchText]);
 
     // 5. Thống kê theo Khoa/Phòng
     const departmentSummaries = useMemo(() => {
@@ -192,6 +199,7 @@ export default function BedDaysAuditModal({
 
     useEffect(() => {
         setSelectedRowKeys([]);
+        setFilterNgayRa('ALL');
     }, [ngayRaRange, isOpen]);
 
     const buildSavePayloads = () => {
@@ -213,6 +221,10 @@ export default function BedDaysAuditModal({
     }, [allAudits, filterBedCategory, filterPayment]);
 
     const totalCount = categoryAudits.length;
+    const ngayRaOptions = useMemo(
+        () => buildNgayRaFilterOptions(categoryAudits.filter(isBedDaysSavable), (a) => a.ngayRaStr, 'lỗi'),
+        [categoryAudits]
+    );
     const correctCount = categoryAudits.filter(a => a.status === 'CORRECT').length;
     const overCount = categoryAudits.filter(a => a.status === 'OVER_BED' || a.status === 'INVALID_KCB').length;
     const underCount = categoryAudits.filter(a => a.status === 'UNDER_BED').length;
@@ -771,6 +783,7 @@ export default function BedDaysAuditModal({
                             </Tag>
                         )}
                         <DeepAuditSaveButton
+                            auditType="BED_DAYS_AUDIT"
                             selectedCount={activeSelectedKeys.length}
                             defaultCount={defaultSavableAudits.length}
                             buildPayloads={buildSavePayloads}
@@ -944,8 +957,8 @@ export default function BedDaysAuditModal({
 
                 {/* 2. Thanh Bộ Lọc Đa Tiêu Chí */}
                 <Card className="rounded-2xl border-slate-200 shadow-sm p-0 bg-slate-50/50">
-                    <Row gutter={[12, 12]} align="middle">
-                        <Col span={4}>
+                    <Row gutter={[12, 10]} align="middle">
+                        <Col span={6}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Loại hình KCB:</div>
                             <Select
                                 value={filterKcb}
@@ -961,7 +974,7 @@ export default function BedDaysAuditModal({
                                 ]}
                             />
                         </Col>
-                        <Col span={4}>
+                        <Col span={6}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Khoa / Phòng:</div>
                             <Select
                                 value={filterDept}
@@ -977,7 +990,7 @@ export default function BedDaysAuditModal({
                                 ]}
                             />
                         </Col>
-                        <Col span={3}>
+                        <Col span={6}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Nhóm ca:</div>
                             <Select
                                 value={filterGroup}
@@ -992,7 +1005,7 @@ export default function BedDaysAuditModal({
                                 ]}
                             />
                         </Col>
-                        <Col span={4}>
+                        <Col span={6}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Trạng thái đối soát:</div>
                             <Select
                                 value={filterStatus}
@@ -1009,8 +1022,8 @@ export default function BedDaysAuditModal({
                                 ]}
                             />
                         </Col>
-                        <Col span={5}>
-                            <div className="text-xs font-semibold text-slate-500 mb-1">Ngày ra viện (XML1):</div>
+                        <Col span={8}>
+                            <div className="text-xs font-semibold text-slate-500 mb-1">Khoảng Ngày ra viện (XML1):</div>
                             <DatePicker.RangePicker
                                 value={ngayRaRange}
                                 onChange={(vals) => setNgayRaRange(vals)}
@@ -1020,7 +1033,21 @@ export default function BedDaysAuditModal({
                                 style={{ width: '100%' }}
                             />
                         </Col>
-                        <Col span={4}>
+                        <Col span={8}>
+                            <div className="text-xs font-semibold text-slate-500 mb-1">Ngày ra viện (Đếm số lỗi):</div>
+                            <Select
+                                value={filterNgayRa}
+                                onChange={setFilterNgayRa}
+                                style={{ width: '100%' }}
+                                showSearch
+                                optionFilterProp="label"
+                                options={[
+                                    { value: 'ALL', label: `Tất cả Ngày ra viện (${ngayRaOptions.reduce((s, o) => s + o.count, 0)} lỗi)` },
+                                    ...ngayRaOptions
+                                ]}
+                            />
+                        </Col>
+                        <Col span={8}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Tìm kiếm Mã LK / BN:</div>
                             <Input
                                 placeholder="Nhập Mã LK hoặc tên..."

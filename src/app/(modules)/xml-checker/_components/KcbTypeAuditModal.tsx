@@ -49,6 +49,8 @@ import {
     NgayRaRange,
     filterRecordsByNgayRaRange,
     mapKcbTypeItemsToXmlErrors,
+    extractXmlDateKey,
+    buildNgayRaFilterOptions,
 } from './deepAuditUtils';
 
 import { ExtendedHosoRecord, getXmlDataList } from '@/lib/xml';
@@ -123,6 +125,7 @@ export default function KcbTypeAuditModal({
     const [filterMaLoaiKcb, setFilterMaLoaiKcb] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
     const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [filterNgayRa, setFilterNgayRa] = useState<string>('ALL');
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [showErrorsOnly, setShowErrorsOnly] = useState<boolean>(true);
     const [searchText, setSearchText] = useState<string>('');
@@ -181,6 +184,15 @@ export default function KcbTypeAuditModal({
             .sort((a, b) => a.value.localeCompare(b.value));
     }, [batchResult.allAudits]);
 
+    const ngayRaOptions = useMemo(
+        () => buildNgayRaFilterOptions(
+            batchResult.allAudits.filter(a => a.isError),
+            a => a.ngayRaStr,
+            'lỗi'
+        ),
+        [batchResult.allAudits]
+    );
+
     const filteredAudits = useMemo(() => {
         const q = searchText.trim().toLowerCase();
         return batchResult.allAudits.filter(item => {
@@ -192,6 +204,9 @@ export default function KcbTypeAuditModal({
                 return false;
             }
             if (filterDept !== 'ALL' && item.maKhoa !== filterDept) {
+                return false;
+            }
+            if (filterNgayRa !== 'ALL' && extractXmlDateKey(item.ngayRaStr) !== filterNgayRa) {
                 return false;
             }
             if (q) {
@@ -215,7 +230,7 @@ export default function KcbTypeAuditModal({
             }
             return true;
         });
-    }, [batchResult.allAudits, showErrorsOnly, filterErrorType, filterMaLoaiKcb, filterDept, searchText]);
+    }, [batchResult.allAudits, showErrorsOnly, filterErrorType, filterMaLoaiKcb, filterDept, filterNgayRa, searchText]);
 
     const defaultSavableAudits = useMemo(
         () => filteredAudits.filter(item => item.isError),
@@ -235,6 +250,7 @@ export default function KcbTypeAuditModal({
 
     useEffect(() => {
         setSelectedRowKeys([]);
+        setFilterNgayRa('ALL');
     }, [ngayRaRange, isOpen]);
 
     const buildSavePayloads = () => {
@@ -277,6 +293,7 @@ export default function KcbTypeAuditModal({
         setFilterMaLoaiKcb('ALL');
         setFilterDept('ALL');
         setNgayRaRange(null);
+        setFilterNgayRa('ALL');
         setSearchText('');
         setShowErrorsOnly(true);
     };
@@ -1508,6 +1525,7 @@ export default function KcbTypeAuditModal({
                     </div>
                     <Space wrap>
                         <DeepAuditSaveButton
+                            auditType="KCB_TYPE_AUDIT"
                             selectedCount={activeSelectedKeys.length}
                             defaultCount={defaultSavableAudits.length}
                             buildPayloads={buildSavePayloads}
@@ -1714,13 +1732,24 @@ export default function KcbTypeAuditModal({
                                             allowEmpty={[true, true]}
                                             className="w-60"
                                         />
+                                        <Select
+                                            showSearch
+                                            optionFilterProp="label"
+                                            value={filterNgayRa}
+                                            onChange={setFilterNgayRa}
+                                            className="w-60"
+                                            options={[
+                                                { value: 'ALL', label: `Tất cả Ngày ra viện (${ngayRaOptions.reduce((s, o) => s + o.count, 0)} lỗi)` },
+                                                ...ngayRaOptions,
+                                            ]}
+                                        />
                                         <Checkbox
                                             checked={showErrorsOnly}
                                             onChange={e => setShowErrorsOnly(e.target.checked)}
                                         >
                                             Chỉ hiển thị hồ sơ vi phạm
                                         </Checkbox>
-                                        {(filterErrorType !== 'ALL' || filterMaLoaiKcb !== 'ALL' || filterDept !== 'ALL' || Boolean(ngayRaRange && (ngayRaRange[0] || ngayRaRange[1])) || searchText) && (
+                                        {(filterErrorType !== 'ALL' || filterMaLoaiKcb !== 'ALL' || filterDept !== 'ALL' || filterNgayRa !== 'ALL' || Boolean(ngayRaRange && (ngayRaRange[0] || ngayRaRange[1])) || searchText) && (
                                             <Button size="small" icon={<ReloadOutlined />} onClick={handleResetTableFilters}>
                                                 Đặt lại bộ lọc
                                             </Button>

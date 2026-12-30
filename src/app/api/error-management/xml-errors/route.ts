@@ -67,11 +67,19 @@ export async function POST(req: NextRequest) {
         }
 
         const body = await req.json();
-        const { errors, dryRun = false, allowReopenExplained = false } = body; 
-        
+        const {
+            errors,
+            dryRun = false,
+            allowReopenExplained = false,
+            isItOnly = false,
+            returnRecords = false,
+        } = body;
+
         if (!Array.isArray(errors)) {
             return NextResponse.json({ error: 'Invalid data format' }, { status: 400 });
         }
+
+        const defaultIsItOnly = Boolean(isItOnly);
 
         const createData = errors.map((e: any) => {
             return {
@@ -101,6 +109,7 @@ export async function POST(req: NextRequest) {
                 chi_tiet_loi: e.chi_tiet_loi || null,
                 khoang_thoi_gian_trung: e.khoang_thoi_gian_trung || null,
                 sourceType: e.sourceType || 'XML',
+                isItOnly: e.isItOnly !== undefined ? Boolean(e.isItOnly) : defaultIsItOnly,
                 status: 'PENDING',
             };
         });
@@ -189,10 +198,73 @@ export async function POST(req: NextRequest) {
             });
         }
 
+        const insertStartedAt = new Date(Date.now() - 2000);
         const result = await prisma.xmlErrorRecord.createMany({
             data: errorsToInsert,
             skipDuplicates: true
         });
+
+        let createdRecords: Array<{
+            id: string;
+            ma_lk: string | null;
+            ma_bn: string | null;
+            ho_ten: string | null;
+            ma_the: string | null;
+            ma_khoa: string | null;
+            ten_khoa: string | null;
+            chi_tiet_loi: string | null;
+            ten_dv: string | null;
+            sourceType: string | null;
+            status: string | null;
+            itRequestId: string | null;
+            departmentNote: string | null;
+            isItOnly: boolean;
+        }> = [];
+
+        if (returnRecords && result.count > 0) {
+            const insertedMaLks = Array.from(
+                new Set(errorsToInsert.map((d) => d.ma_lk).filter((m): m is string => Boolean(m)))
+            );
+            const insertedSigs = new Set(
+                errorsToInsert.map((d) => `${d.ma_lk}_${d.ma_bn}_${d.ma_dv}_${d.chi_tiet_loi}`)
+            );
+            const candidates = await prisma.xmlErrorRecord.findMany({
+                where: {
+                    ...(insertedMaLks.length > 0 ? { ma_lk: { in: insertedMaLks } } : {}),
+                    status: 'PENDING',
+                    isItOnly: defaultIsItOnly,
+                    createdAt: { gte: insertStartedAt },
+                },
+                orderBy: { createdAt: 'desc' },
+                select: {
+                    id: true,
+                    ma_lk: true,
+                    ma_bn: true,
+                    ma_dv: true,
+                    ho_ten: true,
+                    ma_the: true,
+                    ma_khoa: true,
+                    ten_khoa: true,
+                    chi_tiet_loi: true,
+                    ten_dv: true,
+                    sourceType: true,
+                    status: true,
+                    itRequestId: true,
+                    departmentNote: true,
+                    isItOnly: true,
+                },
+            });
+
+            const seenSigs = new Set<string>();
+            createdRecords = candidates
+                .filter((row) => {
+                    const sig = `${row.ma_lk}_${row.ma_bn}_${row.ma_dv}_${row.chi_tiet_loi}`;
+                    if (!insertedSigs.has(sig) || seenSigs.has(sig)) return false;
+                    seenSigs.add(sig);
+                    return true;
+                })
+                .map(({ ma_dv: _maDv, ...rest }) => rest);
+        }
 
         return NextResponse.json({
             success: true,
@@ -200,7 +272,8 @@ export async function POST(req: NextRequest) {
             duplicateCount,
             pendingDuplicateCount: pendingDuplicateErrors.length,
             explainedDuplicateCount: explainedDuplicateErrors.length,
-            reopenedCount
+            reopenedCount,
+            ...(returnRecords ? { createdRecords } : {}),
         });
     } catch (error: any) {
         console.error("Save XML errors failed", error);
@@ -220,8 +293,9 @@ export async function GET(req: NextRequest) {
 
         let whereClause: any = {};
         
-        // Phân quyền hiển thị theo khoa phòng: Không phải Admin/CNTT thì chỉ thấy lỗi của khoa mình
+        // Phân quyền hiển thị theo khoa phòng: Không phải Admin/CNTT thì chỉ thấy lỗi của khoa mình và KHÔNG thấy lỗi dành riêng cho CNTT
         if (user.role !== 'ADMIN' && user.role !== 'CNTT') {
+            whereClause.isItOnly = false;
             if (user.ma_khoa) {
                 whereClause.ma_khoa = {
                     contains: user.ma_khoa

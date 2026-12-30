@@ -16,6 +16,20 @@ import BulkDistributeXmlModal from './_components/BulkDistributeXmlModal';
 import ImportPortalXmlModal from './_components/ImportPortalXmlModal';
 import DeptSelfProcessModal, { DeptXmlErrorRecord } from './_components/DeptSelfProcessModal';
 import { ExistingXmlErrorItem, PortalXmlErrorInput } from './_components/distributeHelpers';
+import {
+    AUDIT_TYPE_LABELS,
+    type XmlErrorAuditType,
+    type XmlErrorDefaultRoutingMap,
+    type XmlErrorRoutingTarget,
+} from '@/app/(modules)/xml-checker/_components/deepAuditUtils';
+
+const DEFAULT_ROUTING_STATE: XmlErrorDefaultRoutingMap = {
+    MACHINE_AUDIT: 'DEPT',
+    BED_DAYS_AUDIT: 'DEPT',
+    KCB_TYPE_AUDIT: 'DEPT',
+    PL5_AUDIT: 'DEPT',
+    DETAILED_REPORT: 'DEPT',
+};
 
 export interface XmlErrorManagerProps {
     initialSourceType?: string;
@@ -137,6 +151,8 @@ export default function XmlErrorManager({
     const [isDeptSelfModalOpen, setIsDeptSelfModalOpen] = useState(false);
     const [selectedErrorForDeptSelf, setSelectedErrorForDeptSelf] = useState<DeptXmlErrorRecord | null>(null);
     const [allowBulkDeleteAll, setAllowBulkDeleteAll] = useState(false);
+    const [defaultRouting, setDefaultRouting] = useState<XmlErrorDefaultRoutingMap>(DEFAULT_ROUTING_STATE);
+    const [scopeFilter, setScopeFilter] = useState<'ALL' | 'IT_ONLY' | 'DEPT'>('ALL');
     const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
     const [savingConfig, setSavingConfig] = useState(false);
 
@@ -167,17 +183,20 @@ export default function XmlErrorManager({
         };
         fetchDepts();
         fetchStaff();
-        if (isStrictAdmin) {
+        if (isAdmin) {
             fetch(`${getBasePath()}/api/error-management/xml-errors/config`)
                 .then((res) => (res.ok ? res.json() : null))
                 .then((data) => {
                     if (data && typeof data.allowBulkDeleteAll === 'boolean') {
                         setAllowBulkDeleteAll(data.allowBulkDeleteAll);
                     }
+                    if (data && data.defaultRouting && typeof data.defaultRouting === 'object') {
+                        setDefaultRouting((prev) => ({ ...prev, ...data.defaultRouting }));
+                    }
                 })
                 .catch(() => {});
         }
-    }, [isStrictAdmin]);
+    }, [isAdmin]);
 
     const fetchErrors = async () => {
         setLoading(true);
@@ -285,6 +304,10 @@ export default function XmlErrorManager({
                 if (!e.itRequestId || !exactTicketIds.includes(e.itRequestId)) return false;
             }
             if (deptFilter !== 'ALL' && e.ma_khoa !== deptFilter) return false;
+            if (isAdmin && scopeFilter !== 'ALL') {
+                if (scopeFilter === 'IT_ONLY' && !e.isItOnly) return false;
+                if (scopeFilter === 'DEPT' && e.isItOnly) return false;
+            }
             if (paramDetail && !e.chi_tiet_loi?.toLowerCase().includes(paramDetail.toLowerCase())) return false;
             if (chuyenDeFilter !== 'ALL') {
                 if (!e.chi_tiet_loi?.includes(chuyenDeFilter)) return false;
@@ -312,7 +335,7 @@ export default function XmlErrorManager({
             }
             return true;
         });
-    }, [errors, exactXmlIds, exactTicketIds, deptFilter, paramDetail, chuyenDeFilter, ngayRaRange, searchText]);
+    }, [errors, exactXmlIds, exactTicketIds, isAdmin, scopeFilter, deptFilter, paramDetail, chuyenDeFilter, ngayRaRange, searchText]);
 
     const filteredErrors = useMemo(() => {
         if (statusFilter === 'SENT_IT') {
@@ -467,6 +490,32 @@ export default function XmlErrorManager({
                     ? 'Đã bật chế độ hiển thị nút Chọn tất cả & Xóa tất cả cho Admin'
                     : 'Đã tắt chế độ Xóa tất cả'
             );
+        } catch (err: unknown) {
+            message.error(err instanceof Error ? err.message : 'Lỗi cập nhật cấu hình');
+        } finally {
+            setSavingConfig(false);
+        }
+    };
+
+    const handleChangeDefaultRouting = async (auditType: XmlErrorAuditType, target: XmlErrorRoutingTarget) => {
+        setSavingConfig(true);
+        try {
+            const res = await fetch(`${getBasePath()}/api/error-management/xml-errors/config`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ defaultRouting: { [auditType]: target } }),
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || 'Không thể lưu cấu hình phân luồng');
+            }
+            const data = await res.json();
+            if (data?.defaultRouting) {
+                setDefaultRouting((prev) => ({ ...prev, ...data.defaultRouting }));
+            } else {
+                setDefaultRouting((prev) => ({ ...prev, [auditType]: target }));
+            }
+            message.success(`Đã cập nhật mặc định cho "${AUDIT_TYPE_LABELS[auditType]}".`);
         } catch (err: unknown) {
             message.error(err instanceof Error ? err.message : 'Lỗi cập nhật cấu hình');
         } finally {
@@ -912,6 +961,11 @@ export default function XmlErrorManager({
             width: 280,
             render: (text: string, record: any) => (
                 <div className="flex flex-col gap-2 py-2">
+                    {record.isItOnly && (
+                        <Tag color="purple" className="w-fit m-0 font-semibold">
+                            🔒 Chỉ CNTT xử lý (Ẩn Khoa)
+                        </Tag>
+                    )}
                     <div className="bg-red-50 border border-red-100 p-2.5 rounded-lg text-red-700 font-medium whitespace-pre-wrap text-sm leading-relaxed shadow-sm">
                         {text || '-'}
                     </div>
@@ -1040,7 +1094,7 @@ export default function XmlErrorManager({
                                 Import lỗi từ Cổng (Excel)
                             </Button>
                         )}
-                        {isStrictAdmin && (
+                        {isAdmin && (
                             <Button
                                 icon={<SettingOutlined />}
                                 onClick={() => setIsConfigModalOpen(true)}
@@ -1161,6 +1215,19 @@ export default function XmlErrorManager({
                                         Xóa tất cả ({filteredErrors.length})
                                     </Button>
                                 </>
+                            )}
+                            {isAdmin && (
+                                <Select
+                                    value={scopeFilter}
+                                    onChange={(val) => setScopeFilter(val)}
+                                    style={{ minWidth: 165 }}
+                                    options={[
+                                        { value: 'ALL', label: 'Tất cả phạm vi' },
+                                        { value: 'IT_ONLY', label: 'Chỉ CNTT xử lý (Ẩn Khoa)' },
+                                        { value: 'DEPT', label: 'Giao Khoa/Phòng' },
+                                    ]}
+                                    className="font-medium"
+                                />
                             )}
                             {isAdmin && Object.keys(departments).length > 0 && (
                                 <Select
@@ -1381,7 +1448,7 @@ export default function XmlErrorManager({
                 }}
             />
 
-            {isStrictAdmin && (
+            {isAdmin && (
                 <Modal
                     title={
                         <div className="flex items-center gap-2">
@@ -1391,26 +1458,67 @@ export default function XmlErrorManager({
                     }
                     open={isConfigModalOpen}
                     onCancel={() => setIsConfigModalOpen(false)}
+                    width={680}
                     footer={[
                         <Button key="close" type="primary" onClick={() => setIsConfigModalOpen(false)}>
                             Đóng
                         </Button>
                     ]}
                 >
-                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
-                        <div className="space-y-1">
-                            <div className="font-semibold text-slate-800 text-sm">
-                                Bật chế độ &quot;Chọn tất cả &amp; Xóa tất cả&quot; cho Admin
+                    <div className="space-y-4">
+                        <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/40 space-y-3">
+                            <div>
+                                <div className="font-semibold text-slate-800 text-sm">
+                                    Phân luồng mặc định khi Lưu lỗi vào CSDL (Khoa/Phòng vs CNTT)
+                                </div>
+                                <div className="text-xs text-slate-500 mt-0.5">
+                                    Chọn đối tượng xử lý mặc định cho từng công cụ kiểm tra. Khi chọn <b>Chỉ CNTT xử lý</b>, các dòng lỗi lưu mới sẽ ẩn khỏi danh sách của Khoa/Phòng.
+                                </div>
                             </div>
-                            <div className="text-xs text-slate-500">
-                                Khi bật, thanh công cụ sẽ hiển thị thêm nút <b>Chọn tất cả</b> mọi trang và nút <b>Xóa tất cả</b> theo bộ lọc hiện tại để dọn dẹp dữ liệu nhanh. Nên tắt lại sau khi sử dụng xong để tránh bấm nhầm.
+                            <div className="space-y-2">
+                                {(Object.keys(AUDIT_TYPE_LABELS) as XmlErrorAuditType[]).map((auditKey) => (
+                                    <div
+                                        key={auditKey}
+                                        className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200"
+                                    >
+                                        <span className="text-xs font-medium text-slate-700">
+                                            {AUDIT_TYPE_LABELS[auditKey]}
+                                        </span>
+                                        <Select
+                                            size="small"
+                                            value={defaultRouting[auditKey]}
+                                            disabled={savingConfig}
+                                            style={{ width: 220 }}
+                                            onChange={(val) =>
+                                                handleChangeDefaultRouting(auditKey, val as XmlErrorRoutingTarget)
+                                            }
+                                            options={[
+                                                { value: 'DEPT', label: 'Giao Khoa/Phòng xử lý' },
+                                                { value: 'IT_ONLY', label: 'Chỉ CNTT xử lý (Ẩn Khoa)' },
+                                            ]}
+                                        />
+                                    </div>
+                                ))}
                             </div>
                         </div>
-                        <Switch
-                            checked={allowBulkDeleteAll}
-                            loading={savingConfig}
-                            onChange={handleToggleBulkDeleteConfig}
-                        />
+
+                        {isStrictAdmin && (
+                            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
+                                <div className="space-y-1">
+                                    <div className="font-semibold text-slate-800 text-sm">
+                                        Bật chế độ &quot;Chọn tất cả &amp; Xóa tất cả&quot; cho Admin
+                                    </div>
+                                    <div className="text-xs text-slate-500">
+                                        Khi bật, thanh công cụ sẽ hiển thị thêm nút <b>Chọn tất cả</b> mọi trang và nút <b>Xóa tất cả</b> theo bộ lọc hiện tại để dọn dẹp dữ liệu nhanh. Nên tắt lại sau khi sử dụng xong để tránh bấm nhầm.
+                                    </div>
+                                </div>
+                                <Switch
+                                    checked={allowBulkDeleteAll}
+                                    loading={savingConfig}
+                                    onChange={handleToggleBulkDeleteConfig}
+                                />
+                            </div>
+                        )}
                     </div>
                 </Modal>
             )}

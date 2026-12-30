@@ -29,7 +29,9 @@ import {
     filterRecordsByNgayRaRange,
     buildRecordLookupMap,
     getMachineAuditRowKey,
-    mapMachineItemsToXmlErrors
+    mapMachineItemsToXmlErrors,
+    extractXmlDateKey,
+    buildNgayRaFilterOptions
 } from './deepAuditUtils';
 
 const { Text } = Typography;
@@ -63,6 +65,7 @@ export default function MachineAuditModal({
     const [filterXml4Status, setFilterXml4Status] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
     const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [filterNgayRa, setFilterNgayRa] = useState<string>('ALL');
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [searchText, setSearchText] = useState<string>('');
 
@@ -190,6 +193,16 @@ export default function MachineAuditModal({
         }));
     }, [currentTabSourceItems, departments]);
 
+    // Danh sách các Ngày ra viện xuất hiện trong tab đang xem (kèm đếm số dòng)
+    const ngayRaOptions = useMemo(
+        () => buildNgayRaFilterOptions(
+            currentTabSourceItems,
+            item => item.ngayRa,
+            activeTab === 'ERRORS' ? 'dòng lỗi' : 'dòng'
+        ),
+        [currentTabSourceItems, activeTab]
+    );
+
     // 4. Lọc dữ liệu dùng chung cho cả 2 tab
     const applyCommonFilters = (items: MachineAuditItem[], isErrorTab: boolean) => {
         return items.filter(item => {
@@ -206,6 +219,7 @@ export default function MachineAuditModal({
             }
 
             if (filterDept !== 'ALL' && item.maKhoa !== filterDept) return false;
+            if (filterNgayRa !== 'ALL' && extractXmlDateKey(item.ngayRa) !== filterNgayRa) return false;
 
             if (searchText.trim()) {
                 const s = searchText.toLowerCase().trim();
@@ -228,12 +242,12 @@ export default function MachineAuditModal({
 
     const filteredItems = useMemo(
         () => applyCommonFilters(allAuditItems, true),
-        [allAuditItems, filterErrorType, filterDept, searchText]
+        [allAuditItems, filterErrorType, filterDept, filterNgayRa, searchText]
     );
 
     const filteredTraKqSauItems = useMemo(
         () => applyCommonFilters(traKqSauItems, false),
-        [traKqSauItems, filterXml4Status, filterDept, searchText]
+        [traKqSauItems, filterXml4Status, filterDept, filterNgayRa, searchText]
     );
 
     const displayedItems = activeTab === 'ERRORS' ? filteredItems : filteredTraKqSauItems;
@@ -251,6 +265,7 @@ export default function MachineAuditModal({
 
     useEffect(() => {
         setSelectedRowKeys([]);
+        setFilterNgayRa('ALL');
     }, [activeTab, ngayRaRange, isOpen]);
 
     const buildSavePayloads = () => {
@@ -946,6 +961,7 @@ export default function MachineAuditModal({
                             Tải lại Mẫu 06
                         </Button>
                         <DeepAuditSaveButton
+                            auditType="MACHINE_AUDIT"
                             selectedCount={activeSelectedKeys.length}
                             defaultCount={displayedItems.length}
                             buildPayloads={buildSavePayloads}
@@ -1157,6 +1173,19 @@ export default function MachineAuditModal({
                             onChange={e => setSearchText(e.target.value)}
                             style={{ width: 280 }}
                             allowClear
+                        />
+
+                        <Select
+                            value={filterNgayRa}
+                            onChange={setFilterNgayRa}
+                            placeholder="Lọc theo Ngày ra viện"
+                            style={{ width: 235 }}
+                            showSearch
+                            optionFilterProp="label"
+                            options={[
+                                { value: 'ALL', label: `Tất cả Ngày ra viện (${currentTabSourceItems.length})` },
+                                ...ngayRaOptions
+                            ]}
                         />
 
                         <div className="flex items-center gap-3 bg-white px-3 py-1 rounded border border-slate-200">
