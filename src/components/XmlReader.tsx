@@ -5,6 +5,7 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import { HosoRecord, parseXmlContent, getXmlDataList, ExtendedHosoRecord } from '@/lib/xml';
 import { addRecordsToDB, loadRecordsFromDB, clearDB } from '@/lib/db';
+import { collectXmlSourcesFromFiles, CollectedXmlSources } from '@/lib/zipXmlReader';
 
 import { DEFAULT_RULES, ValidationEngine, ValidationRule, ValidationResult } from '@/lib/validation';
 import { useRules } from "@/hooks/useRules";
@@ -1074,14 +1075,36 @@ export default function XmlReader() {
         };
     }, [rules, isRulesLoaded, initialDBLoadDone, masterData]); // Remove selectedRecord to avoid loop, handled inside
 
-    // Handle File Upload
+    // Handle File Upload (hỗ trợ cả .xml rời và file nén .zip)
     const handleFileUpload = async (fileList: File[]) => {
         if (!fileList || fileList.length === 0) return;
         if (isUploadingRef.current) return;
         isUploadingRef.current = true;
 
+        let collected: CollectedXmlSources | null = null;
         try {
-            // Clear existing data before processing new upload
+            const hasZip = fileList.some(f => f.name.toLowerCase().endsWith('.zip'));
+            if (hasZip) {
+                setProcessingProgress({
+                    current: 0,
+                    total: fileList.length,
+                    stageText: 'Đang mở và quét danh sách file XML trong gói nén (.zip)...',
+                    percent: 0
+                });
+            }
+
+            collected = await collectXmlSourcesFromFiles(fileList);
+            if (collected.ignoredFiles.length > 0) {
+                message.warning(`Bỏ qua ${collected.ignoredFiles.length} tệp không phải .xml/.zip.`);
+            }
+
+            const xmlSources = collected.sources;
+            if (xmlSources.length === 0) {
+                message.warning("Không tìm thấy file XML nào trong các tệp đã chọn.");
+                return;
+            }
+
+            // Clear existing data before processing new valid upload
             setRecords([]);
             await clearDB();
 
@@ -1089,44 +1112,45 @@ export default function XmlReader() {
             let processedFileCount = 0;
             const allUploadedMaLk = new Set<string>();
             const allParsedRecords: ExtendedHosoRecord[] = [];
+            const actionVerb = collected.zipFilesCount > 0 ? 'Giải nén & đọc XML' : 'Đọc file XML';
 
             setProcessingProgress({ 
                 current: 0, 
-                total: fileList.length,
-                stageText: `Bước 1/2: Đọc file XML: 0/${fileList.length} file...`,
+                total: xmlSources.length,
+                stageText: `Bước 1/2: ${actionVerb}: 0/${xmlSources.length} file...`,
                 percent: 0
             });
 
-            // Bước 1: Parse tất cả file XML theo batch để UI không bị đơ (0% -> 40%)
-            for (let i = 0; i < fileList.length; i += BATCH_SIZE) {
-                const batch = fileList.slice(i, i + BATCH_SIZE);
+            // Bước 1: Giải nén (nếu có .zip) & Parse XML theo từng batch để tránh nghẽn RAM
+            for (let i = 0; i < xmlSources.length; i += BATCH_SIZE) {
+                const batch = xmlSources.slice(i, i + BATCH_SIZE);
 
-                await Promise.all(batch.map(async (file) => {
+                await Promise.all(batch.map(async (src) => {
                     try {
-                        const text = await file.text();
+                        const text = await src.readText();
                         const parsed = parseXmlContent(text);
                         parsed.records.forEach(r => {
                             const newRecord: ExtendedHosoRecord = {
                                 ...r,
-                                sourceFile: file.name,
+                                sourceFile: src.fileName,
                                 uuid: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
                             };
                             allParsedRecords.push(newRecord);
                             if (newRecord.summary?.MA_LK) allUploadedMaLk.add(String(newRecord.summary.MA_LK));
                         });
                     } catch (error: any) {
-                        message.error(`Lỗi đọc file ${file.name}: ${error.message}`);
+                        message.error(`Lỗi đọc file ${src.fileName}: ${error.message}`);
                     }
                 }));
 
                 processedFileCount += batch.length;
-                const processed = Math.min(processedFileCount, fileList.length);
-                const step1Pct = Math.round((processed / fileList.length) * 40);
+                const processed = Math.min(processedFileCount, xmlSources.length);
+                const step1Pct = Math.round((processed / xmlSources.length) * 40);
 
                 setProcessingProgress({ 
                     current: processed, 
-                    total: fileList.length,
-                    stageText: `Bước 1/2: Đọc file XML: ${processed}/${fileList.length} file...`,
+                    total: xmlSources.length,
+                    stageText: `Bước 1/2: ${actionVerb}: ${processed}/${xmlSources.length} file...`,
                     percent: step1Pct
                 });
                 await new Promise(resolve => setTimeout(resolve, 0));
@@ -1152,12 +1176,19 @@ export default function XmlReader() {
             // Bước 4: Kiểm tra hồ sơ đã gửi cổng Giám định BHYT
             checkSentRecordsStatus(validatedRecords);
 
-            message.success(`Đã xử lý xong ${fileList.length} file (${validatedRecords.length} hồ sơ).`);
+            if (collected.zipFilesCount > 0) {
+                message.success(`Đã xử lý xong ${xmlSources.length} file XML từ ${collected.zipFilesCount} gói .zip (${validatedRecords.length} hồ sơ).`);
+            } else {
+                message.success(`Đã xử lý xong ${xmlSources.length} file (${validatedRecords.length} hồ sơ).`);
+            }
 
         } catch (err: any) {
             console.error('Lỗi khi tải và kiểm tra file XML:', err);
             message.error(err.message || 'Có lỗi xảy ra trong quá trình xử lý');
         } finally {
+            if (collected) {
+                await collected.cleanup();
+            }
             setProcessingProgress(null);
             isUploadingRef.current = false;
         }
@@ -1166,7 +1197,7 @@ export default function XmlReader() {
     const uploadProps: UploadProps = {
         name: 'file',
         multiple: true,
-        accept: '.xml',
+        accept: '.xml,.zip',
         showUploadList: false,
         beforeUpload: (file, fileList) => {
             if (isUploadingRef.current) {
@@ -2781,8 +2812,8 @@ export default function XmlReader() {
                                         <div className="p-1.5 bg-blue-100 rounded-full mb-1.5 group-hover:bg-blue-200 transition-colors">
                                             <CloudUploadOutlined style={{ fontSize: '20px', color: '#1890ff' }} />
                                         </div>
-                                        <div className="text-sm font-medium text-gray-700">Tải file XML</div>
-                                        <div className="text-[10px] text-gray-500">Kéo thả hoặc click</div>
+                                        <div className="text-sm font-medium text-gray-700">Tải file XML / ZIP</div>
+                                        <div className="text-[10px] text-gray-500">Kéo thả hoặc click (.xml, .zip)</div>
                                     </div>
                                 </Dragger>
                             </div>
