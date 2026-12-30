@@ -38,6 +38,7 @@ export default function DeepAuditSaveButton({
     const [allowReopenExplained, setAllowReopenExplained] = useState(true);
 
     const effectiveCount = selectedCount > 0 ? selectedCount : defaultCount;
+    const isButtonDisabled = disabled || effectiveCount === 0;
     const buttonText =
         selectedCount > 0
             ? `Lưu đã chọn (${selectedCount})`
@@ -142,8 +143,8 @@ export default function DeepAuditSaveButton({
                 icon={<DatabaseOutlined />}
                 onClick={handleClickSave}
                 loading={checking || saving}
-                disabled={disabled || effectiveCount === 0}
-                style={{ backgroundColor: '#2563eb', borderColor: '#2563eb' }}
+                disabled={isButtonDisabled}
+                style={isButtonDisabled ? undefined : { backgroundColor: '#2563eb', borderColor: '#2563eb' }}
             >
                 {buttonText}
             </Button>

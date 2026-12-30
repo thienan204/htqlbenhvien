@@ -213,6 +213,16 @@ export default function DoiTuongKcbAuditModal({
                 if (!r.errorTypes.includes('11_MISMATCH_DKBD') && !r.errorTypes.includes('SHOULD_BE_11_PRIORITY')) {
                     return false;
                 }
+            } else if (filterErrorType === 'GROUP_LEVEL_RATE') {
+                if (
+                    !r.errorTypes.includes('WRONG_HOSPITAL_LEVEL') &&
+                    !r.errorTypes.includes('WRONG_BENEFIT_RATE') &&
+                    !r.errorTypes.includes('17_NOT_NEWBORN') &&
+                    !r.errorTypes.includes('07_DRUG_ONLY_MISMATCH') &&
+                    !r.errorTypes.includes('MISSING_OR_INVALID_CODE')
+                ) {
+                    return false;
+                }
             } else if (filterErrorType !== 'ALL' && filterErrorType !== 'GROUP_COND_VERIFY') {
                 if (!r.errorTypes.includes(filterErrorType as DoiTuongKcbErrorType)) return false;
             }
@@ -945,8 +955,8 @@ export default function DoiTuongKcbAuditModal({
                     <Card
                         size="small"
                         hoverable
-                        onClick={() => { setShowErrorsOnly(true); setFilterErrorType('WRONG_HOSPITAL_LEVEL'); setActiveTab('detail'); }}
-                        className={`cursor-pointer ${filterErrorType === 'WRONG_HOSPITAL_LEVEL' ? 'border-blue-500 bg-blue-50' : 'border-slate-200'}`}
+                        onClick={() => { setShowErrorsOnly(true); setFilterErrorType('GROUP_LEVEL_RATE'); setActiveTab('detail'); }}
+                        className={`cursor-pointer ${filterErrorType === 'GROUP_LEVEL_RATE' ? 'border-blue-500 bg-blue-50' : 'border-slate-200'}`}
                     >
                         <Statistic
                             title={<span className="text-xs font-semibold text-slate-700">Sai cấp BV / Tỷ lệ / Khác</span>}
@@ -1243,6 +1253,7 @@ export default function DoiTuongKcbAuditModal({
                                                 { value: 'GROUP_PL2', label: `Nhóm bệnh Phụ lục II (${pl2MismatchCount})` },
                                                 { value: 'GROUP_COND_VERIFY', label: `Cần đối chiếu ĐK PL I/II (${condVerifyCount})` },
                                                 { value: 'GROUP_DKBD', label: `Nhóm 1.1 ĐKKCB / Ưu tiên (${dkbdPriorityCount})` },
+                                                { value: 'GROUP_LEVEL_RATE', label: `Nhóm Sai cấp BV / Tỷ lệ / Khác (${levelOrRateCount})` },
                                                 ...ERROR_TYPE_LIST.map(t => ({
                                                     value: t,
                                                     label: `${DOITUONG_KCB_ERROR_META[t].shortLabel} (${batch.byErrorType[t] || 0})`,
