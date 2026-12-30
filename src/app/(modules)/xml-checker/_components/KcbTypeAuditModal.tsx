@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
     Alert,
     Badge,
@@ -9,6 +9,7 @@ import {
     Checkbox,
     Col,
     Collapse,
+    DatePicker,
     Divider,
     Input,
     InputNumber,
@@ -43,6 +44,12 @@ import {
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import dayjs from 'dayjs';
+import DeepAuditSaveButton from './DeepAuditSaveButton';
+import {
+    NgayRaRange,
+    filterRecordsByNgayRaRange,
+    mapKcbTypeItemsToXmlErrors,
+} from './deepAuditUtils';
 
 import { ExtendedHosoRecord, getXmlDataList } from '@/lib/xml';
 import { MA_LOAI_KCB_MAP } from './bedDaysCalculator';
@@ -115,6 +122,8 @@ export default function KcbTypeAuditModal({
     const [filterErrorType, setFilterErrorType] = useState<string>('ALL');
     const [filterMaLoaiKcb, setFilterMaLoaiKcb] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
+    const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [showErrorsOnly, setShowErrorsOnly] = useState<boolean>(true);
     const [searchText, setSearchText] = useState<string>('');
     const [icdSearchText, setIcdSearchText] = useState<string>('');
@@ -148,9 +157,14 @@ export default function KcbTypeAuditModal({
         [dynamicXml3Groups]
     );
 
+    const dateFilteredRecords = useMemo(
+        () => filterRecordsByNgayRaRange(records, ngayRaRange),
+        [records, ngayRaRange]
+    );
+
     const batchResult = useMemo(() => {
-        return auditKcbTypesBatch(records, pl1IcdMap, options, departments);
-    }, [records, pl1IcdMap, options, departments]);
+        return auditKcbTypesBatch(dateFilteredRecords, pl1IcdMap, options, departments);
+    }, [dateFilteredRecords, pl1IcdMap, options, departments]);
 
     const departmentOptions = useMemo(() => {
         const map = new Map<string, string>();
@@ -203,6 +217,33 @@ export default function KcbTypeAuditModal({
         });
     }, [batchResult.allAudits, showErrorsOnly, filterErrorType, filterMaLoaiKcb, filterDept, searchText]);
 
+    const defaultSavableAudits = useMemo(
+        () => filteredAudits.filter(item => item.isError),
+        [filteredAudits]
+    );
+
+    const filteredKeyMap = useMemo(() => {
+        const map = new Map<string, KcbTypeRecordAudit>();
+        filteredAudits.forEach(item => map.set(item.maLk, item));
+        return map;
+    }, [filteredAudits]);
+
+    const activeSelectedKeys = useMemo(
+        () => selectedRowKeys.filter(k => filteredKeyMap.has(String(k))),
+        [selectedRowKeys, filteredKeyMap]
+    );
+
+    useEffect(() => {
+        setSelectedRowKeys([]);
+    }, [ngayRaRange, isOpen]);
+
+    const buildSavePayloads = () => {
+        const targets = activeSelectedKeys.length > 0
+            ? activeSelectedKeys.map(k => filteredKeyMap.get(String(k))).filter((x): x is KcbTypeRecordAudit => Boolean(x))
+            : defaultSavableAudits;
+        return mapKcbTypeItemsToXmlErrors(targets, departments);
+    };
+
     const pl1IcdEntries = useMemo(() => {
         const q = icdSearchText.trim().toLowerCase();
         return Object.entries(pl1IcdMap)
@@ -235,6 +276,7 @@ export default function KcbTypeAuditModal({
         setFilterErrorType('ALL');
         setFilterMaLoaiKcb('ALL');
         setFilterDept('ALL');
+        setNgayRaRange(null);
         setSearchText('');
         setShowErrorsOnly(true);
     };
@@ -1465,6 +1507,12 @@ export default function KcbTypeAuditModal({
                         </Tag>
                     </div>
                     <Space wrap>
+                        <DeepAuditSaveButton
+                            selectedCount={activeSelectedKeys.length}
+                            defaultCount={defaultSavableAudits.length}
+                            buildPayloads={buildSavePayloads}
+                            onSaved={() => setSelectedRowKeys([])}
+                        />
                         {batchResult.totalErrors > 0 && filteredAudits.length !== batchResult.totalErrors && (
                             <Button
                                 icon={<FileExcelOutlined />}
@@ -1658,13 +1706,21 @@ export default function KcbTypeAuditModal({
                                                 ...departmentOptions,
                                             ]}
                                         />
+                                        <DatePicker.RangePicker
+                                            value={ngayRaRange}
+                                            onChange={vals => setNgayRaRange(vals)}
+                                            format="DD/MM/YYYY"
+                                            placeholder={['Từ ngày ra', 'Đến ngày ra']}
+                                            allowEmpty={[true, true]}
+                                            className="w-60"
+                                        />
                                         <Checkbox
                                             checked={showErrorsOnly}
                                             onChange={e => setShowErrorsOnly(e.target.checked)}
                                         >
                                             Chỉ hiển thị hồ sơ vi phạm
                                         </Checkbox>
-                                        {(filterErrorType !== 'ALL' || filterMaLoaiKcb !== 'ALL' || filterDept !== 'ALL' || searchText) && (
+                                        {(filterErrorType !== 'ALL' || filterMaLoaiKcb !== 'ALL' || filterDept !== 'ALL' || Boolean(ngayRaRange && (ngayRaRange[0] || ngayRaRange[1])) || searchText) && (
                                             <Button size="small" icon={<ReloadOutlined />} onClick={handleResetTableFilters}>
                                                 Đặt lại bộ lọc
                                             </Button>
@@ -1673,6 +1729,10 @@ export default function KcbTypeAuditModal({
 
                                     <Table<KcbTypeRecordAudit>
                                         rowKey="maLk"
+                                        rowSelection={{
+                                            selectedRowKeys: activeSelectedKeys,
+                                            onChange: keys => setSelectedRowKeys(keys),
+                                        }}
                                         size="small"
                                         bordered
                                         tableLayout="fixed"

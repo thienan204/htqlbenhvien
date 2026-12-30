@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import {
-    Modal, Table, Tag, Card, Row, Col, Statistic, Select, Input,
+    Modal, Table, Tag, Card, Row, Col, Statistic, Select, Input, DatePicker,
     Button, Space, Tooltip, Badge, Alert, Typography, Spin, message, Checkbox, Tabs
 } from 'antd';
 import {
@@ -23,6 +23,14 @@ import {
 } from './machineAuditCalculator';
 import { MachineCatalogItem, RequiredServiceItem } from '@/app/api/xml-checker/machine-audit-data/route';
 import type { ValidationRule } from '@/lib/validation';
+import DeepAuditSaveButton from './DeepAuditSaveButton';
+import {
+    NgayRaRange,
+    filterRecordsByNgayRaRange,
+    buildRecordLookupMap,
+    getMachineAuditRowKey,
+    mapMachineItemsToXmlErrors
+} from './deepAuditUtils';
 
 const { Text } = Typography;
 
@@ -54,7 +62,8 @@ export default function MachineAuditModal({
     const [filterErrorType, setFilterErrorType] = useState<string>('ALL');
     const [filterXml4Status, setFilterXml4Status] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
-    const [filterNgayRa, setFilterNgayRa] = useState<string>('ALL');
+    const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [searchText, setSearchText] = useState<string>('');
 
     // Tùy chọn xử lý khoảng trắng mã máy
@@ -126,9 +135,20 @@ export default function MachineAuditModal({
         }
     }, [isOpen]);
 
+    // 1.5 Lọc hồ sơ đầu vào theo khoảng ngày ra viện (XML1.NGAY_RA)
+    const dateFilteredRecords = useMemo(
+        () => filterRecordsByNgayRaRange(records, ngayRaRange),
+        [records, ngayRaRange]
+    );
+
+    const recordLookupMap = useMemo(
+        () => buildRecordLookupMap(dateFilteredRecords),
+        [dateFilteredRecords]
+    );
+
     // 2. Chạy đối soát toàn bộ hồ sơ (kết quả đã được sắp xếp MA_LK -> MA_BN -> NGAY_YL -> MA_DICH_VU)
     const auditResult = useMemo(() => {
-        if (!isOpen || records.length === 0) {
+        if (!isOpen || dateFilteredRecords.length === 0) {
             return {
                 items: [] as MachineAuditItem[],
                 traKqSauItems: [] as MachineAuditItem[],
@@ -143,7 +163,7 @@ export default function MachineAuditModal({
                 } as MachineAuditSummary
             };
         }
-        return auditMachineRecords(records, mau06List, requiredServiceCodes, departments, {
+        return auditMachineRecords(dateFilteredRecords, mau06List, requiredServiceCodes, departments, {
             trimEnds,
             removeMiddle,
             applyRules,
@@ -153,7 +173,7 @@ export default function MachineAuditModal({
             traKqSauServiceCodes,
             traKqSauMode
         });
-    }, [records, mau06List, requiredServiceCodes, requiredServices, traKqSauServiceCodes, departments, isOpen, trimEnds, removeMiddle, applyRules, traKqSauMode, mau06Rule, mau05Rule]);
+    }, [dateFilteredRecords, mau06List, requiredServiceCodes, requiredServices, traKqSauServiceCodes, departments, isOpen, trimEnds, removeMiddle, applyRules, traKqSauMode, mau06Rule, mau05Rule]);
 
     const { items: allAuditItems, traKqSauItems, summary } = auditResult;
     const currentTabSourceItems = activeTab === 'ERRORS' ? allAuditItems : traKqSauItems;
@@ -169,21 +189,6 @@ export default function MachineAuditModal({
             label: `${k} - ${departments[k] || k}`
         }));
     }, [currentTabSourceItems, departments]);
-
-    // Danh sách các Ngày ra viện xuất hiện trong tab đang xem
-    const ngayRaOptions = useMemo(() => {
-        const map = new Map<string, number>();
-        currentTabSourceItems.forEach(item => {
-            const d = item.ngayRaDateOnly || 'Khong_Xac_Dinh';
-            map.set(d, (map.get(d) || 0) + 1);
-        });
-        return Array.from(map.entries())
-            .sort((a, b) => b[0].localeCompare(a[0]))
-            .map(([date, count]) => ({
-                value: date,
-                label: `Ra viện ${date} (${count} dòng)`
-            }));
-    }, [currentTabSourceItems]);
 
     // 4. Lọc dữ liệu dùng chung cho cả 2 tab
     const applyCommonFilters = (items: MachineAuditItem[], isErrorTab: boolean) => {
@@ -201,7 +206,6 @@ export default function MachineAuditModal({
             }
 
             if (filterDept !== 'ALL' && item.maKhoa !== filterDept) return false;
-            if (filterNgayRa !== 'ALL' && item.ngayRaDateOnly !== filterNgayRa) return false;
 
             if (searchText.trim()) {
                 const s = searchText.toLowerCase().trim();
@@ -224,15 +228,37 @@ export default function MachineAuditModal({
 
     const filteredItems = useMemo(
         () => applyCommonFilters(allAuditItems, true),
-        [allAuditItems, filterErrorType, filterDept, filterNgayRa, searchText]
+        [allAuditItems, filterErrorType, filterDept, searchText]
     );
 
     const filteredTraKqSauItems = useMemo(
         () => applyCommonFilters(traKqSauItems, false),
-        [traKqSauItems, filterXml4Status, filterDept, filterNgayRa, searchText]
+        [traKqSauItems, filterXml4Status, filterDept, searchText]
     );
 
     const displayedItems = activeTab === 'ERRORS' ? filteredItems : filteredTraKqSauItems;
+
+    const displayedKeyMap = useMemo(() => {
+        const map = new Map<string, MachineAuditItem>();
+        displayedItems.forEach(item => map.set(getMachineAuditRowKey(item), item));
+        return map;
+    }, [displayedItems]);
+
+    const activeSelectedKeys = useMemo(
+        () => selectedRowKeys.filter(k => displayedKeyMap.has(String(k))),
+        [selectedRowKeys, displayedKeyMap]
+    );
+
+    useEffect(() => {
+        setSelectedRowKeys([]);
+    }, [activeTab, ngayRaRange, isOpen]);
+
+    const buildSavePayloads = () => {
+        const targets = activeSelectedKeys.length > 0
+            ? activeSelectedKeys.map(k => displayedKeyMap.get(String(k))).filter((x): x is MachineAuditItem => Boolean(x))
+            : displayedItems;
+        return mapMachineItemsToXmlErrors(targets, recordLookupMap, departments, activeTab === 'TRA_KQ_SAU');
+    };
 
     // 5. Thống kê theo Khoa để xuất sheet tổng hợp
     const departmentSummaries = useMemo(() => {
@@ -919,6 +945,12 @@ export default function MachineAuditModal({
                         >
                             Tải lại Mẫu 06
                         </Button>
+                        <DeepAuditSaveButton
+                            selectedCount={activeSelectedKeys.length}
+                            defaultCount={displayedItems.length}
+                            buildPayloads={buildSavePayloads}
+                            onSaved={() => setSelectedRowKeys([])}
+                        />
                         <Button
                             type="primary"
                             icon={<FileExcelOutlined />}
@@ -955,7 +987,7 @@ export default function MachineAuditModal({
                                 prefix={<ToolOutlined className="text-slate-400 mr-1" />}
                             />
                             <div className="text-[11px] text-slate-500 mt-1">
-                                Từ {records.length} hồ sơ tải lên
+                                Từ {dateFilteredRecords.length} hồ sơ{ngayRaRange && (ngayRaRange[0] || ngayRaRange[1]) ? ` (lọc / ${records.length})` : ' tải lên'}
                             </div>
                         </Card>
                     </Col>
@@ -1015,7 +1047,7 @@ export default function MachineAuditModal({
                     onChange={(key) => {
                         setActiveTab(key as 'ERRORS' | 'TRA_KQ_SAU');
                         setFilterDept('ALL');
-                        setFilterNgayRa('ALL');
+                        setSelectedRowKeys([]);
                     }}
                     className="mb-2"
                     items={[
@@ -1109,17 +1141,13 @@ export default function MachineAuditModal({
                             ]}
                         />
 
-                        <Select
-                            value={filterNgayRa}
-                            onChange={setFilterNgayRa}
-                            placeholder="Lọc theo Ngày ra viện"
-                            style={{ width: 220 }}
-                            showSearch
-                            optionFilterProp="label"
-                            options={[
-                                { value: 'ALL', label: 'Tất cả Ngày ra viện' },
-                                ...ngayRaOptions
-                            ]}
+                        <DatePicker.RangePicker
+                            value={ngayRaRange}
+                            onChange={(vals) => setNgayRaRange(vals)}
+                            format="DD/MM/YYYY"
+                            placeholder={['Từ ngày ra', 'Đến ngày ra']}
+                            allowEmpty={[true, true]}
+                            style={{ width: 250 }}
                         />
 
                         <Input
@@ -1209,7 +1237,11 @@ export default function MachineAuditModal({
                 <Table
                     columns={columns}
                     dataSource={displayedItems}
-                    rowKey={(r) => `${r.maLk}_${r.ngayYl}_${r.maDichVu}_${r.stt}`}
+                    rowKey={getMachineAuditRowKey}
+                    rowSelection={{
+                        selectedRowKeys: activeSelectedKeys,
+                        onChange: (keys) => setSelectedRowKeys(keys),
+                    }}
                     size="small"
                     bordered
                     tableLayout="fixed"

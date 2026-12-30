@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
     Alert,
     Badge,
@@ -42,6 +42,13 @@ import {
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import dayjs from 'dayjs';
+import DeepAuditSaveButton from './DeepAuditSaveButton';
+import {
+    NgayRaRange,
+    filterRecordsByNgayRaRange,
+    isDoiTuongPl5Savable,
+    mapDoiTuongPl5ItemsToXmlErrors,
+} from './deepAuditUtils';
 
 import { ExtendedHosoRecord } from '@/lib/xml';
 import {
@@ -122,6 +129,8 @@ export default function DoiTuongKcbAuditModal({
     const [filterErrorType, setFilterErrorType] = useState<string>('ALL');
     const [filterCode, setFilterCode] = useState<string>('ALL');
     const [filterDept, setFilterDept] = useState<string>('ALL');
+    const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [showErrorsOnly, setShowErrorsOnly] = useState<boolean>(true);
     const [includeWarningsInFilter, setIncludeWarningsInFilter] = useState<boolean>(true);
     const [searchText, setSearchText] = useState<string>('');
@@ -129,12 +138,17 @@ export default function DoiTuongKcbAuditModal({
     const [pl2OnlyWithCond, setPl2OnlyWithCond] = useState<boolean>(false);
     const [exporting, setExporting] = useState<boolean>(false);
 
+    const dateFilteredRecords = useMemo(
+        () => filterRecordsByNgayRaRange(records, ngayRaRange),
+        [records, ngayRaRange]
+    );
+
     const batch = useMemo(() => {
-        if (!isOpen || records.length === 0) {
+        if (!isOpen || dateFilteredRecords.length === 0) {
             return auditDoiTuongKcbBatch([], pl2IcdMap, pl1IcdMap, options, departments, pl2ConditionMap, pl1ConditionMap);
         }
-        return auditDoiTuongKcbBatch(records, pl2IcdMap, pl1IcdMap, options, departments, pl2ConditionMap, pl1ConditionMap);
-    }, [isOpen, records, pl2IcdMap, pl1IcdMap, pl2ConditionMap, pl1ConditionMap, options, departments]);
+        return auditDoiTuongKcbBatch(dateFilteredRecords, pl2IcdMap, pl1IcdMap, options, departments, pl2ConditionMap, pl1ConditionMap);
+    }, [isOpen, dateFilteredRecords, pl2IcdMap, pl1IcdMap, pl2ConditionMap, pl1ConditionMap, options, departments]);
 
     const pl2Count = useMemo(() => Object.keys(pl2IcdMap || {}).length, [pl2IcdMap]);
     const currentProfileMeta = useMemo(
@@ -225,6 +239,33 @@ export default function DoiTuongKcbAuditModal({
             return true;
         });
     }, [batch.records, showErrorsOnly, includeWarningsInFilter, filterErrorType, filterCode, filterDept, searchText]);
+
+    const defaultSavableRecords = useMemo(
+        () => filteredRecords.filter(isDoiTuongPl5Savable),
+        [filteredRecords]
+    );
+
+    const filteredKeyMap = useMemo(() => {
+        const map = new Map<string, DoiTuongKcbRecordAudit>();
+        filteredRecords.forEach(item => map.set(item.maLk, item));
+        return map;
+    }, [filteredRecords]);
+
+    const activeSelectedKeys = useMemo(
+        () => selectedRowKeys.filter(k => filteredKeyMap.has(String(k))),
+        [selectedRowKeys, filteredKeyMap]
+    );
+
+    useEffect(() => {
+        setSelectedRowKeys([]);
+    }, [ngayRaRange, isOpen]);
+
+    const buildSavePayloads = () => {
+        const targets = activeSelectedKeys.length > 0
+            ? activeSelectedKeys.map(k => filteredKeyMap.get(String(k))).filter((x): x is DoiTuongKcbRecordAudit => Boolean(x))
+            : defaultSavableRecords;
+        return mapDoiTuongPl5ItemsToXmlErrors(targets, departments);
+    };
 
     const deptOptions = useMemo(
         () =>
@@ -796,16 +837,24 @@ export default function DoiTuongKcbAuditModal({
                             </div>
                         </div>
                     </div>
-                    <Button
-                        type="primary"
-                        icon={<FileExcelOutlined />}
-                        onClick={handleExportExcel}
-                        loading={exporting}
-                        disabled={batch.totalRecords === 0}
-                        style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}
-                    >
-                        Xuất Excel Rà soát ({batch.totalErrorRecords + (batch.totalConditionWarningRecords > 0 && !options.countConditionWarningsAsError ? batch.totalConditionWarningRecords : 0)})
-                    </Button>
+                    <Space wrap>
+                        <DeepAuditSaveButton
+                            selectedCount={activeSelectedKeys.length}
+                            defaultCount={defaultSavableRecords.length}
+                            buildPayloads={buildSavePayloads}
+                            onSaved={() => setSelectedRowKeys([])}
+                        />
+                        <Button
+                            type="primary"
+                            icon={<FileExcelOutlined />}
+                            onClick={handleExportExcel}
+                            loading={exporting}
+                            disabled={batch.totalRecords === 0}
+                            style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}
+                        >
+                            Xuất Excel Rà soát ({batch.totalErrorRecords + (batch.totalConditionWarningRecords > 0 && !options.countConditionWarningsAsError ? batch.totalConditionWarningRecords : 0)})
+                        </Button>
+                    </Space>
                 </div>
             }
         >
@@ -1228,6 +1277,14 @@ export default function DoiTuongKcbAuditModal({
                                             style={{ width: 250 }}
                                             allowClear
                                         />
+                                        <DatePicker.RangePicker
+                                            value={ngayRaRange}
+                                            onChange={vals => setNgayRaRange(vals)}
+                                            format="DD/MM/YYYY"
+                                            placeholder={['Từ ngày ra', 'Đến ngày ra']}
+                                            allowEmpty={[true, true]}
+                                            style={{ width: 245 }}
+                                        />
                                         <Checkbox checked={showErrorsOnly} onChange={e => setShowErrorsOnly(e.target.checked)}>
                                             Chỉ hiện HS lỗi / cảnh báo
                                         </Checkbox>
@@ -1249,6 +1306,10 @@ export default function DoiTuongKcbAuditModal({
                                     columns={detailColumns}
                                     dataSource={filteredRecords}
                                     rowKey={r => r.maLk}
+                                    rowSelection={{
+                                        selectedRowKeys: activeSelectedKeys,
+                                        onChange: keys => setSelectedRowKeys(keys),
+                                    }}
                                     size="small"
                                     bordered
                                     scroll={{ x: 1545, y: 420 }}

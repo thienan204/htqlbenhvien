@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
-    Modal, Tabs, Table, Tag, Card, Row, Col, Statistic, Select, Input,
+    Modal, Tabs, Table, Tag, Card, Row, Col, Statistic, Select, Input, DatePicker,
     Button, Space, Tooltip, Badge, Alert, Typography, Segmented
 } from 'antd';
 import {
@@ -27,6 +27,13 @@ import {
     formatXmlDateDisplay
 } from './bedDaysCalculator';
 import BedDaysRulesGuide from './BedDaysRulesGuide';
+import DeepAuditSaveButton from './DeepAuditSaveButton';
+import {
+    NgayRaRange,
+    filterRecordsByNgayRaRange,
+    isBedDaysSavable,
+    mapBedDaysItemsToXmlErrors
+} from './deepAuditUtils';
 
 const { Text } = Typography;
 
@@ -62,16 +69,24 @@ export default function BedDaysAuditModal({
     const [filterDept, setFilterDept] = useState<string>('ALL');
     const [filterStatus, setFilterStatus] = useState<string>('ALL');
     const [filterGroup, setFilterGroup] = useState<string>('ALL');
+    const [ngayRaRange, setNgayRaRange] = useState<NgayRaRange>(null);
+    const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
     const [searchText, setSearchText] = useState<string>('');
 
     // 1. Phân tích mã nhóm giường động và mã bệnh loại trừ từ cấu hình
     const targetMaNhomList = useMemo(() => parseAllowedMaNhom(allowedMaNhom), [allowedMaNhom]);
     const targetExcludedMaBenhList = useMemo(() => parseExcludedMaBenh(excludedMaBenh), [excludedMaBenh]);
 
-    // 2. Chạy đối soát cho toàn bộ hồ sơ (kèm danh mục khoa phòng, danh sách loại trừ Z38 và cờ đã gửi thanh toán)
+    // 1.5 Lọc hồ sơ theo khoảng ngày ra viện (XML1.NGAY_RA)
+    const dateFilteredRecords = useMemo(
+        () => filterRecordsByNgayRaRange(records, ngayRaRange),
+        [records, ngayRaRange]
+    );
+
+    // 2. Chạy đối soát cho toàn bộ hồ sơ đã lọc ngày (kèm danh mục khoa phòng, danh sách loại trừ Z38 và cờ đã gửi thanh toán)
     const allAudits = useMemo(() => {
-        return records.map(r => calculateBedDaysForRecord(r, targetMaNhomList, departments, targetExcludedMaBenhList, sentRecordsSet, sentMaBnSet));
-    }, [records, targetMaNhomList, departments, targetExcludedMaBenhList, sentRecordsSet, sentMaBnSet]);
+        return dateFilteredRecords.map(r => calculateBedDaysForRecord(r, targetMaNhomList, departments, targetExcludedMaBenhList, sentRecordsSet, sentMaBnSet));
+    }, [dateFilteredRecords, targetMaNhomList, departments, targetExcludedMaBenhList, sentRecordsSet, sentMaBnSet]);
 
     // 3. Danh sách các khoa xuất hiện trong dữ liệu (kèm tên khoa)
     const departmentOptions = useMemo(() => {
@@ -157,6 +172,34 @@ export default function BedDaysAuditModal({
     const departmentSummaries = useMemo(() => {
         return aggregateDepartmentBedAudit(filteredAudits);
     }, [filteredAudits]);
+
+    // 5.5 Quản lý chọn dòng & tạo payload lưu CSDL
+    const defaultSavableAudits = useMemo(
+        () => filteredAudits.filter(isBedDaysSavable),
+        [filteredAudits]
+    );
+
+    const filteredKeyMap = useMemo(() => {
+        const map = new Map<string, BedDaysRecordAudit>();
+        filteredAudits.forEach(item => map.set(item.maLk, item));
+        return map;
+    }, [filteredAudits]);
+
+    const activeSelectedKeys = useMemo(
+        () => selectedRowKeys.filter(k => filteredKeyMap.has(String(k))),
+        [selectedRowKeys, filteredKeyMap]
+    );
+
+    useEffect(() => {
+        setSelectedRowKeys([]);
+    }, [ngayRaRange, isOpen]);
+
+    const buildSavePayloads = () => {
+        const targets = activeSelectedKeys.length > 0
+            ? activeSelectedKeys.map(k => filteredKeyMap.get(String(k))).filter((x): x is BedDaysRecordAudit => Boolean(x))
+            : defaultSavableAudits;
+        return mapBedDaysItemsToXmlErrors(targets, departments);
+    };
 
     // 6. Tính toán các chỉ số KPI tổng theo danh mục giường và trạng thái gửi thanh toán đang chọn
     const categoryAudits = useMemo(() => {
@@ -661,6 +704,10 @@ export default function BedDaysAuditModal({
                         columns={recordColumns}
                         dataSource={filteredAudits}
                         rowKey="maLk"
+                        rowSelection={{
+                            selectedRowKeys: activeSelectedKeys,
+                            onChange: (keys) => setSelectedRowKeys(keys),
+                        }}
                         pagination={{ pageSize: 10, showSizeChanger: true }}
                         size="small"
                         bordered
@@ -723,6 +770,12 @@ export default function BedDaysAuditModal({
                                 Miễn trẻ sơ sinh: [{targetExcludedMaBenhList.slice(0, 2).join(', ')}...]
                             </Tag>
                         )}
+                        <DeepAuditSaveButton
+                            selectedCount={activeSelectedKeys.length}
+                            defaultCount={defaultSavableAudits.length}
+                            buildPayloads={buildSavePayloads}
+                            onSaved={() => setSelectedRowKeys([])}
+                        />
                         <Button
                             type="primary"
                             icon={<FileExcelOutlined />}
@@ -892,8 +945,8 @@ export default function BedDaysAuditModal({
                 {/* 2. Thanh Bộ Lọc Đa Tiêu Chí */}
                 <Card className="rounded-2xl border-slate-200 shadow-sm p-0 bg-slate-50/50">
                     <Row gutter={[12, 12]} align="middle">
-                        <Col span={5}>
-                            <div className="text-xs font-semibold text-slate-500 mb-1">Loại hình KCB (MA_LOAI_KCB):</div>
+                        <Col span={4}>
+                            <div className="text-xs font-semibold text-slate-500 mb-1">Loại hình KCB:</div>
                             <Select
                                 value={filterKcb}
                                 onChange={setFilterKcb}
@@ -908,7 +961,7 @@ export default function BedDaysAuditModal({
                                 ]}
                             />
                         </Col>
-                        <Col span={5}>
+                        <Col span={4}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Khoa / Phòng:</div>
                             <Select
                                 value={filterDept}
@@ -924,22 +977,22 @@ export default function BedDaysAuditModal({
                                 ]}
                             />
                         </Col>
-                        <Col span={4}>
+                        <Col span={3}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Nhóm ca:</div>
                             <Select
                                 value={filterGroup}
                                 onChange={setFilterGroup}
                                 style={{ width: '100%' }}
                                 options={[
-                                    { value: 'ALL', label: 'Tất cả 4 nhóm ca' },
-                                    { value: '1', label: 'Nhóm 1: Nằm ≤ 4 giờ' },
+                                    { value: 'ALL', label: 'Tất cả 4 nhóm' },
+                                    { value: '1', label: 'Nhóm 1: ≤ 4 giờ' },
                                     { value: '2', label: 'Nhóm 2: Cùng ngày > 4h' },
                                     { value: '3', label: 'Nhóm 3: Khác ngày - RV thường' },
                                     { value: '4', label: 'Nhóm 4: Khác ngày - Tử vong/CT' }
                                 ]}
                             />
                         </Col>
-                        <Col span={5}>
+                        <Col span={4}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Trạng thái đối soát:</div>
                             <Select
                                 value={filterStatus}
@@ -957,6 +1010,17 @@ export default function BedDaysAuditModal({
                             />
                         </Col>
                         <Col span={5}>
+                            <div className="text-xs font-semibold text-slate-500 mb-1">Ngày ra viện (XML1):</div>
+                            <DatePicker.RangePicker
+                                value={ngayRaRange}
+                                onChange={(vals) => setNgayRaRange(vals)}
+                                format="DD/MM/YYYY"
+                                placeholder={['Từ ngày ra', 'Đến ngày ra']}
+                                allowEmpty={[true, true]}
+                                style={{ width: '100%' }}
+                            />
+                        </Col>
+                        <Col span={4}>
                             <div className="text-xs font-semibold text-slate-500 mb-1">Tìm kiếm Mã LK / BN:</div>
                             <Input
                                 placeholder="Nhập Mã LK hoặc tên..."
