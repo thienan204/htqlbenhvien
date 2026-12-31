@@ -501,6 +501,17 @@ export default function SystemConfigPage() {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
+                        {user?.role === 'ADMIN' && (
+                            <Link href="/admin/backup">
+                                <Button
+                                    type="primary"
+                                    icon={<SafetyCertificateOutlined />}
+                                    className="rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-700"
+                                >
+                                    Sao lưu &amp; Đồng bộ LAN
+                                </Button>
+                            </Link>
+                        )}
                         <Button
                             icon={<ReloadOutlined />}
                             onClick={fetchConfigs}

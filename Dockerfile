@@ -32,9 +32,10 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV TZ=Asia/Ho_Chi_Minh
 
-# Uncomment the following line in case you want to enable telemetry during runtime.
-# ENV NEXT_TELEMETRY_DISABLED 1
+# Install PostgreSQL client (pg_dump), Samba client (SMB Windows LAN backup), tar, gzip, tzdata
+RUN apk add --no-cache postgresql15-client samba-client tar gzip tzdata
 
 # Don't run as root
 RUN addgroup --system --gid 1001 nodejs
@@ -42,9 +43,9 @@ RUN adduser --system --uid 1001 nextjs
 
 COPY --from=builder /app/public ./public
 
-# Set the correct permission for prerender cache
-RUN mkdir .next
-RUN chown nextjs:nodejs .next
+# Set the correct permission for prerender cache & backups directory
+RUN mkdir -p .next /app/backups
+RUN chown -R nextjs:nodejs .next /app/backups
 
 # Automatically leverage output traces to reduce image size
 # https://nextjs.org/docs/advanced-features/output-file-tracing

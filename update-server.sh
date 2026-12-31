@@ -36,8 +36,8 @@ if [ -f .env.backup ]; then
 fi
 
 echo ""
-echo "🔧 Đảm bảo thư mục Upload tồn tại và cập nhật phiên bản..."
-mkdir -p public/uploads
+echo "🔧 Đảm bảo thư mục Upload & Backup tồn tại và cập nhật phiên bản..."
+mkdir -p public/uploads backups
 node scripts/generate-build-info.js 2>/dev/null || true
 
 echo ""
@@ -83,7 +83,7 @@ echo "✅ Container mới đã khởi động và đang hoạt động ổn đ�
 
 echo ""
 echo "🗄️ Bước 3: Chạy cấu hình Database và Fix phân quyền..."
-docker exec -u root htqlbenhvien-app chown -R 1001:1001 /app/public/uploads
+docker exec -u root htqlbenhvien-app chown -R 1001:1001 /app/public/uploads /app/backups
 if ! docker exec htqlbenhvien-app npx -y prisma@5.22.0 db push --skip-generate; then
   echo "⚠️ Cảnh báo: Lệnh db push gặp lỗi, vui lòng kiểm tra lại cấu hình Database."
 fi

@@ -9,12 +9,17 @@ services:
       - DATABASE_URL=${DATABASE_URL}
       - STAFF_ENCRYPTION_KEY=${STAFF_ENCRYPTION_KEY:-}
       - STAFF_BLIND_SALT=${STAFF_BLIND_SALT:-}
+      - POSTGRES_USER=${POSTGRES_USER:-}
+      - POSTGRES_DB=${POSTGRES_DB:-}
+      - TZ=Asia/Ho_Chi_Minh
     depends_on:
       - db-htql
     ports:
       - "3005:3000"
     volumes:
       - ./public/uploads:/app/public/uploads
+      - ./backups:/app/backups
+      - ./.env:/app/.env.host:ro
     networks:
       - htql-prod-network
 
