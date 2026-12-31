@@ -35,7 +35,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV TZ=Asia/Ho_Chi_Minh
 
 # Install PostgreSQL client (pg_dump), Samba client (SMB Windows LAN backup), tar, gzip, tzdata
-RUN apk add --no-cache postgresql15-client samba-client tar gzip tzdata
+RUN apk add --no-cache postgresql-client samba-client tar gzip tzdata
 
 # Don't run as root
 RUN addgroup --system --gid 1001 nodejs
